@@ -51,7 +51,7 @@ jobs:
             --enable-encoder=rawvideo,prores_ks,prores_aw,dnxhd,v210,gif,png,exr,dpx,ljpeg,mjpeg,ffv1,cfhd,hap,utvideo,jpeg2000,aac,opus,flac,alac,pcm_s16le \
             --enable-demuxer=mov,matroska,avi,mpegts,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac,mxf \
             --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_d10,mxf_opatom \
-            --enable-parser=h264,hevc,vvc,vp9,av1,gif,webp,jpeg2000,aac,opus \
+            --enable-parser=h264,hevc,vvc,vp9,av1,av2,gif,webp,jpeg2000,aac,opus \
             --enable-filter=scale,format,null,anull,gblur,blend,colorspace,tonemap,yadif,nlmeans
       - name: Build FFmpeg & checkasm
         run: make -C build -j$(nproc) ffmpeg ffprobe tests/checkasm/checkasm
@@ -488,7 +488,7 @@ jobs:
               --enable-encoder=rawvideo,mpeg4,prores_ks,prores_aw,dnxhd,png,exr,dpx,ljpeg,mjpeg,ffv1,cfhd,hap,utvideo,jpeg2000,flac,alac,aac,opus,gif,pcm_s16le \
               --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,dsf,iff,av2,ivf,gif,flac,aac,image2,mxf \
               --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_opatom \
-              --enable-parser=gif,flac \
+              --enable-parser=gif,flac,av2 \
               --enable-filter=scale,format,aformat,aresample,null,anull,v360,blend,colorspace,tonemap \
               --extra-cflags="-fno-sanitize=alignment,shift-base -fno-sanitize-recover=all"
             make -j$(nproc) ffmpeg
@@ -619,11 +619,14 @@ jobs:
             ./build-asan/ffmpeg -v error -y -threads 24 -i /tmp/tsan_hevc.mp4 -frames:v 40 -c:v rawvideo -f null -
             ./build-asan/ffmpeg -v error -y -threads 32 -i /tmp/tsan_hevc.mp4 -frames:v 1 -c:v rawvideo -f null -
             ./build-asan/ffmpeg -v error -y -threads 24 -i /tmp/tsan_h264.mp4 -frames:v 40 -c:v rawvideo -f null -
-            # Wave 10 ASan/LSan/UBSan fortress (EXR PIZ+Slice-MT, MXF OP1a mux+demux+seek, colorspace, tonemap)
-            ./build-asan/ffmpeg -v error -y -i /tmp/asan_dnxhr12.mov -frames:v 2 -pix_fmt gbrpf32le -c:v exr -compression piz -format float /tmp/asan_w10_piz_%02d.exr
-            ./build-asan/ffmpeg -v error -y -threads 4 -i /tmp/asan_w10_piz_%02d.exr -c:v rawvideo -f null -
-            ./build-asan/ffmpeg -v error -y -i /tmp/asan_dnxhr12.mov -frames:v 2 -pix_fmt gbrpf32le -c:v exr -compression piz -format half /tmp/asan_w10_pizh_%02d.exr
-            ./build-asan/ffmpeg -v error -y -threads 4 -i /tmp/asan_w10_pizh_%02d.exr -c:v rawvideo -f null -
+            # Wave 10 ASan/LSan/UBSan fortress (EXR PIZ HALF/FLOAT/UINT32/TILE Slice-MT, MXF OP1a mux+demux+seek, colorspace, tonemap)
+            curl -fsSL --retry 3 -o /tmp/asan_w10_piz_h.exr "https://fate-suite.ffmpeg.org/exr/rgb_scanline_half_piz_color.exr"
+            curl -fsSL --retry 3 -o /tmp/asan_w10_piz_f.exr "https://fate-suite.ffmpeg.org/exr/rgb_scanline_float_piz_48x32.exr"
+            curl -fsSL --retry 3 -o /tmp/asan_w10_piz_u.exr "https://fate-suite.ffmpeg.org/exr/rgb_scanline_uint32_piz_dw_large.exr"
+            curl -fsSL --retry 3 -o /tmp/asan_w10_piz_t.exr "https://fate-suite.ffmpeg.org/exr/rgb_tile_half_piz_dw_large.exr"
+            for ef in /tmp/asan_w10_piz_h.exr /tmp/asan_w10_piz_f.exr /tmp/asan_w10_piz_u.exr /tmp/asan_w10_piz_t.exr; do
+              ./build-asan/ffmpeg -v error -y -threads 4 -i "$ef" -c:v rawvideo -f null -
+            done
             ./build-asan/ffmpeg -v error -y -i /tmp/asan_dnxhr12.mov -frames:v 8 -s 1920x1080 -r 25 -pix_fmt yuv422p10le -c:v dnxhd -b:v 185M -an -f mxf /tmp/asan_w10.mxf
             ./build-asan/ffmpeg -v error -y -i /tmp/asan_w10.mxf -c:v rawvideo -f null -
             ./build-asan/ffmpeg -v error -y -ss 0.16 -i /tmp/asan_w10.mxf -frames:v 2 -c:v rawvideo -f null -
@@ -1042,7 +1045,7 @@ jobs:
             --enable-encoder=rawvideo,prores_ks,prores_aw,dnxhd,v210,gif,png,exr,dpx,ljpeg,mjpeg,ffv1,cfhd,hap,utvideo,jpeg2000,aac,opus,flac,alac \
             --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac,truehd,mlp,ac3,eac3,mxf \
             --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_opatom \
-            --enable-parser=h264,hevc,vvc,vp9,av1,gif,webp,jpeg2000,aac,flac,mlp,ac3 \
+            --enable-parser=h264,hevc,vvc,vp9,av1,av2,gif,webp,jpeg2000,aac,flac,mlp,ac3 \
             --enable-filter=scale,format,aformat,aresample,null,anull,nlmeans,fps,split,palettegen,paletteuse,colorspace,tonemap
       - name: Build FFmpeg & checkasm on ARM64
         run: |

@@ -10634,6 +10634,7 @@ static const MOVParseTableEntry mov_default_parse_table[] = {
 { MKTAG('a','v','s','s'), mov_read_avss },
 { MKTAG('a','v','1','C'), mov_read_glbl },
 { MKTAG('a','v','2','C'), mov_read_glbl },
+{ MKTAG('a','u','2','C'), mov_read_glbl },
 { MKTAG('c','h','p','l'), mov_read_chpl },
 { MKTAG('c','o','6','4'), mov_read_stco },
 { MKTAG('c','o','l','r'), mov_read_colr },

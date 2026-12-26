@@ -327,7 +327,7 @@ Cflags: -I`${includedir}
     $encoders = "h264_mf,hevc_mf,aac_mf,opus,gif,prores_ks,prores_aw,dnxhd,v210,png,exr,dpx,ljpeg,mjpeg,ffv1,utvideo,jpeg2000,cfhd,hap,flac,alac,rawvideo,pcm_s16le,movtext"
     $demuxers = "mov,matroska,avi,asf,flv,mpegts,mpegps,mxf,ogg,wav,flac,mp3,aac,aiff,dsf,iff,wv,gif,image2,image2pipe,rawvideo,srt,ass,webvtt,apng,webp,png_pipe,exr_pipe,dpx_pipe,tiff_pipe,jpeg_pipe,bmp_pipe,ppm_pipe,image_j2k_pipe,concat,vvc,apv,bitpacked,av2,ivf"
     $muxers   = "mp4,mov,ipod,matroska,webm,avi,ogg,opus,adts,gif,flac,image2,rawvideo,wav,null,ivf"
-    $parsers  = "h264,hevc,vvc,vp8,vp9,av1,prores_raw,apv,mpeg4video,mpegvideo,vc1,aac,aac_latm,mpegaudio,opus,vorbis,flac,ac3,dca,mjpeg,png,webp,bmp,gif,jpeg2000"
+    $parsers  = "h264,hevc,vvc,vp8,vp9,av1,av2,prores_raw,apv,mpeg4video,mpegvideo,vc1,aac,aac_latm,mpegaudio,opus,vorbis,flac,ac3,dca,mjpeg,png,webp,bmp,gif,jpeg2000"
     $filters  = "scale,fps,trim,setpts,split,palettegen,paletteuse,format,aformat,anull,null,buffer,buffersink,abuffer,abuffersink,crop,aresample"
 
     if ($CodecProfile -eq "VintageLegacy") {

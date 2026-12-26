@@ -28,6 +28,7 @@
 #include "libavutil/hdr_dynamic_metadata.h"
 #include "libavutil/mastering_display_metadata.h"
 #include "libavutil/imgutils.h"
+#include "libavutil/mem.h"
 #include "libavutil/opt.h"
 
 #include "avcodec.h"
@@ -49,7 +50,17 @@ typedef struct Libdav2dContext {
 
     Dav2dData data;
     AVPacket *pkt_scratch;
+    AVPacket *pending_pkt;
+    size_t pending_off;
+    uint8_t *config_obus;
+    size_t config_obus_size;
+    int need_config_obus;
     int draining;
+    int saw_multi_tu;
+    int64_t last_out_pts;
+    int64_t last_known_pts;
+    int64_t frames_since_known_pts;
+    int64_t est_pts_step;
 
     int max_frame_delay;
     int apply_grain;
@@ -222,24 +233,168 @@ static void libdav2d_init_params(AVCodecContext *c,
         c->pix_fmt = pix_fmt[layout][hbd];
 }
 
-static int libdav2d_parse_extradata(AVCodecContext *c)
-{
-    Dav2dSequenceHeader seq;
-    int res;
+/* Annex-B OBU types used for ISOBMFF (av2C/av02/au02) & multi-TU IVF handling */
+#define FF_AV2_OBU_SEQ_HDR         1
+#define FF_AV2_OBU_TD              2
+#define FF_AV2_OBU_CLOSED_LOOP_KEY 4
+#define FF_AV2_OBU_OPEN_LOOP_KEY   5
+#define FF_AV2_OBU_META_SHORT      8
+#define FF_AV2_OBU_META_GROUP      9
+#define FF_AV2_OBU_LCR             16
+#define FF_AV2_OBU_ATLAS_SEG       17
+#define FF_AV2_OBU_OPS             18
+#define FF_AV2_OBU_MSDO            20
+#define FF_AV2_OBU_RAS_FRAME       21
+#define FF_AV2_OBU_PADDING         25
+#define FF_AV2_GLOBAL_XLAYER_ID    31
 
-    if (!c->extradata || c->extradata_size <= 0)
+static const uint8_t ff_av2_td_bytes[2] = { 0x01, 0x08 };
+
+typedef struct Av2ObuSlice {
+    const uint8_t *data;
+    size_t total_len;
+    uint8_t obu_type;
+    uint8_t xlayer_id;
+    uint8_t is_global_prefix_meta;
+} Av2ObuSlice;
+
+static size_t av2_read_uleb128(const uint8_t *buf, size_t sz, uint64_t *val)
+{
+    uint64_t v = 0;
+    unsigned shift = 0;
+    for (size_t i = 0; i < sz && i < 8; i++) {
+        uint8_t b = buf[i];
+        v |= (uint64_t)(b & 0x7fu) << shift;
+        if (!(b & 0x80u)) {
+            *val = v;
+            return i + 1;
+        }
+        shift += 7;
+    }
+    return 0;
+}
+
+static int av2_parse_next_obu(const uint8_t *buf, size_t sz, Av2ObuSlice *out)
+{
+    uint64_t obu_len = 0;
+    size_t leb = av2_read_uleb128(buf, sz, &obu_len);
+    const uint8_t *hdr;
+    uint8_t ext_flag, obu_type, xlayer_id;
+    size_t hdr_len = 1;
+
+    if (!leb || !obu_len || obu_len > sz - leb)
         return 0;
 
-    res = dav2d_parse_sequence_header(&seq, c->extradata, c->extradata_size);
-    if (res < 0 && c->extradata_size > 4 && (c->extradata[0] & 0x80)) {
-        /* Try skipping a 4-byte ISOBMFF configuration box header if present. */
-        res = dav2d_parse_sequence_header(&seq, c->extradata + 4, c->extradata_size - 4);
+    hdr = buf + leb;
+    ext_flag = (hdr[0] >> 7) & 1u;
+    obu_type = (hdr[0] >> 2) & 0x1fu;
+    if (ext_flag) {
+        if (obu_len < 2)
+            return 0;
+        xlayer_id = hdr[1] & 0x1fu;
+        hdr_len = 2;
+    } else if (obu_type == FF_AV2_OBU_TD || obu_type == FF_AV2_OBU_MSDO ||
+               obu_type == FF_AV2_OBU_LCR || obu_type == FF_AV2_OBU_OPS ||
+               obu_type == FF_AV2_OBU_ATLAS_SEG || obu_type == FF_AV2_OBU_PADDING) {
+        xlayer_id = FF_AV2_GLOBAL_XLAYER_ID;
+    } else {
+        xlayer_id = 0;
     }
-    if (res < 0)
-        return 0; /* No sequence header OBU in extradata; wait for in-band OBU. */
+
+    out->data = buf;
+    out->total_len = leb + (size_t)obu_len;
+    out->obu_type = obu_type;
+    out->xlayer_id = xlayer_id;
+    out->is_global_prefix_meta = 0;
+    if ((obu_type == FF_AV2_OBU_META_SHORT || obu_type == FF_AV2_OBU_META_GROUP) &&
+        xlayer_id == FF_AV2_GLOBAL_XLAYER_ID && obu_len > hdr_len) {
+        if (!((hdr[hdr_len] >> 7) & 1u))
+            out->is_global_prefix_meta = 1;
+    }
+    return 1;
+}
+
+static size_t av2_find_next_td(const uint8_t *buf, size_t sz, size_t start_off)
+{
+    size_t off = start_off;
+    int seen_first_obu = 0;
+    while (off < sz) {
+        Av2ObuSlice s;
+        if (!av2_parse_next_obu(buf + off, sz - off, &s))
+            return sz;
+        if (seen_first_obu && s.obu_type == FF_AV2_OBU_TD)
+            return off;
+        seen_first_obu = 1;
+        off += s.total_len;
+    }
+    return sz;
+}
+
+static int libdav2d_set_config_obus(AVCodecContext *c,
+                                    const uint8_t *extradata,
+                                    int extradata_size)
+{
+    Libdav2dContext *dav2d = c->priv_data;
+    Dav2dSequenceHeader seq;
+    const uint8_t *cfg_ptr = NULL;
+    size_t cfg_len = 0;
+    int res;
+
+    if (!extradata || extradata_size <= 0)
+        return 0;
+
+    res = dav2d_parse_sequence_header(&seq, extradata, (size_t)extradata_size);
+    if (res >= 0) {
+        cfg_ptr = extradata;
+        cfg_len = (size_t)extradata_size;
+    } else if (extradata_size > 2) {
+        /* Standard av2-isobmff OutOfBandAV2CodecConfigurationBox ('av2C'):
+         * 2-byte prefix (reserved1, config_obus_count_minus1) + Annex-B config_obu[]. */
+        res = dav2d_parse_sequence_header(&seq, extradata + 2, (size_t)extradata_size - 2);
+        if (res >= 0) {
+            cfg_ptr = extradata + 2;
+            cfg_len = (size_t)extradata_size - 2;
+        }
+    }
+    if (!cfg_ptr && extradata_size > 4 && (extradata[0] & 0x80)) {
+        /* Fallback for 4-byte prefixed configuration records. */
+        res = dav2d_parse_sequence_header(&seq, extradata + 4, (size_t)extradata_size - 4);
+        if (res >= 0) {
+            cfg_ptr = extradata + 4;
+            cfg_len = (size_t)extradata_size - 4;
+        }
+    }
+    if (!cfg_ptr)
+        return 0; /* In-band au2C or no sequence header OBU in extradata; wait for in-band OBU. */
+
+    /* Keep only valid Annex-B OBUs from the configuration record. */
+    {
+        size_t valid_len = 0;
+        while (valid_len < cfg_len) {
+            Av2ObuSlice s;
+            if (!av2_parse_next_obu(cfg_ptr + valid_len, cfg_len - valid_len, &s))
+                break;
+            valid_len += s.total_len;
+        }
+        if (valid_len > 0) {
+            uint8_t *copy = av_malloc(valid_len);
+            if (!copy)
+                return AVERROR(ENOMEM);
+            memcpy(copy, cfg_ptr, valid_len);
+            av_free(dav2d->config_obus);
+            dav2d->config_obus = copy;
+            dav2d->config_obus_size = valid_len;
+            dav2d->need_config_obus = 1;
+        }
+    }
 
     libdav2d_init_params(c, &seq, NULL);
     return ff_set_dimensions(c, seq.max_width, seq.max_height);
+}
+
+static int libdav2d_parse_extradata(AVCodecContext *c)
+{
+    return libdav2d_set_config_obus(c, c->extradata, c->extradata_size);
 }
 
 static av_cold int libdav2d_init(AVCodecContext *c)
@@ -302,6 +457,8 @@ static av_cold int libdav2d_init(AVCodecContext *c)
 
     dav2d->dovi.logctx = c;
     dav2d->dovi.cfg.dv_profile = 10;
+    dav2d->last_out_pts = AV_NOPTS_VALUE;
+    dav2d->last_known_pts = AV_NOPTS_VALUE;
     sd = ff_get_coded_side_data(c, AV_PKT_DATA_DOVI_CONF);
     if (sd && sd->size >= sizeof(dav2d->dovi.cfg))
         dav2d->dovi.cfg = *(AVDOVIDecoderConfigurationRecord *) sd->data;
@@ -316,7 +473,15 @@ static void libdav2d_flush(AVCodecContext *c)
     dav2d_data_unref(&dav2d->data);
     if (dav2d->pkt_scratch)
         av_packet_unref(dav2d->pkt_scratch);
+    av_packet_free(&dav2d->pending_pkt);
+    dav2d->pending_off = 0;
+    if (dav2d->config_obus_size > 0)
+        dav2d->need_config_obus = 1;
     dav2d->draining = 0;
+    dav2d->last_out_pts = AV_NOPTS_VALUE;
+    dav2d->last_known_pts = AV_NOPTS_VALUE;
+    dav2d->frames_since_known_pts = 0;
+    dav2d->est_pts_step = 0;
     dav2d_flush(dav2d->c);
 }
 
@@ -335,6 +500,140 @@ static void libdav2d_user_data_free(const uint8_t *data, void *opaque)
     av_packet_free(&pkt);
 }
 
+static int libdav2d_wrap_tu(AVCodecContext *c, Dav2dData *data,
+                            const uint8_t *buf, size_t sz,
+                            AVPacket *owned_pkt, AVBufferRef *shared_buf,
+                            int pkt_is_key)
+{
+    Libdav2dContext *dav2d = c->priv_data;
+    Av2ObuSlice first;
+    int first_valid = av2_parse_next_obu(buf, sz, &first);
+    int has_leading_td = first_valid && first.obu_type == FF_AV2_OBU_TD;
+    int has_seq_hdr = 0, has_rap = 0;
+    int inject_td, inject_cfg, res;
+
+    if (first_valid) {
+        size_t off = 0;
+        while (off < sz) {
+            Av2ObuSlice s;
+            if (!av2_parse_next_obu(buf + off, sz - off, &s))
+                break;
+            if (s.obu_type == FF_AV2_OBU_SEQ_HDR)
+                has_seq_hdr = 1;
+            else if (s.obu_type == FF_AV2_OBU_CLOSED_LOOP_KEY ||
+                     s.obu_type == FF_AV2_OBU_OPEN_LOOP_KEY ||
+                     s.obu_type == FF_AV2_OBU_RAS_FRAME)
+                has_rap = 1;
+            off += s.total_len;
+        }
+    }
+
+    inject_td = first_valid && !has_leading_td;
+    inject_cfg = (dav2d->config_obus_size > 0) && !has_seq_hdr &&
+                 (dav2d->need_config_obus || pkt_is_key || has_rap);
+
+    if (!inject_td && !inject_cfg) {
+        if (owned_pkt && owned_pkt->buf) {
+            res = dav2d_data_wrap(data, buf, sz, libdav2d_data_free, owned_pkt->buf);
+            if (res < 0) {
+                av_packet_free(&owned_pkt);
+                return res;
+            }
+            owned_pkt->buf = NULL;
+        } else if (shared_buf) {
+            AVBufferRef *ref = av_buffer_ref(shared_buf);
+            if (!ref) {
+                av_packet_free(&owned_pkt);
+                return AVERROR(ENOMEM);
+            }
+            res = dav2d_data_wrap(data, buf, sz, libdav2d_data_free, ref);
+            if (res < 0) {
+                av_buffer_unref(&ref);
+                av_packet_free(&owned_pkt);
+                return res;
+            }
+        } else {
+            uint8_t *dst = dav2d_data_create(data, sz);
+            if (!dst) {
+                av_packet_free(&owned_pkt);
+                return AVERROR(ENOMEM);
+            }
+            memcpy(dst, buf, sz);
+        }
+    } else {
+        /* Assemble Annex-B Temporal Unit per av2-isobmff / AV2 §7.3.5:
+         * TD + global config OBUs + sample global prefix metadata + grouped HLS config OBUs + remaining sample OBUs. */
+        size_t max_sz = sz + (inject_td ? sizeof(ff_av2_td_bytes) : 0) +
+                        (inject_cfg ? dav2d->config_obus_size : 0);
+        uint8_t *dst = dav2d_data_create(data, max_sz);
+        uint8_t *out = dst;
+        size_t sample_off = 0;
+
+        if (!dst) {
+            av_packet_free(&owned_pkt);
+            return AVERROR(ENOMEM);
+        }
+
+        if (has_leading_td) {
+            memcpy(out, first.data, first.total_len);
+            out += first.total_len;
+            sample_off = first.total_len;
+        } else if (inject_td) {
+            memcpy(out, ff_av2_td_bytes, sizeof(ff_av2_td_bytes));
+            out += sizeof(ff_av2_td_bytes);
+        }
+
+        if (inject_cfg) {
+            size_t cfg_off = 0;
+            /* 1) Global-scope config OBUs (xlayer_id == 31) */
+            while (cfg_off < dav2d->config_obus_size) {
+                Av2ObuSlice cs;
+                if (!av2_parse_next_obu(dav2d->config_obus + cfg_off,
+                                        dav2d->config_obus_size - cfg_off, &cs) ||
+                    cs.xlayer_id != FF_AV2_GLOBAL_XLAYER_ID)
+                    break;
+                memcpy(out, cs.data, cs.total_len);
+                out += cs.total_len;
+                cfg_off += cs.total_len;
+            }
+            /* 2) Sample global prefix metadata OBUs */
+            while (sample_off < sz) {
+                Av2ObuSlice ss;
+                if (!av2_parse_next_obu(buf + sample_off, sz - sample_off, &ss) ||
+                    !ss.is_global_prefix_meta)
+                    break;
+                memcpy(out, ss.data, ss.total_len);
+                out += ss.total_len;
+                sample_off += ss.total_len;
+            }
+            /* 3) Grouped HLS config OBUs (xlayer_id < 31, including Sequence Header) */
+            if (cfg_off < dav2d->config_obus_size) {
+                size_t rem = dav2d->config_obus_size - cfg_off;
+                memcpy(out, dav2d->config_obus + cfg_off, rem);
+                out += rem;
+            }
+            dav2d->need_config_obus = 0;
+        }
+
+        if (sample_off < sz) {
+            memcpy(out, buf + sample_off, sz - sample_off);
+            out += sz - sample_off;
+        }
+        data->sz = (size_t)(out - dst);
+    }
+
+    if (owned_pkt) {
+        res = dav2d_data_wrap_user_data(data, (const uint8_t *)owned_pkt,
+                                        libdav2d_user_data_free, owned_pkt);
+        if (res < 0) {
+            av_packet_free(&owned_pkt);
+            dav2d_data_unref(data);
+            return res;
+        }
+    }
+    return 0;
+}
+
 static int libdav2d_receive_frame_internal(AVCodecContext *c, Dav2dPicture *p)
 {
     Libdav2dContext *dav2d = c->priv_data;
@@ -342,59 +641,86 @@ static int libdav2d_receive_frame_internal(AVCodecContext *c, Dav2dPicture *p)
     int res;
 
     if (!data->sz && !dav2d->draining) {
-        AVPacket *pkt;
-        if (!dav2d->pkt_scratch) {
-            dav2d->pkt_scratch = av_packet_alloc();
-            if (!dav2d->pkt_scratch)
-                return AVERROR(ENOMEM);
-        }
-        pkt = dav2d->pkt_scratch;
+        if (dav2d->pending_pkt) {
+            AVPacket *pp = dav2d->pending_pkt;
+            size_t next_off = av2_find_next_td(pp->data, (size_t)pp->size, dav2d->pending_off);
+            size_t tu_sz = next_off - dav2d->pending_off;
+            const uint8_t *tu_ptr = pp->data + dav2d->pending_off;
+            int is_last = (next_off >= (size_t)pp->size);
 
-        res = ff_decode_get_packet(c, pkt);
-        if (res < 0 && res != AVERROR_EOF)
-            return res;
-
-        if (res == AVERROR_EOF) {
-            dav2d->draining = 1;
-            dav2d_send_data(dav2d->c, NULL);
-        } else if (pkt->size) {
-            if (c->skip_frame >= AVDISCARD_ALL) {
-                av_packet_unref(pkt);
-                return AVERROR(EAGAIN);
-            }
-            AVPacket *owned = av_packet_alloc();
-            if (!owned) {
-                av_packet_unref(pkt);
-                return AVERROR(ENOMEM);
-            }
-            av_packet_move_ref(owned, pkt);
-
-            if (owned->buf) {
-                res = dav2d_data_wrap(data, owned->data, owned->size,
-                                      libdav2d_data_free, owned->buf);
-                if (res < 0) {
-                    av_packet_free(&owned);
-                    return res;
-                }
-                owned->buf = NULL;
+            if (is_last) {
+                dav2d->pending_pkt = NULL;
+                dav2d->pending_off = 0;
+                res = libdav2d_wrap_tu(c, data, tu_ptr, tu_sz, pp, NULL,
+                                       !!(pp->flags & AV_PKT_FLAG_KEY));
             } else {
-                uint8_t *dst = dav2d_data_create(data, owned->size);
-                if (!dst) {
-                    av_packet_free(&owned);
+                dav2d->pending_off = next_off;
+                res = libdav2d_wrap_tu(c, data, tu_ptr, tu_sz, NULL, pp->buf, 0);
+            }
+            if (res < 0)
+                return res;
+        } else {
+            AVPacket *pkt;
+            if (!dav2d->pkt_scratch) {
+                dav2d->pkt_scratch = av_packet_alloc();
+                if (!dav2d->pkt_scratch)
+                    return AVERROR(ENOMEM);
+            }
+            pkt = dav2d->pkt_scratch;
+
+            res = ff_decode_get_packet(c, pkt);
+            if (res < 0 && res != AVERROR_EOF)
+                return res;
+
+            if (res == AVERROR_EOF) {
+                dav2d->draining = 1;
+                dav2d_send_data(dav2d->c, NULL);
+            } else if (pkt->size) {
+                size_t new_ed_sz = 0;
+                const uint8_t *new_ed;
+                AVPacket *owned;
+                size_t first_tu_end;
+
+                if (c->skip_frame >= AVDISCARD_ALL) {
+                    av_packet_unref(pkt);
+                    return AVERROR(EAGAIN);
+                }
+
+                new_ed = av_packet_get_side_data(pkt, AV_PKT_DATA_NEW_EXTRADATA, &new_ed_sz);
+                if (new_ed && new_ed_sz > 0 && new_ed_sz <= INT_MAX) {
+                    res = libdav2d_set_config_obus(c, new_ed, (int)new_ed_sz);
+                    if (res < 0) {
+                        av_packet_unref(pkt);
+                        return res;
+                    }
+                }
+
+                owned = av_packet_alloc();
+                if (!owned) {
+                    av_packet_unref(pkt);
                     return AVERROR(ENOMEM);
                 }
-                memcpy(dst, owned->data, owned->size);
-            }
+                av_packet_move_ref(owned, pkt);
 
-            res = dav2d_data_wrap_user_data(data, (const uint8_t *)owned,
-                                            libdav2d_user_data_free, owned);
-            if (res < 0) {
-                av_packet_free(&owned);
-                dav2d_data_unref(data);
-                return res;
+                first_tu_end = av2_find_next_td(owned->data, (size_t)owned->size, 0);
+                if (first_tu_end < (size_t)owned->size) {
+                    /* Multi-TU superframe packet (e.g. SVT-AV2 IVF): split on Temporal
+                     * Delimiter boundaries so earlier buffered pyramid frames do not
+                     * inherit the final displayed frame's PTS and jump backwards on output. */
+                    dav2d->saw_multi_tu = 1;
+                    dav2d->pending_pkt = owned;
+                    dav2d->pending_off = first_tu_end;
+                    res = libdav2d_wrap_tu(c, data, owned->data, first_tu_end,
+                                           NULL, owned->buf, 0);
+                } else {
+                    res = libdav2d_wrap_tu(c, data, owned->data, (size_t)owned->size,
+                                           owned, NULL, !!(owned->flags & AV_PKT_FLAG_KEY));
+                }
+                if (res < 0)
+                    return res;
+            } else {
+                return AVERROR(EAGAIN);
             }
-        } else {
-            return AVERROR(EAGAIN);
         }
     }
 
@@ -518,6 +844,27 @@ static int libdav2d_receive_frame(AVCodecContext *c, AVFrame *frame)
         res = ff_decode_frame_props_from_pkt(c, frame, pkt);
         if (res < 0)
             goto fail;
+        if (frame->pts != AV_NOPTS_VALUE) {
+            if (dav2d->last_known_pts != AV_NOPTS_VALUE &&
+                dav2d->frames_since_known_pts > 0 &&
+                frame->pts > dav2d->last_known_pts) {
+                int64_t delta = frame->pts - dav2d->last_known_pts;
+                int64_t step = delta / dav2d->frames_since_known_pts;
+                if (step > 0)
+                    dav2d->est_pts_step = step;
+            }
+            dav2d->last_known_pts = frame->pts;
+            dav2d->frames_since_known_pts = 1;
+            dav2d->last_out_pts = frame->pts;
+        }
+    } else if (dav2d->saw_multi_tu) {
+        frame->pts = AV_NOPTS_VALUE;
+        frame->pkt_dts = AV_NOPTS_VALUE;
+        if (dav2d->last_out_pts != AV_NOPTS_VALUE && dav2d->est_pts_step > 0) {
+            frame->pts = dav2d->last_out_pts + dav2d->est_pts_step;
+            dav2d->last_out_pts = frame->pts;
+        }
+        dav2d->frames_since_known_pts++;
     }
 
     if (p->frame_hdr->frame_type == DAV2D_FRAME_TYPE_KEY)
@@ -605,6 +952,8 @@ static av_cold int libdav2d_close(AVCodecContext *c)
     ff_dovi_ctx_unref(&dav2d->dovi);
     dav2d_data_unref(&dav2d->data);
     av_packet_free(&dav2d->pkt_scratch);
+    av_packet_free(&dav2d->pending_pkt);
+    av_freep(&dav2d->config_obus);
     dav2d_close(&dav2d->c);
 
     return 0;
