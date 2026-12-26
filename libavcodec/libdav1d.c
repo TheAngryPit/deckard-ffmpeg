@@ -558,9 +558,9 @@ static int libdav1d_plan_skip(Libdav1dContext *dav1d, AVCodecContext *c,
     *kept_bytes = 0;
     *all_kept = 1;
 
-    if (skip < AVDISCARD_NONREF && dav1d->has_seq_hdr && !(pkt->flags & AV_PKT_FLAG_KEY))
-        return 1;
-
+    /* Always parse OBU headers (even when skip < AVDISCARD_NONREF) so seq_hdr and
+     * delayed_key_mask stay accurate if skip_frame is enabled mid-stream without a
+     * flush (e.g. SVT-AV1 unshown forward keyframes inside non-KEY packets). */
     while (rem > 0) {
         int64_t obu_size = 0;
         int start_pos = 0, type = 0, temporal_id = 0, spatial_id = 0;
@@ -648,17 +648,21 @@ static int libdav1d_plan_skip(Libdav1dContext *dav1d, AVCodecContext *c,
             keep = !drop_tiles;
             break;
         default:
-            goto keep_full_verbatim;
+            if (skip >= AVDISCARD_NONREF)
+                goto keep_full_verbatim;
+            break;
         }
 
-        if (keep) {
-            if (append_obu_span(spans, &span_count, max_spans, off, len) < 0)
-                goto keep_full_verbatim;
-            total += len;
-            if (is_core)
-                kept_core = 1;
-        } else {
-            dropped_any = 1;
+        if (skip >= AVDISCARD_NONREF) {
+            if (keep) {
+                if (append_obu_span(spans, &span_count, max_spans, off, len) < 0)
+                    goto keep_full_verbatim;
+                total += len;
+                if (is_core)
+                    kept_core = 1;
+            } else {
+                dropped_any = 1;
+            }
         }
 
         off += len;
