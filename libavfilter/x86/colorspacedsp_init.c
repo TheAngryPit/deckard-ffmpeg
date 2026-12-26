@@ -149,11 +149,7 @@ void ff_colorspacedsp_x86_init(ColorSpaceDSPContext *dsp)
         dsp->multiply3x3 = ff_multiply3x3_avx2;
         dsp->apply_lut   = ff_apply_lut_avx2;
     }
-
-#if HAVE_AVX512_EXTERNAL
-    if (EXTERNAL_AVX512(cpu_flags)) {
-        dsp->apply_lut   = ff_apply_lut_avx512;
-    }
-#endif
+    /* Note: AVX-512 16-lane vpgatherdd is slower than 8-lane AVX2 gather on both
+     * Intel Xeon (GDS mitigation) and AMD Zen 4 (microcoded gather); keep AVX2. */
 #endif
 }
