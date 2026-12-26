@@ -19,16 +19,47 @@
  */
 
 #include <assert.h>
+#include <stddef.h>
 #include <string.h>
+
+#include "config.h"
 
 #include "libavutil/attributes.h"
 #include "libavutil/avassert.h"
+#include "libavutil/cpu.h"
 #include "libavutil/mem.h"
 #include "libavutil/refstruct.h"
+
+#if ARCH_X86_64
+#include "libavutil/x86/cpu.h"
+#elif ARCH_AARCH64
+#include "libavutil/aarch64/cpu.h"
+#endif
 
 #include "cms.h"
 #include "csputils.h"
 #include "lut3d.h"
+
+static_assert(sizeof(v3u16_t) == 6, "v3u16_t size mismatch");
+static_assert(sizeof(v2u16_t) == 4, "v2u16_t size mismatch");
+static_assert(offsetof(SwsLut3D, output) - offsetof(SwsLut3D, input) ==
+              sizeof(((SwsLut3D *) 0)->input),
+              "SwsLut3D output offset mismatch");
+static_assert(offsetof(SwsLut3D, tone_map) - offsetof(SwsLut3D, input) ==
+              sizeof(((SwsLut3D *) 0)->input) + sizeof(((SwsLut3D *) 0)->output),
+              "SwsLut3D tone_map offset mismatch");
+
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+void ff_sws_lut3d_rgba64_static_row_avx2(const v3u16_t *lut_base,
+                                         const uint16_t *in, uint16_t *out, int w);
+void ff_sws_lut3d_rgba64_dynamic_row_avx2(const v3u16_t *lut_base,
+                                          const uint16_t *in, uint16_t *out, int w);
+#elif ARCH_AARCH64 && HAVE_NEON
+void ff_sws_lut3d_rgba64_static_row_neon(const v3u16_t *lut_base,
+                                         const uint16_t *in, uint16_t *out, int w);
+void ff_sws_lut3d_rgba64_dynamic_row_neon(const v3u16_t *lut_base,
+                                          const uint16_t *in, uint16_t *out, int w);
+#endif
 
 SwsLut3D *ff_sws_lut3d_alloc(void)
 {
@@ -39,6 +70,9 @@ SwsLut3D *ff_sws_lut3d_alloc(void)
 
     lut3d->map = (SwsColorMap) {0};
     lut3d->dynamic = false;
+    /* Initialize guard words right after input/output tables for wide SIMD loads */
+    lut3d->output[0][0][0] = (v3u16_t) {0};
+    lut3d->tone_map[0]     = (v2u16_t) {0};
     return lut3d;
 }
 
@@ -235,11 +269,42 @@ void ff_sws_lut3d_apply_rgba64(const SwsLut3D *lut3d, const uint8_t *in,
                                int in_stride, uint8_t *out, int out_stride,
                                int w, int h)
 {
+    void (*row_fn)(const v3u16_t *, const uint16_t *, uint16_t *, int) = NULL;
+    int simd_w = 0;
+
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+    {
+        const int cpu_flags = av_get_cpu_flags();
+        if (EXTERNAL_AVX2_FAST(cpu_flags) && w >= 8) {
+            row_fn = lut3d->dynamic ? ff_sws_lut3d_rgba64_dynamic_row_avx2
+                                    : ff_sws_lut3d_rgba64_static_row_avx2;
+            simd_w = w & ~7;
+        }
+    }
+#elif ARCH_AARCH64 && HAVE_NEON
+    {
+        const int cpu_flags = av_get_cpu_flags();
+        if (have_neon(cpu_flags) && w >= 4) {
+            row_fn = lut3d->dynamic ? ff_sws_lut3d_rgba64_dynamic_row_neon
+                                    : ff_sws_lut3d_rgba64_static_row_neon;
+            simd_w = w & ~3;
+        }
+    }
+#endif
+
     while (h--) {
         const uint16_t *in16 = (const uint16_t *) in;
         uint16_t *out16 = (uint16_t *) out;
+        int x = 0;
 
-        for (int x = 0; x < w; x++) {
+        if (row_fn) {
+            row_fn(&lut3d->input[0][0][0], in16, out16, simd_w);
+            in16  += 4 * simd_w;
+            out16 += 4 * simd_w;
+            x = simd_w;
+        }
+
+        for (; x < w; x++) {
             v3u16_t c = { in16[0], in16[1], in16[2] };
             c = lookup_input16(lut3d, c);
 

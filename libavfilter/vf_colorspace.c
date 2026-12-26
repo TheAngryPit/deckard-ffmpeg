@@ -289,23 +289,6 @@ static void fill_whitepoint_conv_table(double out[3][3], enum WhitepointAdaptati
     ff_matrix_mul_3x3(out, tmp, mai);
 }
 
-static void apply_lut(int16_t *buf[3], ptrdiff_t stride,
-                      int w, int h, const int16_t *lut)
-{
-    int y, x, n;
-
-    for (n = 0; n < 3; n++) {
-        int16_t *data = buf[n];
-
-        for (y = 0; y < h; y++) {
-            for (x = 0; x < w; x++)
-                data[x] = lut[av_clip_uintp2(2048 + data[x], 15)];
-
-            data += stride;
-        }
-    }
-}
-
 typedef struct ThreadData {
     AVFrame *in, *out;
     ptrdiff_t in_linesize[3], out_linesize[3];
@@ -365,10 +348,10 @@ static int convert(AVFilterContext *ctx, void *data, int job_nr, int n_jobs)
         s->yuv2rgb(rgb, s->rgb_stride, in_data, td->in_linesize, w, h,
                    s->yuv2rgb_coeffs, s->yuv_offset[0]);
         if (!s->rgb2rgb_passthrough) {
-            apply_lut(rgb, s->rgb_stride, w, h, s->lin_lut);
+            s->dsp.apply_lut(rgb, s->rgb_stride, w, h, s->lin_lut);
             if (!s->lrgb2lrgb_passthrough)
                 s->dsp.multiply3x3(rgb, s->rgb_stride, w, h, s->lrgb2lrgb_coeffs);
-            apply_lut(rgb, s->rgb_stride, w, h, s->delin_lut);
+            s->dsp.apply_lut(rgb, s->rgb_stride, w, h, s->delin_lut);
         }
         if (s->dither == DITHER_FSB) {
             s->rgb2yuv_fsb(out_data, td->out_linesize, rgb, s->rgb_stride, w, h,

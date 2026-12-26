@@ -22,19 +22,36 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct Float2HalfTables;
+
 typedef struct ExrDSPContext {
     void (*reorder_pixels)(uint8_t *dst, const uint8_t *src, ptrdiff_t size);
     void (*predictor)(uint8_t *src, ptrdiff_t size);
     void (*b44_unpack_block)(uint8_t *dst, ptrdiff_t stride, const uint8_t src[14]);
     void (*wav_decode_14_p1)(uint16_t *r0, uint16_t *r1, int nx);
     void (*wav_decode_16_p1)(uint16_t *r0, uint16_t *r1, int nx);
+    void (*wav_decode_14_p2)(uint16_t *r0, uint16_t *r1, int nx);
+    void (*wav_decode_16_p2)(uint16_t *r0, uint16_t *r1, int nx);
+    void (*wav_decode_14_ox2_p1)(uint16_t *r0, uint16_t *r1, int nx);
+    void (*wav_decode_16_ox2_p1)(uint16_t *r0, uint16_t *r1, int nx);
     void (*pxr24_half)(uint8_t *dst, const uint8_t *hi, const uint8_t *lo, ptrdiff_t width);
     void (*dwa_idct_8x8)(float *block, const float coef[7]);
     void (*reorder_and_predict)(uint8_t *dst, const uint8_t *src, ptrdiff_t size);
     void (*float_to_half)(uint16_t *dst, const float *src, ptrdiff_t n);
+    void (*half_to_float)(float *dst, const uint16_t *src, ptrdiff_t n);
+    void (*dwa_csc_to_linear_half)(uint16_t *dst_r, uint16_t *dst_g, uint16_t *dst_b,
+                                   const float *y, const float *u, const float *v,
+                                   const struct Float2HalfTables *f2h);
+    void (*dwa_csc_to_linear_float)(float *dst_r, float *dst_g, float *dst_b,
+                                    const float *y, const float *u, const float *v);
     int64_t (*rle_compress)(uint8_t *out, int64_t out_size, const uint8_t *in, int64_t in_size);
     float dwa_idct_coefs[7];
 } ExrDSPContext;
+
+void ff_exr_dwa_csc_to_linear_half_fixup(uint16_t *dst_r, uint16_t *dst_g, uint16_t *dst_b,
+                                         const float *y, const float *u, const float *v,
+                                         const struct Float2HalfTables *f2h,
+                                         const uint64_t mask[3]);
 
 void ff_exrdsp_init(ExrDSPContext *c);
 void ff_exrdsp_init_aarch64(ExrDSPContext *c);

@@ -49,10 +49,10 @@ jobs:
             --enable-zlib --enable-libdav2d --enable-protocol=file,pipe \
             --enable-decoder=h264,hevc,vvc,vp8,vp9,av1,libdav2d,prores,dnxhd,mjpeg,mpeg4,mpeg2video,rawvideo,v210,apv,bitpacked,vc1,gif,webp,exr,dpx,png,ffv1,cfhd,hap,utvideo,jpeg2000,aac,mp3,opus,vorbis,flac,alac,pcm_s16le \
             --enable-encoder=rawvideo,prores_ks,prores_aw,dnxhd,v210,gif,png,exr,dpx,ljpeg,mjpeg,ffv1,cfhd,hap,utvideo,jpeg2000,aac,opus,flac,alac,pcm_s16le \
-            --enable-demuxer=mov,matroska,avi,mpegts,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac \
-            --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac \
+            --enable-demuxer=mov,matroska,avi,mpegts,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac,mxf \
+            --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_d10,mxf_opatom \
             --enable-parser=h264,hevc,vvc,vp9,av1,gif,webp,jpeg2000,aac,opus \
-            --enable-filter=scale,format,null,anull,gblur,blend,colorspace,yadif,nlmeans
+            --enable-filter=scale,format,null,anull,gblur,blend,colorspace,tonemap,yadif,nlmeans
       - name: Build FFmpeg & checkasm
         run: make -C build -j$(nproc) ffmpeg ffprobe tests/checkasm/checkasm
       - name: Static x86-64 NASM ISA & ABI Linter (I-029 — Zero EVEX/ICL/YMM/INIT_ZMM Violations)
@@ -153,6 +153,9 @@ jobs:
           W9_ENC=$(./build/tests/checkasm/checkasm --test=jpeg2000dsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=cfhddsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=cfhdencdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=texturedsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=dpxdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=mjpegdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=aacencdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=celt_pvq --bench 2>&1)
           echo "$W9_ENC"
           echo "::notice title=Wave 9 x86_64 DCP/CFHD/HAP/DPX/LJPEG/AAC/Opus AVX2/AVX-512::$(echo "$W9_ENC" | grep -E '(cblk_quant_prep_53|cfhd_vert_filter|cfhdenc_vert_filter|dec_dxt5ys_row|enc_dxt5ys_row|unpack_rgb10be|escape_ff|nmr_trellis_step|pvq_search_176)_' | head -n 18 | tr '\n' ' ' || true)"
+          W10_X86=$(./build/tests/checkasm/checkasm --test=exrdsp --function='*(dwa_csc_to_linear|half_to_float|wav_decode_*p2|wav_decode_*ox2)*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=sw_ops --function='*lut_3d*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_colorspace --function='*apply_lut*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_tonemap --bench 2>&1)
+          echo "$W10_X86"
+          echo "::notice title=Wave 10 x86_64 EXR DWAA/PIZ + HDR LUT3D + Tonemap/Colorspace::$(echo "$W10_X86" | grep -E '(dwa_csc_to_linear_|half_to_float_|wav_decode_14_(p2|ox2_p1)_|lut_3d_xyz_dynamic_|apply_lut_|tonemap_(hable|mobius|reinhard)_desat_)' | head -n 24 | tr '\n' ' ' || true)"
           # Zero-PGO identical-binary real 4K60 H.264 8-bit benchmark on Linux GCC (interleaved 5-run median, FULL 240-frame SHA-256)
           curl -fsSL -o /tmp/jf_4k_avc_40m.mp4 "https://repo.jellyfin.org/test-videos/SDR/AVC/Test%20Jellyfin%204K%20AVC%2040M.mp4"
           CPU_MODEL=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)
@@ -483,10 +486,10 @@ jobs:
               --enable-zlib --enable-libdav2d --enable-protocol=file,pipe \
               --enable-decoder=h264,hevc,vp9,mpeg4,prores,dnxhd,png,exr,dpx,mjpeg,ffv1,cfhd,hap,utvideo,jpeg2000,rawvideo,pcm_s16le,pcm_s24le,flac,alac,aac,opus,libdav2d,gif \
               --enable-encoder=rawvideo,mpeg4,prores_ks,prores_aw,dnxhd,png,exr,dpx,ljpeg,mjpeg,ffv1,cfhd,hap,utvideo,jpeg2000,flac,alac,aac,opus,gif,pcm_s16le \
-              --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,dsf,iff,av2,ivf,gif,flac,aac,image2 \
-              --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac \
+              --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,dsf,iff,av2,ivf,gif,flac,aac,image2,mxf \
+              --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_opatom \
               --enable-parser=gif,flac \
-              --enable-filter=scale,format,aformat,aresample,null,anull,v360,blend \
+              --enable-filter=scale,format,aformat,aresample,null,anull,v360,blend,colorspace,tonemap \
               --extra-cflags="-fno-sanitize=alignment,shift-base -fno-sanitize-recover=all"
             make -j$(nproc) ffmpeg
           )
@@ -616,8 +619,19 @@ jobs:
             ./build-asan/ffmpeg -v error -y -threads 24 -i /tmp/tsan_hevc.mp4 -frames:v 40 -c:v rawvideo -f null -
             ./build-asan/ffmpeg -v error -y -threads 32 -i /tmp/tsan_hevc.mp4 -frames:v 1 -c:v rawvideo -f null -
             ./build-asan/ffmpeg -v error -y -threads 24 -i /tmp/tsan_h264.mp4 -frames:v 40 -c:v rawvideo -f null -
+            # Wave 10 ASan/LSan/UBSan fortress (EXR PIZ+Slice-MT, MXF OP1a mux+demux+seek, colorspace, tonemap)
+            ./build-asan/ffmpeg -v error -y -i /tmp/asan_dnxhr12.mov -frames:v 2 -pix_fmt gbrpf32le -c:v exr -compression piz -format float /tmp/asan_w10_piz_%02d.exr
+            ./build-asan/ffmpeg -v error -y -threads 4 -i /tmp/asan_w10_piz_%02d.exr -c:v rawvideo -f null -
+            ./build-asan/ffmpeg -v error -y -i /tmp/asan_dnxhr12.mov -frames:v 2 -pix_fmt gbrpf32le -c:v exr -compression piz -format half /tmp/asan_w10_pizh_%02d.exr
+            ./build-asan/ffmpeg -v error -y -threads 4 -i /tmp/asan_w10_pizh_%02d.exr -c:v rawvideo -f null -
+            ./build-asan/ffmpeg -v error -y -i /tmp/asan_dnxhr12.mov -frames:v 8 -s 1920x1080 -r 25 -pix_fmt yuv422p10le -c:v dnxhd -b:v 185M -an -f mxf /tmp/asan_w10.mxf
+            ./build-asan/ffmpeg -v error -y -i /tmp/asan_w10.mxf -c:v rawvideo -f null -
+            ./build-asan/ffmpeg -v error -y -ss 0.16 -i /tmp/asan_w10.mxf -frames:v 2 -c:v rawvideo -f null -
+            ./build-asan/ffmpeg -v error -y -i /tmp/asan_dnxhr12.mov -frames:v 2 -vf "format=yuv420p10le,colorspace=all=bt709:iall=bt2020" -c:v rawvideo -f null -
+            ./build-asan/ffmpeg -v error -y -i /tmp/asan_dnxhr12.mov -frames:v 2 -vf "format=gbrpf32le,tonemap=hable:desat=2.0" -c:v rawvideo -f null -
+            ./build-asan/ffmpeg -v error -y -i /tmp/asan_dnxhr12.mov -frames:v 2 -vf "format=gbrpf32le,tonemap=mobius:desat=2.0" -c:v rawvideo -f null -
           '
-          echo "::notice title=ASan/LSan/UBSan Regression Fortress::PASS test_regressions (12/12, 0 leaks) + slicethread (6k+32T lazy, 0 leaks) + 10-bit swscale parity (4/4) + AV2 libdav2d/av2dec (0 leaks) + Deckard GIF 1T/4T (5 real/truncated GIFs, 0 leaks) + FLAC/ALAC + DNxHR Slice-MT + Wave 9 (7 codecs) + I-028 24T/32T HEVC/H.264 (0 leaks)"
+          echo "::notice title=ASan/LSan/UBSan Regression Fortress::PASS test_regressions (12/12, 0 leaks) + slicethread (6k+32T lazy, 0 leaks) + 10-bit swscale parity (4/4) + AV2 libdav2d/av2dec (0 leaks) + Deckard GIF 1T/4T (5 real/truncated GIFs, 0 leaks) + FLAC/ALAC + DNxHR Slice-MT + Wave 9 (7 codecs) + Wave 10 (EXR PIZ/MXF/colorspace/tonemap) + I-028 24T/32T HEVC/H.264 (0 leaks)"
 
   linux-fate:
     name: Linux x86_64 (Upstream FFmpeg FATE Suite + 0-ULP gblur Proof)
@@ -1026,10 +1040,10 @@ jobs:
             --enable-zlib --enable-libdav2d --enable-protocol=file,pipe \
             --enable-decoder=h264,hevc,vvc,vp8,vp9,av1,libdav2d,prores,dnxhd,mjpeg,gif,webp,exr,dpx,png,ffv1,cfhd,hap,utvideo,v210,jpeg2000,rawvideo,aac,opus,flac,alac,truehd,mlp,ac3,eac3,pcm_s16le,pcm_s24le \
             --enable-encoder=rawvideo,prores_ks,prores_aw,dnxhd,v210,gif,png,exr,dpx,ljpeg,mjpeg,ffv1,cfhd,hap,utvideo,jpeg2000,aac,opus,flac,alac \
-            --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac,truehd,mlp,ac3,eac3 \
-            --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac \
+            --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac,truehd,mlp,ac3,eac3,mxf \
+            --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_opatom \
             --enable-parser=h264,hevc,vvc,vp9,av1,gif,webp,jpeg2000,aac,flac,mlp,ac3 \
-            --enable-filter=scale,format,aformat,aresample,null,anull,nlmeans,fps,split,palettegen,paletteuse
+            --enable-filter=scale,format,aformat,aresample,null,anull,nlmeans,fps,split,palettegen,paletteuse,colorspace,tonemap
       - name: Build FFmpeg & checkasm on ARM64
         run: |
           if ! make -C build -j$(sysctl -n hw.ncpu) ffmpeg ffprobe tests/checkasm/checkasm > build.log 2>&1; then
@@ -1108,6 +1122,9 @@ jobs:
           W9_ENC_ARM=$(./build/tests/checkasm/checkasm --test=jpeg2000dsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=cfhddsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=cfhdencdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=texturedsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=dpxdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=mjpegdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=aacencdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=celt_pvq --bench 2>&1)
           echo "$W9_ENC_ARM"
           echo "::notice title=Wave 9 Apple Silicon DCP/CFHD/HAP/DPX/LJPEG/AAC/Opus NEON::$(echo "$W9_ENC_ARM" | grep -E '(cblk_quant_prep_53|cfhd_vert_filter|cfhdenc_vert_filter|dec_dxt5ys_row|enc_dxt5ys_row|unpack_rgb10be|escape_ff|nmr_trellis_step|pvq_search_176)_' | head -n 18 | tr '\n' ' ' || true)"
+          W10_ARM=$(./build/tests/checkasm/checkasm --test=exrdsp --function='*(dwa_csc_to_linear|wav_decode_*p2|wav_decode_*ox2)*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=sw_ops --function='*lut_3d*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_colorspace --function='*(apply_lut|multiply3x3|yuv2rgb_420p10|rgb2yuv_420p10|yuv2yuv_420p10to10)*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_tonemap --bench 2>&1)
+          echo "$W10_ARM"
+          echo "::notice title=Wave 10 Apple Silicon EXR DWAA/PIZ + HDR LUT3D + Colorspace/Tonemap NEON::$(echo "$W10_ARM" | grep -E '(dwa_csc_to_linear_|wav_decode_14_(p2|ox2_p1)_|lut_3d_xyz_dynamic_|apply_lut_|yuv2rgb_420p10_|rgb2yuv_420p10_|tonemap_(hable|reinhard|clip)_desat_)' | head -n 24 | tr '\n' ' ' || true)"
           DYLD_LIBRARY_PATH=$PWD/build/libavcodec:$PWD/build/libavformat:$PWD/build/libavutil:$PWD/build/libswscale:$PWD/build/libswresample:$PWD/build/libavfilter \
           python3 -c '
           import subprocess, hashlib

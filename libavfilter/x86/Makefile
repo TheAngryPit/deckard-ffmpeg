@@ -66,6 +66,8 @@ X86ASM-OBJS-$(CONFIG_THRESHOLD_FILTER)       += x86/vf_threshold.o            \
                                                 x86/vf_threshold_init.o
 X86ASM-OBJS-$(CONFIG_TINTERLACE_FILTER)      += x86/vf_interlace.o            \
                                                 x86/vf_tinterlace_init.o
+X86ASM-OBJS-$(CONFIG_TONEMAP_FILTER)         += x86/tonemapdsp.o              \
+                                                x86/tonemapdsp_init.o
 X86ASM-OBJS-$(CONFIG_TRANSPOSE_FILTER)       += x86/vf_transpose.o            \
                                                 x86/vf_transpose_init.o
 X86ASM-OBJS-$(CONFIG_VOLUME_FILTER)          += x86/af_volume.o x86/af_volume_init.o

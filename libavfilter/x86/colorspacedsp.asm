@@ -49,6 +49,9 @@ pd_8192:  times 8 dd 8192
 pd_32768: times 8 dd 32768
 pd_131072: times 8 dd 131072
 pd_rgb2yuv_perm: dd 0, 4, 1, 5, 2, 6, 3, 7
+lut_tail_mask_16:
+    dw 0x0000, 0x0001, 0x0003, 0x0007, 0x000f, 0x001f, 0x003f, 0x007f
+    dw 0x00ff, 0x01ff, 0x03ff, 0x07ff, 0x0fff, 0x1fff, 0x3fff, 0x7fff
 
 SECTION .text
 
@@ -2875,5 +2878,195 @@ cglobal multiply3x3, 5, 8, 16, data, stride, ww, h, c, data2, x, tmp
     jg .loop_v
 
     RET
+
+; void ff_apply_lut_avx2(int16_t *buf[3], ptrdiff_t stride,
+;                        int w, int h, const int16_t *lut)
+INIT_YMM avx2
+cglobal apply_lut, 5, 11, 11, buf, stride, w, h, lut, plane, y, data, idx, rem, tmp
+    test        wd, wd
+    jle .done
+    test        hd, hd
+    jle .done
+    movsxdifnidn wq, wd
+    movsxdifnidn hq, hd
+    shl         strideq, 1
+
+    vmovdqa     m8, [pw_2048]
+    vpxor       m9, m9, m9
+    vmovdqa     m10, [pd_1]
+    mov         planed, 3
+
+.loop_plane:
+    mov         dataq, [bufq]
+    add         bufq, gprsize
+    mov         yd, hd
+
+.loop_y:
+    xor         idxq, idxq
+    mov         remq, wq
+    cmp         remq, 16
+    jl .tail8
+
+    align 16
+.loop16:
+    vmovdqu     xm0, [dataq + idxq*2]
+    vmovdqu     xm4, [dataq + idxq*2 + 16]
+    vpaddsw     xm0, xm0, xm8
+    vpaddsw     xm4, xm4, xm8
+    vpmaxsw     xm0, xm0, xm9
+    vpmaxsw     xm4, xm4, xm9
+    vpmovzxwd   m0, xm0
+    vpmovzxwd   m4, xm4
+    vpandn      m1, m0, m10
+    vpandn      m5, m4, m10
+    vpslld      m1, m1, 4
+    vpslld      m5, m5, 4
+    vpsrad      m0, m0, 1
+    vpsrad      m4, m4, 1
+    vpcmpeqd    m2, m2, m2
+    vpcmpeqd    m6, m6, m6
+    vpgatherdd  m3, [lutq + m0*4], m2
+    vpgatherdd  m7, [lutq + m4*4], m6
+    vpsllvd     m3, m3, m1
+    vpsllvd     m7, m7, m5
+    vpsrad      m3, m3, 16
+    vpsrad      m7, m7, 16
+    vpackssdw   m3, m3, m7
+    vpermq      m3, m3, 0xD8
+    vmovdqu     [dataq + idxq*2], m3
+    add         idxq, 16
+    sub         remq, 16
+    cmp         remq, 16
+    jge .loop16
+
+.tail8:
+    cmp         remq, 8
+    jl .scalar_check
+    vmovdqu     xm0, [dataq + idxq*2]
+    vpaddsw     xm0, xm0, xm8
+    vpmaxsw     xm0, xm0, xm9
+    vpmovzxwd   m0, xm0
+    vpandn      m1, m0, m10
+    vpslld      m1, m1, 4
+    vpsrad      m0, m0, 1
+    vpcmpeqd    m2, m2, m2
+    vpgatherdd  m3, [lutq + m0*4], m2
+    vpsllvd     m3, m3, m1
+    vpsrad      m3, m3, 16
+    vpackssdw   m3, m3, m3
+    vpermq      m3, m3, 0x08
+    vmovdqu     [dataq + idxq*2], xm3
+    add         idxq, 8
+    sub         remq, 8
+
+.scalar_check:
+    test        remq, remq
+    jz .next_y
+
+.scalar:
+    movsx       tmpd, word [dataq + idxq*2]
+    add         tmpd, 2048
+    test        tmpd, tmpd
+    jns .not_neg
+    xor         tmpd, tmpd
+.not_neg:
+    cmp         tmpd, 32767
+    jle .in_range
+    mov         tmpd, 32767
+.in_range:
+    movzx       tmpd, word [lutq + tmpq*2]
+    mov         word [dataq + idxq*2], tmpw
+    inc         idxq
+    dec         remq
+    jnz .scalar
+
+.next_y:
+    add         dataq, strideq
+    dec         yd
+    jg .loop_y
+
+    dec         planed
+    jg .loop_plane
+
+.done:
+    RET
+
+%if HAVE_AVX512_EXTERNAL
+; void ff_apply_lut_avx512(int16_t *buf[3], ptrdiff_t stride,
+;                          int w, int h, const int16_t *lut)
+INIT_ZMM avx512
+cglobal apply_lut, 5, 11, 7, buf, stride, w, h, lut, plane, y, data, idx, rem, tmp
+    test        wd, wd
+    jle .done
+    test        hd, hd
+    jle .done
+    movsxdifnidn wq, wd
+    movsxdifnidn hq, hd
+    shl         strideq, 1
+
+    vmovdqa32   ym4, [pw_2048]
+    vpxord      m5, m5, m5
+    vpbroadcastd m6, [pd_1]
+    mov         remq, wq
+    and         remq, 15
+    lea         tmpq, [lut_tail_mask_16]
+    kmovw       k7, [tmpq + remq*2]
+    mov         planed, 3
+
+.loop_plane:
+    mov         dataq, [bufq]
+    add         bufq, gprsize
+    mov         yd, hd
+
+.loop_y:
+    xor         idxq, idxq
+    mov         remq, wq
+    cmp         remq, 16
+    jl .tail
+
+    align 16
+.loop16:
+    vmovdqu16   ym0, [dataq + idxq*2]
+    vpaddsw     ym0, ym0, ym4
+    vpmaxsw     ym0, ym0, ym5
+    vpmovzxwd   m0, ym0
+    vpandd      m1, m0, m6
+    vpslld      m1, m1, 4
+    vpsrad      m0, m0, 1
+    kxnorw      k1, k1, k1
+    vpgatherdd  m2{k1}, [lutq + m0*4]
+    vpsrlvd     m2, m2, m1
+    vpmovdw     [dataq + idxq*2], m2
+    add         idxq, 16
+    sub         remq, 16
+    cmp         remq, 16
+    jge .loop16
+
+.tail:
+    test        remq, remq
+    jz .next_y
+    vmovdqu16   ym0{k7}{z}, [dataq + idxq*2]
+    vpaddsw     ym0, ym0, ym4
+    vpmaxsw     ym0, ym0, ym5
+    vpmovzxwd   m0, ym0
+    vpandd      m1, m0, m6
+    vpslld      m1, m1, 4
+    vpsrad      m0, m0, 1
+    kmovw       k1, k7
+    vpgatherdd  m2{k1}, [lutq + m0*4]
+    vpsrlvd     m2, m2, m1
+    vpmovdw     [dataq + idxq*2]{k7}, m2
+
+.next_y:
+    add         dataq, strideq
+    dec         yd
+    jg .loop_y
+
+    dec         planed
+    jg .loop_plane
+
+.done:
+    RET
+%endif ; HAVE_AVX512_EXTERNAL
 %endif
 %endif

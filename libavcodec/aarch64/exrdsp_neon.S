@@ -31,6 +31,31 @@ const b44_tables, align=4
         .short          -10, -4, -6, 0, -10, -4, -6, 0
 endconst
 
+const dwa_lin_consts, align=4
+        // +0:   CSC [1.5747f, 0.1873f, 0.4682f, 1.8556f]
+        .word           0x3fc98fc5, 0x3e3fcb92, 0x3eefb7e9, 0x3fed844d
+        // +16:  [2.2f, K_hi, K_lo, 48.0f]
+        .word           0x400ccccd, 0x404b21a8, 0xb37390c6, 0x42400000
+        // +32:  [cl0, cl1, cl2, cl3]
+        .word           0x404b21a6, 0xbfcb21a5, 0x3f876d96, 0xbf4b2655
+        // +48:  [cl4, cl5, cl6, cl7]
+        .word           0x3f21fd84, 0xbf067b81, 0x3ef56d1e, 0xbeeb44a3
+        // +64:  [cl8, ce0, ce1, ce2]
+        .word           0x3e89f91a, 0x3f317218, 0x3e75fdee, 0x3d63576b
+        // +80:  [ce3, ce4, ce5, 1.0f]
+        .word           0x3c1d9662, 0x3aafa26e, 0x39212c6c, 0x3f800000
+        // +96:  [sqrt05, tiny_lim, norm_lo, norm_hi]
+        .word           0x3f3504f3, 0x39b00000, 0x3c4fffff, 0x40c00000
+        // +112: bitmask weights {1, 2, 4, 8}
+        .word           0x00000001, 0x00000002, 0x00000004, 0x00000008
+        // +128: [chk_trunc, hsub_trunc, 0x1fff, 17]
+        .word           0x00000008, 0x38000000, 0x00001fff, 0x00000011
+        // +144: [chk_rne, hsub_rne, 0x1fff, 17]
+        .word           0x00001008, 0x37fff000, 0x00001fff, 0x00000011
+        // +160: [-150, 150, 127, 0]
+        .word           0xffffff6a, 0x00000096, 0x0000007f, 0x00000000
+endconst
+
 /* void ff_reorder_pixels_neon(uint8_t *dst, const uint8_t *src, ptrdiff_t size);
  * x0: dst, x1: src, x2: size
  */
@@ -418,6 +443,270 @@ endfunc
 
 wav_decode_p1 14
 wav_decode_p1 16
+
+/* void ff_wav_decode_{14,16}_p2_neon(uint16_t *r0, uint16_t *r1, int nx);
+ * x0: r0, x1: r1, w2: nx
+ * Stride-2 level (p == 2, ox == 1): updates indices 0,2 mod 4, preserves 1,3 mod 4.
+ */
+.macro wav_decode_p2 mode
+function ff_wav_decode_\mode\()_p2_neon, export=1
+    .if \mode == 16
+        movi            v31.8h, #0x80, lsl #8       // 0x8000
+    .endif
+        cmp             w2, #32
+        b.lt            2f
+1:
+        // 32 elements (8 quads) per iter via ld4/st4: odd elements stay untouched in v1,v3,v5,v7!
+        ld4             {v0.8h, v1.8h, v2.8h, v3.8h}, [x0]
+        ld4             {v4.8h, v5.8h, v6.8h, v7.8h}, [x1]
+    .if \mode == 14
+        sshr            v24.8h, v4.8h, #1
+        sshr            v25.8h, v6.8h, #1
+        sub             v17.8h, v0.8h, v24.8h       // i10
+        sub             v19.8h, v2.8h, v25.8h       // i11
+        add             v16.8h, v17.8h, v4.8h       // i00
+        add             v18.8h, v19.8h, v6.8h       // i01
+        sshr            v24.8h, v18.8h, #1
+        sshr            v25.8h, v19.8h, #1
+        sub             v2.8h,  v16.8h, v24.8h      // r0[x+2]
+        sub             v6.8h,  v17.8h, v25.8h      // r1[x+2]
+        add             v0.8h,  v2.8h,  v18.8h      // r0[x]
+        add             v4.8h,  v6.8h,  v19.8h      // r1[x]
+    .else
+        // Deferred ^0x8000 on i00 cancels with horizontal ^0x8000 on r0[x]!
+        ushr            v24.8h, v4.8h, #1
+        ushr            v25.8h, v6.8h, #1
+        sub             v17.8h, v0.8h, v24.8h       // i10
+        sub             v19.8h, v2.8h, v25.8h       // i11
+        add             v16.8h, v17.8h, v4.8h       // i00 ^ 0x8000
+        add             v18.8h, v19.8h, v6.8h       // i01 ^ 0x8000
+        eor             v18.16b, v18.16b, v31.16b   // i01
+        ushr            v24.8h, v18.8h, #1
+        ushr            v25.8h, v19.8h, #1
+        sub             v2.8h,  v16.8h, v24.8h      // r0[x+2] ^ 0x8000
+        sub             v6.8h,  v17.8h, v25.8h      // r1[x+2]
+        add             v0.8h,  v2.8h,  v18.8h      // r0[x] (exact!)
+        add             v4.8h,  v6.8h,  v19.8h      // r1[x] ^ 0x8000
+        eor             v2.16b, v2.16b, v31.16b     // r0[x+2]
+        eor             v4.16b, v4.16b, v31.16b     // r1[x]
+    .endif
+        st4             {v0.8h, v1.8h, v2.8h, v3.8h}, [x0], #64
+        st4             {v4.8h, v5.8h, v6.8h, v7.8h}, [x1], #64
+        sub             w2, w2, #32
+        cmp             w2, #32
+        b.ge            1b
+2:
+        cmp             w2, #16
+        b.lt            3f
+        ld4             {v0.4h, v1.4h, v2.4h, v3.4h}, [x0]
+        ld4             {v4.4h, v5.4h, v6.4h, v7.4h}, [x1]
+        wdec_step       \mode, v0, v4, v16, v17, v24
+        wdec_step       \mode, v2, v6, v18, v19, v25
+        wdec_step       \mode, v16, v18, v0, v2, v24
+        wdec_step       \mode, v17, v19, v4, v6, v25
+        st4             {v0.4h, v1.4h, v2.4h, v3.4h}, [x0], #32
+        st4             {v4.4h, v5.4h, v6.4h, v7.4h}, [x1], #32
+        sub             w2, w2, #16
+3:
+        cmp             w2, #4
+        b.lt            5f
+4:
+        ldrh            w3, [x0]                    // r0[0]
+        ldrh            w4, [x0, #4]                // r0[2]
+    .if \mode == 14
+        ldrsh           w5, [x1]                    // r1[0]
+        ldrsh           w6, [x1, #4]                // r1[2]
+        sub             w7, w3, w5, asr #1          // i10
+        add             w3, w7, w5                  // i00
+        sub             w8, w4, w6, asr #1          // i11
+        add             w4, w8, w6                  // i01
+        sxth            w4, w4
+        sxth            w8, w8
+        sub             w5, w3, w4, asr #1          // r0[2]
+        add             w3, w5, w4                  // r0[0]
+        sub             w6, w7, w8, asr #1          // r1[2]
+        add             w7, w6, w8                  // r1[0]
+    .else
+        ldrh            w5, [x1]                    // r1[0]
+        ldrh            w6, [x1, #4]                // r1[2]
+        sub             w7, w3, w5, lsr #1
+        add             w3, w7, w5
+        eor             w3, w3, #0x8000
+        sub             w8, w4, w6, lsr #1
+        add             w4, w8, w6
+        eor             w4, w4, #0x8000
+        and             w4, w4, #0xffff
+        and             w8, w8, #0xffff
+        sub             w5, w3, w4, lsr #1
+        add             w3, w5, w4
+        eor             w3, w3, #0x8000
+        sub             w6, w7, w8, lsr #1
+        add             w7, w6, w8
+        eor             w7, w7, #0x8000
+    .endif
+        strh            w3, [x0]
+        strh            w5, [x0, #4]
+        strh            w7, [x1]
+        strh            w6, [x1, #4]
+        add             x0, x0, #8
+        add             x1, x1, #8
+        sub             w2, w2, #4
+        cmp             w2, #4
+        b.ge            4b
+5:
+        tbz             w2, #1, 6f
+        ldrh            w3, [x0]
+    .if \mode == 14
+        ldrsh           w5, [x1]
+        sub             w7, w3, w5, asr #1
+        add             w3, w7, w5
+    .else
+        ldrh            w5, [x1]
+        sub             w7, w3, w5, lsr #1
+        add             w3, w7, w5
+        eor             w3, w3, #0x8000
+    .endif
+        strh            w3, [x0]
+        strh            w7, [x1]
+6:
+        ret
+endfunc
+.endm
+
+wav_decode_p2 14
+wav_decode_p2 16
+
+/* void ff_wav_decode_{14,16}_ox2_p1_neon(uint16_t *r0, uint16_t *r1, int nx);
+ * x0: r0, x1: r1, w2: nx (number of 32-bit pixels; 2*nx uint16_t per row)
+ * Fused dual-halfword Haar inverse wavelet for FLOAT/UINT32 PIZ (ox=2, p=1).
+ */
+.macro wav_decode_ox2_p1 mode
+function ff_wav_decode_\mode\()_ox2_p1_neon, export=1
+    .if \mode == 16
+        movi            v31.8h, #0x80, lsl #8       // 0x8000
+    .endif
+        cmp             w2, #16
+        b.lt            2f
+1:
+        // 16 32-bit pixels (32 halfwords = 64B) per iter via ld2.4s/st2.4s!
+        mov             x3, x0
+        mov             x4, x1
+        ld2             {v0.4s, v1.4s},   [x3], #32 // r0 even/odd pixels [0..7]
+        ld2             {v16.4s, v17.4s}, [x3]      // r0 even/odd pixels [8..15]
+        ld2             {v2.4s, v3.4s},   [x4], #32 // r1 even/odd pixels [0..7]
+        ld2             {v18.4s, v19.4s}, [x4]      // r1 even/odd pixels [8..15]
+
+    .if \mode == 14
+        sshr            v24.8h, v2.8h,  #1
+        sshr            v25.8h, v3.8h,  #1
+        sshr            v26.8h, v18.8h, #1
+        sshr            v27.8h, v19.8h, #1
+        sub             v5.8h,  v0.8h,  v24.8h
+        sub             v7.8h,  v1.8h,  v25.8h
+        sub             v21.8h, v16.8h, v26.8h
+        sub             v23.8h, v17.8h, v27.8h
+        add             v4.8h,  v5.8h,  v2.8h
+        add             v6.8h,  v7.8h,  v3.8h
+        add             v20.8h, v21.8h, v18.8h
+        add             v22.8h, v23.8h, v19.8h
+
+        sshr            v24.8h, v6.8h,  #1
+        sshr            v25.8h, v7.8h,  #1
+        sshr            v26.8h, v22.8h, #1
+        sshr            v27.8h, v23.8h, #1
+        sub             v1.8h,  v4.8h,  v24.8h
+        sub             v3.8h,  v5.8h,  v25.8h
+        sub             v17.8h, v20.8h, v26.8h
+        sub             v19.8h, v21.8h, v27.8h
+        add             v0.8h,  v1.8h,  v6.8h
+        add             v2.8h,  v3.8h,  v7.8h
+        add             v16.8h, v17.8h, v22.8h
+        add             v18.8h, v19.8h, v23.8h
+    .else
+        // Deferred ^0x8000 on i00 cancels with horizontal ^0x8000 on r0_even!
+        ushr            v24.8h, v2.8h,  #1
+        ushr            v25.8h, v3.8h,  #1
+        ushr            v26.8h, v18.8h, #1
+        ushr            v27.8h, v19.8h, #1
+        sub             v5.8h,  v0.8h,  v24.8h
+        sub             v7.8h,  v1.8h,  v25.8h
+        sub             v21.8h, v16.8h, v26.8h
+        sub             v23.8h, v17.8h, v27.8h
+        add             v4.8h,  v5.8h,  v2.8h
+        add             v6.8h,  v7.8h,  v3.8h
+        add             v20.8h, v21.8h, v18.8h
+        add             v22.8h, v23.8h, v19.8h
+        eor             v6.16b,  v6.16b,  v31.16b
+        eor             v22.16b, v22.16b, v31.16b
+
+        ushr            v24.8h, v6.8h,  #1
+        ushr            v25.8h, v7.8h,  #1
+        ushr            v26.8h, v22.8h, #1
+        ushr            v27.8h, v23.8h, #1
+        sub             v1.8h,  v4.8h,  v24.8h
+        sub             v3.8h,  v5.8h,  v25.8h
+        sub             v17.8h, v20.8h, v26.8h
+        sub             v19.8h, v21.8h, v27.8h
+        add             v0.8h,  v1.8h,  v6.8h
+        add             v2.8h,  v3.8h,  v7.8h
+        add             v16.8h, v17.8h, v22.8h
+        add             v18.8h, v19.8h, v23.8h
+        eor             v1.16b,  v1.16b,  v31.16b
+        eor             v2.16b,  v2.16b,  v31.16b
+        eor             v17.16b, v17.16b, v31.16b
+        eor             v18.16b, v18.16b, v31.16b
+    .endif
+
+        st2             {v0.4s, v1.4s},   [x0], #32
+        st2             {v16.4s, v17.4s}, [x0], #32
+        st2             {v2.4s, v3.4s},   [x1], #32
+        st2             {v18.4s, v19.4s}, [x1], #32
+        sub             w2, w2, #16
+        cmp             w2, #16
+        b.ge            1b
+2:
+        cmp             w2, #8
+        b.lt            3f
+        ld2             {v0.4s, v1.4s}, [x0]
+        ld2             {v2.4s, v3.4s}, [x1]
+        wdec_step       \mode, v0, v2, v4, v5, v24
+        wdec_step       \mode, v1, v3, v6, v7, v25
+        wdec_step       \mode, v4, v6, v0, v1, v24
+        wdec_step       \mode, v5, v7, v2, v3, v25
+        st2             {v0.4s, v1.4s}, [x0], #32
+        st2             {v2.4s, v3.4s}, [x1], #32
+        sub             w2, w2, #8
+3:
+        cmp             w2, #2
+        b.lt            5f
+4:
+        ldr             d0, [x0]                    // [lo0, hi0, lo1, hi1]
+        ldr             d1, [x1]                    // [lo0', hi0', lo1', hi1']
+        wdec_step       \mode, v0, v1, v2, v3, v24  // v2 = i00|i01, v3 = i10|i11
+        uzp1            v4.2s, v2.2s, v3.2s         // [i00, i10]
+        uzp2            v5.2s, v2.2s, v3.2s         // [i01, i11]
+        wdec_step       \mode, v4, v5, v6, v7, v24  // v6 = [r0_a, r1_a], v7 = [r0_b, r1_b]
+        zip1            v0.2s, v6.2s, v7.2s         // [r0_a, r0_b]
+        zip2            v1.2s, v6.2s, v7.2s         // [r1_a, r1_b]
+        str             d0, [x0], #8
+        str             d1, [x1], #8
+        sub             w2, w2, #2
+        cmp             w2, #2
+        b.ge            4b
+5:
+        tbz             w2, #0, 6f
+        ldr             s0, [x0]                    // [lo0, hi0]
+        ldr             s1, [x1]                    // [lo0', hi0']
+        wdec_step       \mode, v0, v1, v2, v3, v24
+        str             s2, [x0]
+        str             s3, [x1]
+6:
+        ret
+endfunc
+.endm
+
+wav_decode_ox2_p1 14
+wav_decode_ox2_p1 16
 
 /* void ff_pxr24_half_neon(uint8_t *dst, const uint8_t *hi, const uint8_t *lo, ptrdiff_t width);
  * x0: dst, x1: hi, x2: lo, x3: width
@@ -843,6 +1132,305 @@ function ff_exr_float_to_half_neon, export=1
         subs            x2, x2, #1
         b.ne            6b
 7:
+        ret
+endfunc
+
+/* void ff_exr_half_to_float_neon(float *dst, const uint16_t *src, ptrdiff_t n);
+ * x0: dst, x1: src, x2: n
+ * Baseline ARMv8.0-A NEON (fcvtl/fcvtl2/fcvt — no +fp16 extension required).
+ */
+function ff_exr_half_to_float_neon, export=1
+        subs            x2, x2, #32
+        b.lt            20f
+1:
+        // 32 halfs -> 32 floats (64B in, 128B out)
+        ldp             q0, q1, [x1]
+        ldp             q2, q3, [x1, #32]
+        add             x1, x1, #64
+        fcvtl           v16.4s, v0.4h
+        fcvtl2          v17.4s, v0.8h
+        fcvtl           v18.4s, v1.4h
+        fcvtl2          v19.4s, v1.8h
+        fcvtl           v20.4s, v2.4h
+        fcvtl2          v21.4s, v2.8h
+        fcvtl           v22.4s, v3.4h
+        fcvtl2          v23.4s, v3.8h
+        stp             q16, q17, [x0]
+        stp             q18, q19, [x0, #32]
+        stp             q20, q21, [x0, #64]
+        stp             q22, q23, [x0, #96]
+        add             x0, x0, #128
+        subs            x2, x2, #32
+        b.ge            1b
+20:
+        add             x2, x2, #32
+        cmp             x2, #8
+        b.lt            4f
+3:
+        ldr             q0, [x1], #16
+        fcvtl           v16.4s, v0.4h
+        fcvtl2          v17.4s, v0.8h
+        stp             q16, q17, [x0], #32
+        sub             x2, x2, #8
+        cmp             x2, #8
+        b.ge            3b
+4:
+        cmp             x2, #4
+        b.lt            5f
+        ldr             d0, [x1], #8
+        fcvtl           v16.4s, v0.4h
+        str             q16, [x0], #16
+        sub             x2, x2, #4
+5:
+        cmp             x2, #0
+        b.le            7f
+6:
+        ldr             h0, [x1], #2
+        fcvt            s0, h0
+        str             s0, [x0], #4
+        subs            x2, x2, #1
+        b.ne            6b
+7:
+        ret
+endfunc
+
+/* Shared 4-lane to_linear core (v16 = x in; v16 = |x|, v17 = sign, v21 = m, v22 = k_f out).
+ * Constants: v0..v6, v31 = 1.0f. Preserves v0..v7, v27..v31. Zero v8..v15 touched!
+ */
+.macro dwa_to_linear_core_4s
+        fcmgt           v17.4s, v16.4s, #0.0        // x > 0
+        mvn             v17.16b, v17.16b            // !(x > 0)
+        shl             v17.4s, v17.4s, #31         // sign bit
+        fabs            v16.4s, v16.4s              // ax = |x|
+        fcmge           v18.4s, v31.4s, v16.4s      // ax <= 1.0f (false for >1 and NaN)
+
+        // Branch 1 (ax <= 1.0f): 2.2f * log2(ax) = k_lo + frac_lo
+        dup             v19.4s, v6.s[0]             // 0x3f3504f3
+        sub             v19.4s, v16.4s, v19.4s
+        sshr            v19.4s, v19.4s, #23         // ei
+        shl             v20.4s, v19.4s, #23
+        sub             v20.4s, v16.4s, v20.4s      // mi
+        fsub            v20.4s, v20.4s, v31.4s      // f = m - 1.0f
+        scvtf           v19.4s, v19.4s              // ef
+
+        dup             v21.4s, v4.s[0]             // cl8
+        dup             v22.4s, v3.s[3]             // cl7
+        fmla            v22.4s, v21.4s, v20.4s
+        dup             v21.4s, v3.s[2]             // cl6
+        fmla            v21.4s, v22.4s, v20.4s
+        dup             v22.4s, v3.s[1]             // cl5
+        fmla            v22.4s, v21.4s, v20.4s
+        dup             v21.4s, v3.s[0]             // cl4
+        fmla            v21.4s, v22.4s, v20.4s
+        dup             v22.4s, v2.s[3]             // cl3
+        fmla            v22.4s, v21.4s, v20.4s
+        dup             v21.4s, v2.s[2]             // cl2
+        fmla            v21.4s, v22.4s, v20.4s
+        dup             v22.4s, v2.s[1]             // cl1
+        fmla            v22.4s, v21.4s, v20.4s
+        dup             v21.4s, v2.s[0]             // cl0
+        fmla            v21.4s, v22.4s, v20.4s
+        fmul            v21.4s, v21.4s, v20.4s      // q = f * P(f)
+
+        fmul            v23.4s, v19.4s, v1.s[0]     // p_hi = ef * 2.2f
+        fneg            v25.4s, v23.4s
+        fmla            v25.4s, v19.4s, v1.s[0]     // p_lo = fma(ef, 2.2f, -p_hi)
+        frintn          v26.4s, v23.4s              // k1
+        fsub            v23.4s, v23.4s, v26.4s
+        fadd            v21.4s, v21.4s, v25.4s      // q + p_lo
+        fadd            v23.4s, v23.4s, v21.4s      // r_lo
+        frintn          v25.4s, v23.4s              // k2
+        fsub            v23.4s, v23.4s, v25.4s      // frac_lo
+        fadd            v26.4s, v26.4s, v25.4s      // k_lo
+
+        // Branch 2 (ax > 1.0f or NaN): K * (ax - 1.0f) = k_hi + frac_hi
+        fsub            v19.4s, v16.4s, v31.4s      // d = ax - 1.0f
+        dup             v20.4s, v1.s[3]             // 48.0f
+        fmin            v19.4s, v19.4s, v20.4s      // min(d, 48.0f), propagates NaN
+        fmul            v20.4s, v19.4s, v1.s[1]     // p_hi = d * K_hi
+        fneg            v21.4s, v20.4s
+        fmla            v21.4s, v19.4s, v1.s[1]     // p_err
+        fmla            v21.4s, v19.4s, v1.s[2]     // p_lo
+        frintn          v22.4s, v20.4s              // k1
+        fsub            v20.4s, v20.4s, v22.4s
+        fadd            v20.4s, v20.4s, v21.4s      // r_hi
+        frintn          v21.4s, v20.4s              // k2
+        fsub            v20.4s, v20.4s, v21.4s      // frac_hi
+        fadd            v22.4s, v22.4s, v21.4s      // k_hi
+
+        // Select branch via v18 (ax <= 1.0f)
+        bit             v20.16b, v23.16b, v18.16b   // frac
+        bit             v22.16b, v26.16b, v18.16b   // k_f
+
+        // Shared exp2(frac), degree 6
+        dup             v21.4s, v5.s[2]             // ce5
+        dup             v23.4s, v5.s[1]             // ce4
+        fmla            v23.4s, v21.4s, v20.4s
+        dup             v21.4s, v5.s[0]             // ce3
+        fmla            v21.4s, v23.4s, v20.4s
+        dup             v23.4s, v4.s[3]             // ce2
+        fmla            v23.4s, v21.4s, v20.4s
+        dup             v21.4s, v4.s[2]             // ce1
+        fmla            v21.4s, v23.4s, v20.4s
+        dup             v23.4s, v4.s[1]             // ce0
+        fmla            v23.4s, v21.4s, v20.4s
+        mov             v21.16b, v31.16b            // 1.0f
+        fmla            v21.4s, v23.4s, v20.4s      // m = exp2(frac)
+.endm
+
+.macro dwa_finish_float_4s dst
+        fcvtns          v22.4s, v22.4s
+        dup             v23.4s, v7.s[0]             // -150
+        dup             v24.4s, v7.s[1]             // +150
+        smax            v22.4s, v22.4s, v23.4s
+        smin            v22.4s, v22.4s, v24.4s
+        sshr            v23.4s, v22.4s, #1          // k1
+        sub             v22.4s, v22.4s, v23.4s      // k2
+        dup             v24.4s, v7.s[2]             // 127
+        add             v23.4s, v23.4s, v24.4s
+        add             v22.4s, v22.4s, v24.4s
+        shl             v23.4s, v23.4s, #23
+        shl             v22.4s, v22.4s, #23
+        fmul            v21.4s, v21.4s, v23.4s
+        fmul            v21.4s, v21.4s, v22.4s
+        orr             v21.16b, v21.16b, v17.16b
+        str             q21, [\dst], #16
+.endm
+
+.macro dwa_finish_half_4s dst, mreg
+        fcvtns          v22.4s, v22.4s
+        shl             v22.4s, v22.4s, #23
+        add             v21.4s, v21.4s, v22.4s      // f_approx bits
+
+        dup             v23.4s, v6.s[1]             // tiny_lim (0x39b00000)
+        cmgt            v23.4s, v23.4s, v16.4s      // is_tiny
+        dup             v24.4s, v6.s[2]             // norm_lo (0x3c4fffff)
+        cmgt            v24.4s, v16.4s, v24.4s      // ax >= 0x3c500000
+        dup             v25.4s, v6.s[3]             // norm_hi (0x40c00000)
+        cmgt            v25.4s, v25.4s, v16.4s      // ax < 0x40c00000
+        and             v24.16b, v24.16b, v25.16b   // in_normal_range
+
+        dup             v25.4s, v27.s[0]            // chk_off
+        add             v25.4s, v21.4s, v25.4s
+        dup             v26.4s, v27.s[2]            // 0x1fff
+        and             v25.16b, v25.16b, v26.16b
+        dup             v26.4s, v27.s[3]            // 17
+        cmgt            v25.4s, v26.4s, v25.4s      // near_bndry
+        bic             v24.16b, v24.16b, v25.16b   // safe_normal
+        orr             v24.16b, v23.16b, v24.16b   // safe
+        bic             v24.16b, v7.16b, v24.16b    // {1,2,4,8} & ~safe
+        addv            s24, v24.4s
+        fmov            w10, s24
+        lsr             \mreg, \mreg, #4
+        orr             \mreg, \mreg, x10, lsl #60
+
+        dup             v25.4s, v27.s[1]            // hsub
+        sub             v21.4s, v21.4s, v25.4s
+        ushr            v21.4s, v21.4s, #13
+        bic             v21.16b, v21.16b, v23.16b   // zero if is_tiny
+        ushr            v17.4s, v17.4s, #16         // sign16
+        orr             v21.16b, v21.16b, v17.16b
+        xtn             v21.4h, v21.4s
+        str             d21, [\dst], #8
+.endm
+
+/* void ff_dwa_csc_to_linear_float_neon(float *dr, float *dg, float *db,
+ *                                      const float *y, const float *u, const float *v);
+ * x0: dr, x1: dg, x2: db, x3: y, x4: u, x5: v
+ */
+function ff_dwa_csc_to_linear_float_neon, export=1
+        movrel          x9, dwa_lin_consts
+        ldp             q0, q1, [x9]
+        ldp             q2, q3, [x9, #32]
+        ldp             q4, q5, [x9, #64]
+        ldr             q6, [x9, #96]
+        ldr             q7, [x9, #160]              // [-150, 150, 127, 0]
+        dup             v31.4s, v5.s[3]             // 1.0f
+        mov             w10, #16
+1:
+        ldr             q28, [x3], #16              // y
+        ldr             q29, [x4], #16              // u
+        ldr             q30, [x5], #16              // v
+
+        // R = y + 1.5747f * v (strict non-FMA)
+        fmul            v16.4s, v30.4s, v0.s[0]
+        fadd            v16.4s, v28.4s, v16.4s
+        dwa_to_linear_core_4s
+        dwa_finish_float_4s x0
+
+        // G = (y - 0.1873f * u) - 0.4682f * v (strict non-FMA)
+        fmul            v16.4s, v29.4s, v0.s[1]
+        fsub            v16.4s, v28.4s, v16.4s
+        fmul            v17.4s, v30.4s, v0.s[2]
+        fsub            v16.4s, v16.4s, v17.4s
+        dwa_to_linear_core_4s
+        dwa_finish_float_4s x1
+
+        // B = y + 1.8556f * u (strict non-FMA)
+        fmul            v16.4s, v29.4s, v0.s[3]
+        fadd            v16.4s, v28.4s, v16.4s
+        dwa_to_linear_core_4s
+        dwa_finish_float_4s x2
+
+        subs            w10, w10, #1
+        b.ne            1b
+        ret
+endfunc
+
+/* uint64_t ff_dwa_csc_to_linear_half_core_neon(uint16_t *dr, uint16_t *dg, uint16_t *db,
+ *                                              const float *y, const float *u, const float *v,
+ *                                              uint64_t mask[3], int mode_rne);
+ * x0: dr, x1: dg, x2: db, x3: y, x4: u, x5: v, x6: mask, w7: mode_rne
+ */
+function ff_dwa_csc_to_linear_half_core_neon, export=1
+        movrel          x9, dwa_lin_consts
+        ldp             q0, q1, [x9]
+        ldp             q2, q3, [x9, #32]
+        ldp             q4, q5, [x9, #64]
+        ldp             q6, q7, [x9, #96]           // v6 = bounds, v7 = {1,2,4,8}
+        dup             v31.4s, v5.s[3]             // 1.0f
+        cbnz            w7, 10f
+        ldr             q27, [x9, #128]             // trunc cfg
+        b               11f
+10:
+        ldr             q27, [x9, #144]             // rne cfg
+11:
+        mov             x11, #0                     // mask_r
+        mov             x12, #0                     // mask_g
+        mov             x13, #0                     // mask_b
+        mov             w14, #16
+1:
+        ldr             q28, [x3], #16              // y
+        ldr             q29, [x4], #16              // u
+        ldr             q30, [x5], #16              // v
+
+        // R = y + 1.5747f * v (strict non-FMA)
+        fmul            v16.4s, v30.4s, v0.s[0]
+        fadd            v16.4s, v28.4s, v16.4s
+        dwa_to_linear_core_4s
+        dwa_finish_half_4s x0, x11
+
+        // G = (y - 0.1873f * u) - 0.4682f * v (strict non-FMA)
+        fmul            v16.4s, v29.4s, v0.s[1]
+        fsub            v16.4s, v28.4s, v16.4s
+        fmul            v17.4s, v30.4s, v0.s[2]
+        fsub            v16.4s, v16.4s, v17.4s
+        dwa_to_linear_core_4s
+        dwa_finish_half_4s x1, x12
+
+        // B = y + 1.8556f * u (strict non-FMA)
+        fmul            v16.4s, v29.4s, v0.s[3]
+        fadd            v16.4s, v28.4s, v16.4s
+        dwa_to_linear_core_4s
+        dwa_finish_half_4s x2, x13
+
+        subs            w14, w14, #1
+        b.ne            1b
+
+        stp             x11, x12, [x6]
+        str             x13, [x6, #16]
+        orr             x0, x11, x12
+        orr             x0, x0, x13
         ret
 endfunc
 

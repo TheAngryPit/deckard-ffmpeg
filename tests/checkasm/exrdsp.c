@@ -18,11 +18,14 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "checkasm.h"
 #include "libavcodec/defs.h"
 #include "libavcodec/exrdsp.h"
+#include "libavutil/float2half.h"
 #include "libavutil/intfloat.h"
 #include "libavutil/intreadwrite.h"
 #include "libavutil/mem_internal.h"
@@ -84,14 +87,14 @@ static void check_b44_unpack_block(void)
     declare_func(void, uint8_t *dst, ptrdiff_t stride, const uint8_t src[14]);
 
     for (int shift = 0; shift < 16; shift++) {
-        memset(dst_ref, 0xaa, sizeof(dst_ref));
-        memset(dst_new, 0xaa, sizeof(dst_new));
+        memset(dst_ref, 0xaa, 4 * 64);
+        memset(dst_new, 0xaa, 4 * 64);
         for (int i = 0; i < 14; i++)
             src[i] = (uint8_t)rnd();
         src[2] = (src[2] & 0xc3) | (shift << 2);
         call_ref(dst_ref, 48, src);
         call_new(dst_new, 48, src);
-        if (memcmp(dst_ref, dst_new, sizeof(dst_ref)))
+        if (memcmp(dst_ref, dst_new, 4 * 64))
             fail();
     }
     bench_new(dst_new, 48, src);
@@ -122,6 +125,61 @@ static void check_wav_decode_p1(void)
     bench_new(r0_new, r1_new, 3840);
 }
 
+static void check_wav_decode_p2(void)
+{
+    const int widths[] = {
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 18, 19,
+        31, 32, 33, 34, 35, 63, 64, 65, 66, 255, 3840
+    };
+    LOCAL_ALIGNED_32(uint16_t, r0_ref, [3840 + 16]);
+    LOCAL_ALIGNED_32(uint16_t, r1_ref, [3840 + 16]);
+    LOCAL_ALIGNED_32(uint16_t, r0_new, [3840 + 16]);
+    LOCAL_ALIGNED_32(uint16_t, r1_new, [3840 + 16]);
+
+    declare_func(void, uint16_t *r0, uint16_t *r1, int nx);
+
+    for (size_t k = 0; k < FF_ARRAY_ELEMS(widths); k++) {
+        int nx = widths[k];
+        for (int i = 0; i < nx + 16; i++) {
+            r0_ref[i] = r0_new[i] = (uint16_t)rnd();
+            r1_ref[i] = r1_new[i] = (uint16_t)rnd();
+        }
+        call_ref(r0_ref, r1_ref, nx);
+        call_new(r0_new, r1_new, nx);
+        if (memcmp(r0_ref, r0_new, (nx + 16) * sizeof(uint16_t)) ||
+            memcmp(r1_ref, r1_new, (nx + 16) * sizeof(uint16_t)))
+            fail();
+    }
+    bench_new(r0_new, r1_new, 3840);
+}
+
+static void check_wav_decode_ox2_p1(void)
+{
+    const int widths[] = {
+        0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 3840
+    };
+    LOCAL_ALIGNED_32(uint16_t, r0_ref, [3840 * 2 + 16]);
+    LOCAL_ALIGNED_32(uint16_t, r1_ref, [3840 * 2 + 16]);
+    LOCAL_ALIGNED_32(uint16_t, r0_new, [3840 * 2 + 16]);
+    LOCAL_ALIGNED_32(uint16_t, r1_new, [3840 * 2 + 16]);
+
+    declare_func(void, uint16_t *r0, uint16_t *r1, int nx);
+
+    for (size_t k = 0; k < FF_ARRAY_ELEMS(widths); k++) {
+        int nx = widths[k];
+        for (int i = 0; i < nx * 2 + 16; i++) {
+            r0_ref[i] = r0_new[i] = (uint16_t)rnd();
+            r1_ref[i] = r1_new[i] = (uint16_t)rnd();
+        }
+        call_ref(r0_ref, r1_ref, nx);
+        call_new(r0_new, r1_new, nx);
+        if (memcmp(r0_ref, r0_new, (nx * 2 + 16) * sizeof(uint16_t)) ||
+            memcmp(r1_ref, r1_new, (nx * 2 + 16) * sizeof(uint16_t)))
+            fail();
+    }
+    bench_new(r0_new, r1_new, 3840);
+}
+
 static void check_pxr24_half(void)
 {
     const int widths[] = { 1, 7, 13, 15, 16, 17, 31, 32, 65, 1920 };
@@ -134,15 +192,15 @@ static void check_pxr24_half(void)
 
     for (int k = 0; k < FF_ARRAY_ELEMS(widths); k++) {
         int w = widths[k];
-        memset(dst_ref, 0x55, sizeof(dst_ref));
-        memset(dst_new, 0x55, sizeof(dst_new));
+        memset(dst_ref, 0x55, 1920 * 2 + 32);
+        memset(dst_new, 0x55, 1920 * 2 + 32);
         for (int i = 0; i < w + 16; i++) {
             hi[i] = (uint8_t)rnd();
             lo[i] = (uint8_t)rnd();
         }
         call_ref(dst_ref, hi, lo, w);
         call_new(dst_new, hi, lo, w);
-        if (memcmp(dst_ref, dst_new, sizeof(dst_ref)))
+        if (memcmp(dst_ref, dst_new, 1920 * 2 + 32))
             fail();
     }
     bench_new(dst_new, hi, lo, 1920);
@@ -284,6 +342,193 @@ static void check_float_to_half(void)
     for (int i = 0; i < 3840; i++)
         src[i] = (float)(rnd() & 0xffff) / 4096.0f;
     bench_new(dst_new, src, 3840);
+}
+
+static void check_half_to_float(void)
+{
+    const ptrdiff_t counts[] = {
+        0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33,
+        63, 64, 65, 127, 128, 129, 3840
+    };
+    LOCAL_ALIGNED_32(uint16_t, src,     [4096 + 16]);
+    LOCAL_ALIGNED_32(float,    dst_ref, [4096 + 16]);
+    LOCAL_ALIGNED_32(float,    dst_new, [4096 + 16]);
+
+    declare_func(void, float *dst, const uint16_t *src, ptrdiff_t n);
+
+    /* 1. Exhaustive bit-exact test across all 65,536 uint16_t bit patterns */
+    for (int base = 0; base < 65536; base += 4096) {
+        for (int i = 0; i < 4096; i++)
+            src[i] = (uint16_t)(base + i);
+        memset(dst_ref, 0x55, (4096 + 16) * sizeof(float));
+        memset(dst_new, 0x55, (4096 + 16) * sizeof(float));
+        call_ref(dst_ref, src, 4096);
+        call_new(dst_new, src, 4096);
+        if (memcmp(dst_ref, dst_new, (4096 + 16) * sizeof(float)))
+            fail();
+    }
+
+    /* 2. Sweep widths & unaligned offsets */
+    for (int i = 0; i < 4096; i++)
+        src[i] = (uint16_t)rnd();
+    for (int off = 0; off < 4; off++) {
+        for (size_t k = 0; k < FF_ARRAY_ELEMS(counts); k++) {
+            ptrdiff_t n = counts[k];
+            memset(dst_ref, 0x55, (4096 + 16) * sizeof(float));
+            memset(dst_new, 0x55, (4096 + 16) * sizeof(float));
+            call_ref(dst_ref + off, src + off, n);
+            call_new(dst_new + off, src + off, n);
+            if (memcmp(dst_ref, dst_new, (4096 + 16) * sizeof(float)))
+                fail();
+        }
+    }
+
+    bench_new(dst_new, src, 3840);
+}
+
+static void check_dwa_csc_to_linear_half(void)
+{
+    static const float edge_y[] = {
+        0.0f, -0.0f, 1.0f, -1.0f, 0.0001f, -0.0001f, 0.005f, 0.012695f,
+        0.0127f, 0.5f, -0.5f, 1.0001f, 3.0f, 5.999f, 6.0f, 6.05f,
+        10.0f, -10.0f, 50.0f, -50.0f
+    };
+    LOCAL_ALIGNED_32(float,    y,     [64]);
+    LOCAL_ALIGNED_32(float,    u,     [64]);
+    LOCAL_ALIGNED_32(float,    v,     [64]);
+    LOCAL_ALIGNED_32(uint16_t, r_ref, [64]);
+    LOCAL_ALIGNED_32(uint16_t, g_ref, [64]);
+    LOCAL_ALIGNED_32(uint16_t, b_ref, [64]);
+    LOCAL_ALIGNED_32(uint16_t, r_new, [64]);
+    LOCAL_ALIGNED_32(uint16_t, g_new, [64]);
+    LOCAL_ALIGNED_32(uint16_t, b_new, [64]);
+    Float2HalfTables f2h;
+
+    declare_func(void, uint16_t *dst_r, uint16_t *dst_g, uint16_t *dst_b,
+                 const float *y, const float *u, const float *v,
+                 const struct Float2HalfTables *f2h);
+
+    ff_init_float2half_tables(&f2h);
+
+    for (int t = 0; t < 128; t++) {
+        for (int i = 0; i < 64; i++) {
+            if (t == 0 && i < (int)FF_ARRAY_ELEMS(edge_y)) {
+                y[i] = edge_y[i];
+                u[i] = 0.0f;
+                v[i] = 0.0f;
+            } else if (t == 0 && i == (int)FF_ARRAY_ELEMS(edge_y)) {
+                y[i] = av_int2float(0x7F800000u); /* +Inf */
+                u[i] = 0.0f;
+                v[i] = 0.0f;
+            } else if (t == 0 && i == (int)FF_ARRAY_ELEMS(edge_y) + 1) {
+                y[i] = av_int2float(0xFF800000u); /* -Inf */
+                u[i] = 0.0f;
+                v[i] = 0.0f;
+            } else if (t == 0 && i == (int)FF_ARRAY_ELEMS(edge_y) + 2) {
+                y[i] = av_int2float(0x7FC00000u); /* qNaN */
+                u[i] = 0.0f;
+                v[i] = 0.0f;
+            } else if (t < 64) {
+                y[i] = (float)(rnd() & 0xffff) / 21845.0f;
+                u[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 65536.0f;
+                v[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 65536.0f;
+            } else {
+                y[i] = ((int32_t)(rnd() & 0xffff) - 16384) / 4096.0f;
+                u[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 16384.0f;
+                v[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 16384.0f;
+            }
+        }
+        call_ref(r_ref, g_ref, b_ref, y, u, v, &f2h);
+        call_new(r_new, g_new, b_new, y, u, v, &f2h);
+        if (memcmp(r_ref, r_new, 64 * sizeof(uint16_t)) ||
+            memcmp(g_ref, g_new, 64 * sizeof(uint16_t)) ||
+            memcmp(b_ref, b_new, 64 * sizeof(uint16_t)))
+            fail();
+    }
+
+    for (int i = 0; i < 64; i++) {
+        y[i] = (float)(rnd() & 0xffff) / 21845.0f;
+        u[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 65536.0f;
+        v[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 65536.0f;
+    }
+    bench_new(r_new, g_new, b_new, y, u, v, &f2h);
+}
+
+static void check_dwa_csc_to_linear_float(void)
+{
+    static const float edge_y[] = {
+        0.0f, -0.0f, 1.0f, -1.0f, 1e-18f, -1e-18f, 0.0003f, 0.5f,
+        -0.5f, 1.0001f, 6.0f, 40.0f, 41.32f, 45.0f, -45.0f
+    };
+    LOCAL_ALIGNED_32(float, y,     [64]);
+    LOCAL_ALIGNED_32(float, u,     [64]);
+    LOCAL_ALIGNED_32(float, v,     [64]);
+    LOCAL_ALIGNED_32(float, r_ref, [64]);
+    LOCAL_ALIGNED_32(float, g_ref, [64]);
+    LOCAL_ALIGNED_32(float, b_ref, [64]);
+    LOCAL_ALIGNED_32(float, r_new, [64]);
+    LOCAL_ALIGNED_32(float, g_new, [64]);
+    LOCAL_ALIGNED_32(float, b_new, [64]);
+
+    declare_func(void, float *dst_r, float *dst_g, float *dst_b,
+                 const float *y, const float *u, const float *v);
+
+    for (int t = 0; t < 128; t++) {
+        for (int i = 0; i < 64; i++) {
+            if (t == 0 && i < (int)FF_ARRAY_ELEMS(edge_y)) {
+                y[i] = edge_y[i];
+                u[i] = 0.0f;
+                v[i] = 0.0f;
+            } else if (t == 0 && i == (int)FF_ARRAY_ELEMS(edge_y)) {
+                y[i] = av_int2float(0x7F800000u); /* +Inf */
+                u[i] = 0.0f;
+                v[i] = 0.0f;
+            } else if (t == 0 && i == (int)FF_ARRAY_ELEMS(edge_y) + 1) {
+                y[i] = av_int2float(0xFF800000u); /* -Inf */
+                u[i] = 0.0f;
+                v[i] = 0.0f;
+            } else if (t == 0 && i == (int)FF_ARRAY_ELEMS(edge_y) + 2) {
+                y[i] = av_int2float(0x7FC00000u); /* qNaN */
+                u[i] = 0.0f;
+                v[i] = 0.0f;
+            } else {
+                y[i] = ((int32_t)(rnd() & 0xffff) - 16384) / 4096.0f;
+                u[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 16384.0f;
+                v[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 16384.0f;
+            }
+        }
+        call_ref(r_ref, g_ref, b_ref, y, u, v);
+        call_new(r_new, g_new, b_new, y, u, v);
+
+        for (int i = 0; i < 64; i++) {
+            const float ref3[3] = { r_ref[i], g_ref[i], b_ref[i] };
+            const float new3[3] = { r_new[i], g_new[i], b_new[i] };
+            for (int c = 0; c < 3; c++) {
+                if (isnan(ref3[c])) {
+                    if (!isnan(new3[c]))
+                        fail();
+                } else if (isinf(ref3[c])) {
+                    if (av_float2int(ref3[c]) != av_float2int(new3[c]))
+                        fail();
+                } else {
+                    uint32_t ur = av_float2int(ref3[c]);
+                    uint32_t un = av_float2int(new3[c]);
+                    uint32_t mr = ur & 0x7FFFFFFFu;
+                    uint32_t mn = un & 0x7FFFFFFFu;
+                    uint32_t diff = (mr > mn) ? (mr - mn) : (mn - mr);
+                    if ((ur >> 31) != (un >> 31) || diff > 2u)
+                        fail();
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < 64; i++) {
+        y[i] = (float)(rnd() & 0xffff) / 21845.0f;
+        u[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 65536.0f;
+        v[i] = ((int32_t)(rnd() & 0xffff) - 32768) / 65536.0f;
+    }
+    bench_new(r_new, g_new, b_new, y, u, v);
 }
 
 static int rle_decompress_ref(uint8_t *dst, int64_t dst_size,
@@ -461,6 +706,26 @@ void checkasm_check_exrdsp(void)
 
     report("wav_decode_16_p1");
 
+    if (check_func(h.wav_decode_14_p2, "wav_decode_14_p2"))
+        check_wav_decode_p2();
+
+    report("wav_decode_14_p2");
+
+    if (check_func(h.wav_decode_16_p2, "wav_decode_16_p2"))
+        check_wav_decode_p2();
+
+    report("wav_decode_16_p2");
+
+    if (check_func(h.wav_decode_14_ox2_p1, "wav_decode_14_ox2_p1"))
+        check_wav_decode_ox2_p1();
+
+    report("wav_decode_14_ox2_p1");
+
+    if (check_func(h.wav_decode_16_ox2_p1, "wav_decode_16_ox2_p1"))
+        check_wav_decode_ox2_p1();
+
+    report("wav_decode_16_ox2_p1");
+
     if (check_func(h.pxr24_half, "pxr24_half"))
         check_pxr24_half();
 
@@ -480,6 +745,21 @@ void checkasm_check_exrdsp(void)
         check_float_to_half();
 
     report("float_to_half");
+
+    if (check_func(h.half_to_float, "half_to_float"))
+        check_half_to_float();
+
+    report("half_to_float");
+
+    if (check_func(h.dwa_csc_to_linear_half, "dwa_csc_to_linear_half"))
+        check_dwa_csc_to_linear_half();
+
+    report("dwa_csc_to_linear_half");
+
+    if (check_func(h.dwa_csc_to_linear_float, "dwa_csc_to_linear_float"))
+        check_dwa_csc_to_linear_float();
+
+    report("dwa_csc_to_linear_float");
 
     if (check_func(h.rle_compress, "rle_compress"))
         check_rle_compress();

@@ -84,7 +84,8 @@
     {DEF_MACRO(LSHIFT,              TYPE)}, \
     {DEF_MACRO(RSHIFT,              TYPE)}, \
     {DEF_MACRO(CLEAR,               TYPE)}, \
-    {DEF_MACRO(DITHER,              TYPE)}
+    {DEF_MACRO(DITHER,              TYPE)}, \
+    {DEF_MACRO(LUT_3D,              TYPE)}
 
 DEF_ALL_MACROS(U8)
 DEF_ALL_MACROS(U16)

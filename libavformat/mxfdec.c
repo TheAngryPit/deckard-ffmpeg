@@ -57,8 +57,10 @@
 #include "libavcodec/defs.h"
 #include "libavcodec/internal.h"
 #include "libavutil/channel_layout.h"
+#include "libavutil/intmath.h"
 #include "libavutil/intreadwrite.h"
 #include "libavutil/parseutils.h"
+#include "libavutil/qsort.h"
 #include "libavutil/timecode.h"
 #include "libavutil/opt.h"
 #include "avformat.h"
@@ -70,6 +72,30 @@
 
 #define MXF_MAX_CHUNK_SIZE (32 << 20)
 #define RUN_IN_MAX (65535+1)  // S377m-2004 section 5.5 and S377-1-2009 section 6.5, the +1 is to be slightly more tolerant
+
+#define MXF_TRACE(ctx, ...) do { \
+    if (av_log_get_level() >= AV_LOG_TRACE) \
+        av_log(ctx, AV_LOG_TRACE, __VA_ARGS__); \
+} while (0)
+
+typedef struct MXFIndexTable MXFIndexTable;
+
+typedef enum {
+    MXF_PARSE_FORWARD = 0,
+    MXF_PARSE_FOOTER,
+    MXF_PARSE_BACKWARD,
+    MXF_PARSE_RIP_FORWARD,
+} MXFParseMode;
+
+typedef struct MXFRIPEntry {
+    int body_sid;
+    uint64_t byte_offset;
+} MXFRIPEntry;
+
+typedef struct MXFLocalTagHashEntry {
+    uint16_t tag;               /* 0 == empty slot (dynamic tags are > 0x7FFF) */
+    uint16_t idx;               /* 0-based index into mxf->local_tags */
+} MXFLocalTagHashEntry;
 
 typedef enum {
     Header,
@@ -123,6 +149,8 @@ typedef struct MXFMetadataSet {
 typedef struct MXFMetadataSetGroup {
     MXFMetadataSet **metadata_sets;
     int metadata_sets_count;
+    int *uid_hash;              /* open-addressing table: 1-based index (0 == empty) */
+    int uid_hash_size;          /* power of 2 when allocated, 0 otherwise */
 } MXFMetadataSetGroup;
 
 typedef struct MXFCryptoContext {
@@ -190,6 +218,7 @@ typedef struct {
     MXFWrappingScheme wrapping;
     int edit_units_per_packet; /* how many edit units to read at a time (PCM, ClipWrapped) */
     int64_t origin;
+    MXFIndexTable *index_table;
 } MXFTrack;
 
 typedef struct MXFDescriptor {
@@ -260,10 +289,12 @@ typedef struct MXFIndexTableSegment {
     uint64_t index_start_position;
     uint64_t index_duration;
     int8_t *temporal_offset_entries;
-    int *flag_entries;
+    uint8_t *flag_entries;
     uint64_t *stream_offset_entries;
     int nb_index_entries;
     int64_t offset;
+    uint8_t has_nonzero_temporal_offset;
+    uint8_t has_non_keyframe;
 } MXFIndexTableSegment;
 
 typedef struct MXFPackage {
@@ -287,22 +318,31 @@ typedef struct MXFEssenceContainerData {
 } MXFEssenceContainerData;
 
 /* decoded index table */
-typedef struct MXFIndexTable {
+struct MXFIndexTable {
     int index_sid;
     int body_sid;
     int nb_ptses;               /* number of PTSes or total duration of index */
     int64_t first_dts;          /* DTS = EditUnit + first_dts */
-    int64_t *ptses;             /* maps EditUnit -> PTS */
+    int16_t *ptses_delta;       /* ptses[x] = (d == INT16_MIN) ? AV_NOPTS_VALUE : x + d */
+    uint64_t *keyframe_bits;    /* display-order keyframe bitset (1 bit/frame) */
+    uint8_t has_vbr_index;      /* 1 if built from IndexEntryArray (VBR seek semantics) */
+    uint8_t identity_pts;       /* 1 if ptses[x] == x and offsets[x] == 0 for all x */
+    uint8_t all_keyframes;      /* 1 if every frame in [0, nb_ptses) is a keyframe */
     int nb_segments;
     MXFIndexTableSegment **segments;    /* sorted by IndexStartPosition */
-    AVIndexEntry *fake_index;   /* used for calling ff_index_search_timestamp() */
     int8_t *offsets;            /* temporal offsets for display order to stored order conversion */
-} MXFIndexTable;
+    MXFPartition **partitions;  /* partitions matching this body_sid, sorted by pack_ofs */
+    int nb_partitions;
+    int last_part_idx;          /* cached index into partitions[] */
+    int last_seg_idx;           /* cached index into segments[] */
+    int64_t essence_end;        /* cached mxf_essence_container_end for this body_sid */
+};
 
 typedef struct MXFContext {
     const AVClass *class;     /**< Class for private options. */
     MXFPartition *partitions;
     unsigned partitions_count;
+    unsigned partitions_alloc;
     MXFOP op;
     UID *packages_refs;
     int packages_count;
@@ -313,13 +353,25 @@ typedef struct MXFContext {
     struct AVAES *aesc;
     uint8_t *local_tags;
     int local_tags_count;
+    MXFLocalTagHashEntry *local_tag_hash;
+    uint32_t local_tag_hash_mask;
     uint64_t footer_partition;
     KLVPacket current_klv_data;
     int run_in;
     MXFPartition *current_partition;
-    int parsing_backward;
+    MXFParseMode parse_mode;
     int64_t last_forward_tell;
-    int last_forward_partition;
+    unsigned last_forward_partition;
+    MXFRIPEntry *rip_entries;
+    int rip_count;
+    int rip_read;
+    int rip_valid;
+    int rip_cursor;
+    int footer_partition_idx;
+    int need_partition_sort;
+    int64_t rip_stop_ofs;
+    int64_t rip_last_ofs;
+    int last_partition_idx;
     int nb_index_tables;
     MXFIndexTable *index_tables;
     int eia608_extract;
@@ -486,6 +538,53 @@ static int klv_read_packet(MXFContext *mxf, KLVPacket *klv, AVIOContext *pb)
     int64_t length, pos;
     int llen;
 
+    if (!pb->direct && pb->buf_end - pb->buf_ptr >= 25) {
+        const uint8_t *p = pb->buf_ptr;
+        if (AV_RN32(p) == AV_RN32(mxf_klv_key)) {
+            int64_t ofs = avio_tell(pb);
+            if (ofs < mxf->run_in) {
+                pb->buf_ptr += 4;
+                return AVERROR_INVALIDDATA;
+            }
+            memcpy(klv->key, p, 16);
+            if (p[16] & 0x80) {
+                int bytes_num = p[16] & 0x7f;
+                uint64_t size = 0;
+                const uint8_t *lp = p + 17;
+                if (bytes_num > 8) {
+                    pb->buf_ptr += 17;
+                    return AVERROR_INVALIDDATA;
+                }
+                llen = bytes_num + 1;
+                if (bytes_num == 4) {
+                    size = AV_RB32(lp);
+                } else if (bytes_num == 8) {
+                    size = AV_RB64(lp);
+                } else {
+                    for (int i = 0; i < bytes_num; i++)
+                        size = (size << 8) | lp[i];
+                }
+                pb->buf_ptr += 16 + llen;
+                if (size > INT64_MAX)
+                    return AVERROR_INVALIDDATA;
+                length = (int64_t)size;
+            } else {
+                llen = 1;
+                length = p[16];
+                pb->buf_ptr += 17;
+            }
+            klv->offset = ofs;
+            klv->length = length;
+            if (klv->offset > INT64_MAX - 16 - llen)
+                return AVERROR_INVALIDDATA;
+            pos = klv->offset + 16 + llen;
+            if (pos > INT64_MAX - length)
+                return AVERROR_INVALIDDATA;
+            klv->next_klv = pos + length;
+            return 0;
+        }
+    }
+
     if (!mxf_read_sync_klv(pb))
         return AVERROR_INVALIDDATA;
     klv->offset = avio_tell(pb) - 4;
@@ -527,9 +626,25 @@ static int find_body_sid_by_absolute_offset(MXFContext *mxf, int64_t offset)
     // we look for partition where the offset is placed
     int a, b, m;
     int64_t pack_ofs;
+    unsigned n = mxf->partitions_count;
+
+    if (!n)
+        return 0;
+
+    if ((unsigned)mxf->last_partition_idx < n) {
+        unsigned idx = (unsigned)mxf->last_partition_idx;
+        if (mxf->partitions[idx].pack_ofs <= offset &&
+            (idx + 1 == n || mxf->partitions[idx + 1].pack_ofs > offset))
+            return mxf->partitions[idx].body_sid;
+        if (idx + 1 < n && mxf->partitions[idx + 1].pack_ofs <= offset &&
+            (idx + 2 == n || mxf->partitions[idx + 2].pack_ofs > offset)) {
+            mxf->last_partition_idx = (int)(idx + 1);
+            return mxf->partitions[idx + 1].body_sid;
+        }
+    }
 
     a = -1;
-    b = mxf->partitions_count;
+    b = (int)n;
 
     while (b - a > 1) {
         m = (a + b) >> 1;
@@ -542,6 +657,7 @@ static int find_body_sid_by_absolute_offset(MXFContext *mxf, int64_t offset)
 
     if (a == -1)
         return 0;
+    mxf->last_partition_idx = a;
     return mxf->partitions[a].body_sid;
 }
 
@@ -730,6 +846,7 @@ static int mxf_read_primer_pack(void *arg, AVIOContext *pb, int tag, int size, U
     MXFContext *mxf = arg;
     int item_num = avio_rb32(pb);
     int item_len = avio_rb32(pb);
+    int nb_dynamic = 0;
 
     if (item_len != 18) {
         avpriv_request_sample(pb, "Primer pack item length %d", item_len);
@@ -741,13 +858,40 @@ static int mxf_read_primer_pack(void *arg, AVIOContext *pb, int tag, int size, U
     }
     if (mxf->local_tags)
         av_log(mxf->fc, AV_LOG_VERBOSE, "Multiple primer packs\n");
-    av_free(mxf->local_tags);
+    av_freep(&mxf->local_tags);
+    av_freep(&mxf->local_tag_hash);
+    mxf->local_tag_hash_mask = 0;
     mxf->local_tags_count = 0;
     mxf->local_tags = av_calloc(item_num, item_len);
     if (!mxf->local_tags)
         return AVERROR(ENOMEM);
     mxf->local_tags_count = item_num;
-    avio_read(pb, mxf->local_tags, item_num*item_len);
+    avio_read(pb, mxf->local_tags, item_num * item_len);
+
+    for (int i = 0; i < item_num; i++) {
+        if (AV_RB16(mxf->local_tags + i * 18) > 0x7FFF)
+            nb_dynamic++;
+    }
+    if (nb_dynamic > 0) {
+        uint32_t table_size = 16;
+        while (table_size < (uint32_t)nb_dynamic * 2)
+            table_size <<= 1;
+        mxf->local_tag_hash = av_calloc(table_size, sizeof(*mxf->local_tag_hash));
+        if (mxf->local_tag_hash) {
+            uint32_t mask = table_size - 1;
+            mxf->local_tag_hash_mask = mask;
+            for (int i = 0; i < item_num; i++) {
+                uint16_t lt = AV_RB16(mxf->local_tags + i * 18);
+                if (lt > 0x7FFF) {
+                    uint32_t slot = ((uint32_t)lt * 40503U) & mask;
+                    while (mxf->local_tag_hash[slot].tag && mxf->local_tag_hash[slot].tag != lt)
+                        slot = (slot + 1) & mask;
+                    mxf->local_tag_hash[slot].tag = lt;
+                    mxf->local_tag_hash[slot].idx = (uint16_t)i;
+                }
+            }
+        }
+    }
     return 0;
 }
 
@@ -767,22 +911,20 @@ static int mxf_read_partition_pack(void *arg, AVIOContext *pb, int tag, int size
 
     av_assert0(klv_offset >= mxf->run_in);
 
-    tmp_part = av_realloc_array(mxf->partitions, mxf->partitions_count + 1, sizeof(*mxf->partitions));
-    if (!tmp_part)
-        return AVERROR(ENOMEM);
-    mxf->partitions = tmp_part;
-
-    if (mxf->parsing_backward) {
-        /* insert the new partition pack in the middle
-         * this makes the entries in mxf->partitions sorted by offset */
-        memmove(&mxf->partitions[mxf->last_forward_partition+1],
-                &mxf->partitions[mxf->last_forward_partition],
-                (mxf->partitions_count - mxf->last_forward_partition)*sizeof(*mxf->partitions));
-        partition = mxf->current_partition = &mxf->partitions[mxf->last_forward_partition];
-    } else {
-        mxf->last_forward_partition++;
-        partition = mxf->current_partition = &mxf->partitions[mxf->partitions_count];
+    if (mxf->partitions_count >= mxf->partitions_alloc) {
+        unsigned new_alloc = mxf->partitions_alloc ? mxf->partitions_alloc * 2 : 16;
+        if (new_alloc > INT_MAX / 2)
+            new_alloc = INT_MAX / 2;
+        tmp_part = av_realloc_array(mxf->partitions, new_alloc, sizeof(*mxf->partitions));
+        if (!tmp_part)
+            return AVERROR(ENOMEM);
+        mxf->partitions = tmp_part;
+        mxf->partitions_alloc = new_alloc;
     }
+
+    if (mxf->parse_mode == MXF_PARSE_FORWARD)
+        mxf->last_forward_partition++;
+    partition = mxf->current_partition = &mxf->partitions[mxf->partitions_count];
 
     memset(partition, 0, sizeof(*partition));
     mxf->partitions_count++;
@@ -845,7 +987,7 @@ static int mxf_read_partition_pack(void *arg, AVIOContext *pb, int tag, int size
                "PreviousPartition equal to ThisPartition %"PRIx64"\n",
                partition->previous_partition);
         /* override with the actual previous partition offset */
-        if (!mxf->parsing_backward && mxf->last_forward_partition > 1) {
+        if (mxf->parse_mode == MXF_PARSE_FORWARD && mxf->last_forward_partition > 1) {
             MXFPartition *prev =
                 mxf->partitions + mxf->last_forward_partition - 2;
             partition->previous_partition = prev->pack_ofs - mxf->run_in;
@@ -870,13 +1012,13 @@ static int mxf_read_partition_pack(void *arg, AVIOContext *pb, int tag, int size
         }
     }
 
-    av_log(mxf->fc, AV_LOG_TRACE,
-            "PartitionPack: ThisPartition = 0x%"PRIX64
-            ", PreviousPartition = 0x%"PRIX64", "
-            "FooterPartition = 0x%"PRIX64", IndexSID = %i, BodySID = %i\n",
-            this_partition,
-            partition->previous_partition, footer_partition,
-            partition->index_sid, partition->body_sid);
+    MXF_TRACE(mxf->fc,
+              "PartitionPack: ThisPartition = 0x%"PRIX64
+              ", PreviousPartition = 0x%"PRIX64", "
+              "FooterPartition = 0x%"PRIX64", IndexSID = %i, BodySID = %i\n",
+              this_partition,
+              partition->previous_partition, footer_partition,
+              partition->index_sid, partition->body_sid);
 
     /* sanity check PreviousPartition if set */
     //NOTE: this isn't actually enough, see mxf_seek_to_previous_partition()
@@ -951,6 +1093,38 @@ static uint64_t partition_score(MXFPartition *p)
     return (score << 60) | ((uint64_t)p->pack_ofs >> 4);
 }
 
+static inline uint32_t mxf_hash_uid(const UID uid)
+{
+    uint64_t lo = AV_RN64(uid);
+    uint64_t hi = AV_RN64(uid + 8);
+    uint64_t h = lo ^ (hi * 0x9E3779B97F4A7C15ULL);
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDULL;
+    h ^= h >> 33;
+    return (uint32_t)h;
+}
+
+static int mxf_uid_hash_grow(MXFMetadataSetGroup *mg, int new_size)
+{
+    int *ht = av_calloc(new_size, sizeof(*ht));
+    uint32_t mask = (uint32_t)(new_size - 1);
+
+    if (!ht)
+        return AVERROR(ENOMEM);
+
+    for (int i = 0; i < mg->metadata_sets_count; i++) {
+        uint32_t slot = mxf_hash_uid(mg->metadata_sets[i]->uid) & mask;
+        while (ht[slot])
+            slot = (slot + 1) & mask;
+        ht[slot] = i + 1;
+    }
+
+    av_free(mg->uid_hash);
+    mg->uid_hash = ht;
+    mg->uid_hash_size = new_size;
+    return 0;
+}
+
 static int mxf_add_metadata_set(MXFContext *mxf, MXFMetadataSet **metadata_set, enum MXFMetadataSetType type)
 {
     MXFMetadataSetGroup *mg = &mxf->metadata_set_groups[type];
@@ -960,14 +1134,53 @@ static int mxf_add_metadata_set(MXFContext *mxf, MXFMetadataSet **metadata_set, 
     // partition and we iterate through all instances of them. Also some files
     // use the same Instance UID for different index tables...
     if (type != IndexTableSegment) {
+        if (mg->uid_hash) {
+            uint32_t mask = (uint32_t)(mg->uid_hash_size - 1);
+            uint32_t slot = mxf_hash_uid((*metadata_set)->uid) & mask;
+            while (mg->uid_hash[slot]) {
+                int idx = mg->uid_hash[slot] - 1;
+                if (!memcmp((*metadata_set)->uid, mg->metadata_sets[idx]->uid, 16)) {
+                    uint64_t old_s = mg->metadata_sets[idx]->partition_score;
+                    uint64_t new_s = (*metadata_set)->partition_score;
+                    if (old_s > new_s) {
+                        mxf_free_metadataset(metadata_set, type);
+                        return 0;
+                    }
+                    mxf_free_metadataset(&mg->metadata_sets[idx], type);
+                    mg->metadata_sets[idx] = *metadata_set;
+                    return 0;
+                }
+                slot = (slot + 1) & mask;
+            }
+
+            ret = av_dynarray_add_nofree(&mg->metadata_sets, &mg->metadata_sets_count, *metadata_set);
+            if (ret < 0) {
+                mxf_free_metadataset(metadata_set, type);
+                return ret;
+            }
+            if (mg->metadata_sets_count * 2 >= mg->uid_hash_size) {
+                if (mg->uid_hash_size > INT_MAX / 2 ||
+                    mxf_uid_hash_grow(mg, mg->uid_hash_size * 2) < 0) {
+                    av_freep(&mg->uid_hash);
+                    mg->uid_hash_size = 0;
+                }
+            } else {
+                mg->uid_hash[slot] = mg->metadata_sets_count;
+            }
+            return 0;
+        }
+
         for (int i = 0; i < mg->metadata_sets_count; i++) {
             if (!memcmp((*metadata_set)->uid, mg->metadata_sets[i]->uid, 16)) {
                 uint64_t old_s = mg->metadata_sets[i]->partition_score;
                 uint64_t new_s = (*metadata_set)->partition_score;
                 if (old_s > new_s) {
-                     mxf_free_metadataset(metadata_set, type);
-                     return 0;
+                    mxf_free_metadataset(metadata_set, type);
+                    return 0;
                 }
+                mxf_free_metadataset(&mg->metadata_sets[i], type);
+                mg->metadata_sets[i] = *metadata_set;
+                return 0;
             }
         }
     }
@@ -977,6 +1190,10 @@ static int mxf_add_metadata_set(MXFContext *mxf, MXFMetadataSet **metadata_set, 
         mxf_free_metadataset(metadata_set, type);
         return ret;
     }
+
+    if (type != IndexTableSegment && !mg->uid_hash && mg->metadata_sets_count >= 16)
+        mxf_uid_hash_grow(mg, 64);
+
     return 0;
 }
 
@@ -1245,6 +1462,9 @@ static int mxf_read_index_entry_array(AVIOContext *pb, MXFIndexTableSegment *seg
 {
     int i, length;
     uint32_t nb_index_entries;
+    uint8_t buf[16384];
+    uint8_t nonzero_to = 0;
+    uint8_t non_kf = 0;
 
     if (segment->temporal_offset_entries)
         return AVERROR_INVALIDDATA;
@@ -1255,7 +1475,7 @@ static int mxf_read_index_entry_array(AVIOContext *pb, MXFIndexTableSegment *seg
     segment->nb_index_entries = nb_index_entries;
 
     length = avio_rb32(pb);
-    if(segment->nb_index_entries && length < 11)
+    if (segment->nb_index_entries && length < 11)
         return AVERROR_INVALIDDATA;
 
     if (!FF_ALLOC_TYPED_ARRAY(segment->temporal_offset_entries, segment->nb_index_entries) ||
@@ -1266,15 +1486,68 @@ static int mxf_read_index_entry_array(AVIOContext *pb, MXFIndexTableSegment *seg
         return AVERROR(ENOMEM);
     }
 
-    for (i = 0; i < segment->nb_index_entries; i++) {
-        if(avio_feof(pb))
-            return AVERROR_INVALIDDATA;
-        segment->temporal_offset_entries[i] = avio_r8(pb);
-        avio_r8(pb);                                        /* KeyFrameOffset */
-        segment->flag_entries[i] = avio_r8(pb);
-        segment->stream_offset_entries[i] = avio_rb64(pb);
-        avio_skip(pb, length - 11);
+    if (!segment->nb_index_entries)
+        return 0;
+
+    if (length <= (int)sizeof(buf)) {
+        int entries_per_chunk = (int)sizeof(buf) / length;
+        int remaining = segment->nb_index_entries;
+        int idx = 0;
+        int8_t *temp_off = segment->temporal_offset_entries;
+        uint8_t *flags = segment->flag_entries;
+        uint64_t *stream_off = segment->stream_offset_entries;
+
+        while (remaining > 0) {
+            int n = FFMIN(remaining, entries_per_chunk);
+            int bytes = n * length;
+            int got = avio_read(pb, buf, bytes);
+            const uint8_t *p = buf;
+            if (got < bytes)
+                return AVERROR_INVALIDDATA;
+            if (length == 11) {
+                for (int k = 0; k < n; k++, p += 11) {
+                    int8_t to = (int8_t)p[0];
+                    uint8_t fl = p[2];
+                    temp_off[idx + k]   = to;
+                    flags[idx + k]      = fl;
+                    stream_off[idx + k] = AV_RB64(p + 3);
+                    nonzero_to |= (uint8_t)to;
+                    non_kf     |= (fl & 0x30);
+                }
+            } else {
+                for (int k = 0; k < n; k++, p += length) {
+                    int8_t to = (int8_t)p[0];
+                    uint8_t fl = p[2];
+                    temp_off[idx + k]   = to;
+                    flags[idx + k]      = fl;
+                    stream_off[idx + k] = AV_RB64(p + 3);
+                    nonzero_to |= (uint8_t)to;
+                    non_kf     |= (fl & 0x30);
+                }
+            }
+            idx += n;
+            remaining -= n;
+        }
+    } else {
+        for (i = 0; i < segment->nb_index_entries; i++) {
+            int got;
+            if (avio_feof(pb))
+                return AVERROR_INVALIDDATA;
+            got = avio_read(pb, buf, 11);
+            if (got < 11)
+                return AVERROR_INVALIDDATA;
+            segment->temporal_offset_entries[i] = (int8_t)buf[0];
+            segment->flag_entries[i]            = buf[2];
+            segment->stream_offset_entries[i]   = AV_RB64(buf + 3);
+            nonzero_to |= buf[0];
+            non_kf     |= (buf[2] & 0x30);
+            if (length > 11)
+                avio_skip(pb, length - 11);
+        }
     }
+
+    segment->has_nonzero_temporal_offset = nonzero_to != 0;
+    segment->has_non_keyframe            = non_kf != 0;
     return 0;
 }
 
@@ -1284,18 +1557,18 @@ static int mxf_read_index_table_segment(void *arg, AVIOContext *pb, int tag, int
     switch(tag) {
     case 0x3F05:
         segment->edit_unit_byte_count = avio_rb32(pb);
-        av_log(NULL, AV_LOG_TRACE, "EditUnitByteCount %d\n", segment->edit_unit_byte_count);
+        MXF_TRACE(NULL, "EditUnitByteCount %d\n", segment->edit_unit_byte_count);
         break;
     case 0x3F06:
         segment->index_sid = avio_rb32(pb);
-        av_log(NULL, AV_LOG_TRACE, "IndexSID %d\n", segment->index_sid);
+        MXF_TRACE(NULL, "IndexSID %d\n", segment->index_sid);
         break;
     case 0x3F07:
         segment->body_sid = avio_rb32(pb);
-        av_log(NULL, AV_LOG_TRACE, "BodySID %d\n", segment->body_sid);
+        MXF_TRACE(NULL, "BodySID %d\n", segment->body_sid);
         break;
     case 0x3F0A:
-        av_log(NULL, AV_LOG_TRACE, "IndexEntryArray found\n");
+        MXF_TRACE(NULL, "IndexEntryArray found\n");
         return mxf_read_index_entry_array(pb, segment);
     case 0x3F0B:
         segment->index_edit_rate.num = avio_rb32(pb);
@@ -1303,16 +1576,16 @@ static int mxf_read_index_table_segment(void *arg, AVIOContext *pb, int tag, int
         if (segment->index_edit_rate.num <= 0 ||
             segment->index_edit_rate.den <= 0)
             return AVERROR_INVALIDDATA;
-        av_log(NULL, AV_LOG_TRACE, "IndexEditRate %d/%d\n", segment->index_edit_rate.num,
-                segment->index_edit_rate.den);
+        MXF_TRACE(NULL, "IndexEditRate %d/%d\n", segment->index_edit_rate.num,
+                  segment->index_edit_rate.den);
         break;
     case 0x3F0C:
         segment->index_start_position = avio_rb64(pb);
-        av_log(NULL, AV_LOG_TRACE, "IndexStartPosition %"PRId64"\n", segment->index_start_position);
+        MXF_TRACE(NULL, "IndexStartPosition %"PRId64"\n", segment->index_start_position);
         break;
     case 0x3F0D:
         segment->index_duration = avio_rb64(pb);
-        av_log(NULL, AV_LOG_TRACE, "IndexDuration %"PRId64"\n", segment->index_duration);
+        MXF_TRACE(NULL, "IndexDuration %"PRId64"\n", segment->index_duration);
         break;
     }
     return 0;
@@ -1326,7 +1599,7 @@ static void mxf_read_pixel_layout(AVIOContext *pb, MXFDescriptor *descriptor)
     do {
         code = avio_r8(pb);
         value = avio_r8(pb);
-        av_log(NULL, AV_LOG_TRACE, "pixel layout: code %#x\n", code);
+        MXF_TRACE(NULL, "pixel layout: code %#x\n", code);
 
         if (ofs <= 14) {
             layout[ofs++] = code;
@@ -1620,6 +1893,17 @@ static void *mxf_resolve_strong_ref(MXFContext *mxf, UID *strong_ref, enum MXFMe
 
     if (!strong_ref)
         return NULL;
+    if (mg->uid_hash) {
+        uint32_t mask = (uint32_t)(mg->uid_hash_size - 1);
+        uint32_t slot = mxf_hash_uid(*strong_ref) & mask;
+        while (mg->uid_hash[slot]) {
+            MXFMetadataSet *set = mg->metadata_sets[mg->uid_hash[slot] - 1];
+            if (!memcmp(*strong_ref, set->uid, 16))
+                return set;
+            slot = (slot + 1) & mask;
+        }
+        return NULL;
+    }
     for (int i = mg->metadata_sets_count - 1; i >= 0; i--)
         if (!memcmp(*strong_ref, mg->metadata_sets[i]->uid, 16))
             return mg->metadata_sets[i];
@@ -1776,11 +2060,31 @@ static MXFWrappingScheme mxf_get_wrapping_kind(UID *essence_container_ul)
     return UnknownWrapped;
 }
 
+typedef struct MXFIndexSegSortEntry {
+    MXFIndexTableSegment *seg;
+    int orig_idx;
+} MXFIndexSegSortEntry;
+
+static int mxf_cmp_index_seg(const MXFIndexSegSortEntry *a, const MXFIndexSegSortEntry *b)
+{
+    const MXFIndexTableSegment *sa = a->seg;
+    const MXFIndexTableSegment *sb = b->seg;
+
+    if (sa->body_sid != sb->body_sid)
+        return sa->body_sid < sb->body_sid ? -1 : 1;
+    if (sa->index_sid != sb->index_sid)
+        return sa->index_sid < sb->index_sid ? -1 : 1;
+    if (sa->index_start_position != sb->index_start_position)
+        return sa->index_start_position < sb->index_start_position ? -1 : 1;
+    if (sa->index_duration != sb->index_duration)
+        return sa->index_duration > sb->index_duration ? -1 : 1;
+    return a->orig_idx < b->orig_idx ? -1 : (a->orig_idx > b->orig_idx ? 1 : 0);
+}
+
 static int mxf_get_sorted_table_segments(MXFContext *mxf, int *nb_sorted_segments, MXFIndexTableSegment ***sorted_segments)
 {
-    int i, j, nb_segments = 0;
-    MXFIndexTableSegment **unsorted_segments;
-    int last_body_sid = -1, last_index_sid = -1, last_index_start = -1;
+    int i, nb_segments = 0;
+    MXFIndexSegSortEntry *entries;
     MXFMetadataSetGroup *mg = &mxf->metadata_set_groups[IndexTableSegment];
 
     /* count number of segments, allocate arrays and copy unsorted segments */
@@ -1788,70 +2092,49 @@ static int mxf_get_sorted_table_segments(MXFContext *mxf, int *nb_sorted_segment
     if (!nb_segments)
         return AVERROR_INVALIDDATA;
 
-    if (!(unsorted_segments = av_calloc(nb_segments, sizeof(*unsorted_segments))) ||
-        !(*sorted_segments  = av_calloc(nb_segments, sizeof(**sorted_segments)))) {
+    if (!(entries          = av_malloc_array(nb_segments, sizeof(*entries))) ||
+        !(*sorted_segments = av_calloc(nb_segments, sizeof(**sorted_segments)))) {
         av_freep(sorted_segments);
-        av_free(unsorted_segments);
+        av_free(entries);
         return AVERROR(ENOMEM);
     }
 
     for (i = nb_segments = 0; i < mg->metadata_sets_count; i++) {
         MXFIndexTableSegment *s = (MXFIndexTableSegment*)mg->metadata_sets[i];
-        if (s->edit_unit_byte_count || s->nb_index_entries)
-            unsorted_segments[nb_segments++] = s;
-        else
+        if (s->edit_unit_byte_count || s->nb_index_entries) {
+            entries[nb_segments].seg      = s;
+            entries[nb_segments].orig_idx = nb_segments;
+            nb_segments++;
+        } else
             av_log(mxf->fc, AV_LOG_WARNING, "IndexSID %i segment at %"PRId64" missing EditUnitByteCount and IndexEntryArray\n",
                    s->index_sid, s->index_start_position);
     }
 
     if (!nb_segments) {
         av_freep(sorted_segments);
-        av_free(unsorted_segments);
+        av_free(entries);
         return AVERROR_INVALIDDATA;
     }
 
+    /* sort segments by {BodySID ASC, IndexSID ASC, IndexStartPosition ASC, IndexDuration DESC, orig_idx ASC} */
+    if (nb_segments > 1)
+        AV_QSORT(entries, nb_segments, MXFIndexSegSortEntry, mxf_cmp_index_seg);
+
+    /* single-pass O(S) dedup on {BodySID, IndexSID, IndexStartPosition}, keeping longest duration / earliest entry */
     *nb_sorted_segments = 0;
-
-    /* sort segments by {BodySID, IndexSID, IndexStartPosition}, remove duplicates while we're at it */
     for (i = 0; i < nb_segments; i++) {
-        int best = -1, best_body_sid = -1, best_index_sid = -1, best_index_start = -1;
-        uint64_t best_index_duration = 0;
-
-        for (j = 0; j < nb_segments; j++) {
-            MXFIndexTableSegment *s = unsorted_segments[j];
-
-            /* Require larger BosySID, IndexSID or IndexStartPosition then the previous entry. This removes duplicates.
-             * We want the smallest values for the keys than what we currently have, unless this is the first such entry this time around.
-             * If we come across an entry with the same IndexStartPosition but larger IndexDuration, then we'll prefer it over the one we currently have.
-             */
-            if ((i == 0 ||
-                 s->body_sid >  last_body_sid ||
-                 s->body_sid == last_body_sid && s->index_sid >  last_index_sid ||
-                 s->body_sid == last_body_sid && s->index_sid == last_index_sid && s->index_start_position > last_index_start) &&
-                (best == -1 ||
-                 s->body_sid <  best_body_sid ||
-                 s->body_sid == best_body_sid && s->index_sid <  best_index_sid ||
-                 s->body_sid == best_body_sid && s->index_sid == best_index_sid && s->index_start_position <  best_index_start ||
-                 s->body_sid == best_body_sid && s->index_sid == best_index_sid && s->index_start_position == best_index_start && s->index_duration > best_index_duration)) {
-                best             = j;
-                best_body_sid    = s->body_sid;
-                best_index_sid   = s->index_sid;
-                best_index_start = s->index_start_position;
-                best_index_duration = s->index_duration;
-            }
+        MXFIndexTableSegment *s = entries[i].seg;
+        if (*nb_sorted_segments > 0) {
+            const MXFIndexTableSegment *prev = (*sorted_segments)[*nb_sorted_segments - 1];
+            if (s->body_sid == prev->body_sid &&
+                s->index_sid == prev->index_sid &&
+                s->index_start_position == prev->index_start_position)
+                continue;
         }
-
-        /* no suitable entry found -> we're done */
-        if (best == -1)
-            break;
-
-        (*sorted_segments)[(*nb_sorted_segments)++] = unsorted_segments[best];
-        last_body_sid    = best_body_sid;
-        last_index_sid   = best_index_sid;
-        last_index_start = best_index_start;
+        (*sorted_segments)[(*nb_sorted_segments)++] = s;
     }
 
-    av_free(unsorted_segments);
+    av_free(entries);
 
     return 0;
 }
@@ -1899,102 +2182,177 @@ static int mxf_absolute_bodysid_offset(MXFContext *mxf, int body_sid, int64_t of
     return AVERROR_INVALIDDATA;
 }
 
-/**
- * Returns the end position of the essence container with given BodySID, or zero if unknown
- */
-static int64_t mxf_essence_container_end(MXFContext *mxf, int body_sid)
+static int mxf_index_bodysid_offset(MXFContext *mxf, MXFIndexTable *t, int64_t offset, int64_t *offset_out, MXFPartition **partition_out)
 {
-    for (int x = mxf->partitions_count - 1; x >= 0; x--) {
-        MXFPartition *p = &mxf->partitions[x];
+    MXFPartition *last_p = NULL;
+    int n = t->nb_partitions;
 
-        if (p->body_sid != body_sid)
-            continue;
+    if (offset < 0)
+        return AVERROR(EINVAL);
 
-        if (!p->essence_length)
-            return 0;
+    if (n > 0 && t->partitions) {
+        MXFPartition **parts = t->partitions;
+        int idx = t->last_part_idx;
+        if ((unsigned)idx >= (unsigned)n)
+            idx = 0;
 
-        return p->essence_offset + p->essence_length;
+        if (n == 1) {
+            if (parts[0]->body_offset <= offset)
+                last_p = parts[0];
+        } else if (parts[idx]->body_offset <= offset &&
+                   (idx + 1 == n || parts[idx + 1]->body_offset > offset)) {
+            last_p = parts[idx];
+        } else if (idx + 1 < n && parts[idx + 1]->body_offset <= offset &&
+                   (idx + 2 == n || parts[idx + 2]->body_offset > offset)) {
+            t->last_part_idx = idx + 1;
+            last_p = parts[idx + 1];
+        } else {
+            int a = -1, b = n;
+            while (b - a > 1) {
+                int m = (a + b) >> 1;
+                if (parts[m]->body_offset <= offset)
+                    a = m;
+                else
+                    b = m;
+            }
+            if (a >= 0) {
+                t->last_part_idx = a;
+                last_p = parts[a];
+            }
+        }
+    } else if (n > 0) {
+        return mxf_absolute_bodysid_offset(mxf, t->body_sid, offset, offset_out, partition_out);
     }
 
-    return 0;
+    if (last_p && (!last_p->essence_length || last_p->essence_length > (offset - last_p->body_offset))) {
+        *offset_out = last_p->essence_offset + (offset - last_p->body_offset);
+        if (partition_out)
+            *partition_out = last_p;
+        return 0;
+    }
+
+    av_log(mxf->fc, AV_LOG_ERROR,
+           "failed to find absolute offset of %"PRIX64" in BodySID %i - partial file?\n",
+           offset, t->body_sid);
+
+    return AVERROR_INVALIDDATA;
 }
 
 /* EditUnit -> absolute offset */
 static int mxf_edit_unit_absolute_offset(MXFContext *mxf, MXFIndexTable *index_table, int64_t edit_unit, AVRational edit_rate, int64_t *edit_unit_out, int64_t *offset_out, MXFPartition **partition_out, int nag)
 {
-    int i = 0, dir = 0;
     int64_t index_duration, index_end;
-    MXFIndexTableSegment *first_segment, *last_segment;
+    MXFIndexTableSegment *first_segment, *last_segment, *s = NULL;
+    int nb_seg, seg_idx = -1;
+    AVRational idx_rate;
 
     if (!index_table->nb_segments) {
         av_log(mxf->fc, AV_LOG_ERROR, "no index table segments\n");
         return AVERROR_INVALIDDATA;
     }
 
-    edit_unit = av_rescale_q(edit_unit, index_table->segments[0]->index_edit_rate, edit_rate);
-
+    nb_seg        = index_table->nb_segments;
     first_segment = index_table->segments[0];
-    last_segment  = index_table->segments[index_table->nb_segments - 1];
+    last_segment  = index_table->segments[nb_seg - 1];
+
+    idx_rate = first_segment->index_edit_rate;
+    if (idx_rate.num != edit_rate.num || idx_rate.den != edit_rate.den)
+        edit_unit = av_rescale_q(edit_unit, idx_rate, edit_rate);
+
+    if (first_segment->index_start_position > (uint64_t)INT64_MAX)
+        return AVERROR_PATCHWELCOME;
 
     // clamp to actual range of index
     index_end = av_sat_add64(last_segment->index_start_position, last_segment->index_duration);
-    edit_unit = FFMAX(FFMIN(edit_unit, index_end), first_segment->index_start_position);
+    edit_unit = FFMAX(FFMIN(edit_unit, index_end), (int64_t)first_segment->index_start_position);
     if (edit_unit < 0)
         return AVERROR_PATCHWELCOME;
 
-    // guess which table segment this edit unit is in
-    // saturation is fine since it's just a guess
-    // if the guess is wrong we revert to a linear search
-    index_duration = av_sat_sub64(index_end, first_segment->index_start_position);
-
-    // compute the guess, taking care not to cause overflow or division by zero
-    if (index_duration > 0 && edit_unit <= INT64_MAX / index_table->nb_segments) {
-        // a simple linear guesstimate
-        // this is accurate to within +-1 when partitions are generated at a constant rate like mxfenc does
-        int64_t i64 = index_table->nb_segments * edit_unit / index_duration;
-        // clamp and downcast to 32-bit
-        i = FFMAX(0, FFMIN(index_table->nb_segments - 1, i64));
-    }
-
-    for (; i >= 0 && i < index_table->nb_segments; i += dir) {
-        MXFIndexTableSegment *s = index_table->segments[i];
-
-        if (s->index_start_position <= edit_unit && edit_unit < s->index_start_position + s->index_duration) {
-            int64_t index = edit_unit - s->index_start_position;
-            int64_t offset_temp = s->offset;
-
-            if (s->edit_unit_byte_count) {
-                if (index > INT64_MAX / s->edit_unit_byte_count ||
-                    s->edit_unit_byte_count * index > INT64_MAX - offset_temp)
-                    return AVERROR_INVALIDDATA;
-
-                offset_temp += s->edit_unit_byte_count * index;
-            } else {
-                if (s->nb_index_entries == 2 * s->index_duration + 1)
-                    index *= 2;     /* Avid index */
-
-                if (index < 0 || index >= s->nb_index_entries) {
-                    av_log(mxf->fc, AV_LOG_ERROR, "IndexSID %i segment at %"PRId64" IndexEntryArray too small\n",
-                           index_table->index_sid, s->index_start_position);
-                    return AVERROR_INVALIDDATA;
-                }
-
-                offset_temp = s->stream_offset_entries[index];
-            }
-
-            if (edit_unit_out)
-                *edit_unit_out = av_rescale_q(edit_unit, edit_rate, s->index_edit_rate);
-
-            return mxf_absolute_bodysid_offset(mxf, index_table->body_sid, offset_temp, offset_out, partition_out);
-        } else if (dir == 0) {
-            // scan backwards if the segment is earlier than the current IndexStartPosition
-            // else scan forwards
-            if (edit_unit < s->index_start_position) {
-                dir = -1;
-            } else {
-                dir = 1;
+    /* 1. O(1) cached last_seg_idx (and sequential +1 step across segment boundaries) */
+    if ((unsigned)index_table->last_seg_idx < (unsigned)nb_seg) {
+        int last = index_table->last_seg_idx;
+        MXFIndexTableSegment *cand = index_table->segments[last];
+        if ((uint64_t)edit_unit >= cand->index_start_position &&
+            (uint64_t)edit_unit - cand->index_start_position < cand->index_duration) {
+            seg_idx = last;
+            s = cand;
+        } else if (last + 1 < nb_seg) {
+            cand = index_table->segments[last + 1];
+            if ((uint64_t)edit_unit >= cand->index_start_position &&
+                (uint64_t)edit_unit - cand->index_start_position < cand->index_duration) {
+                seg_idx = last + 1;
+                s = cand;
             }
         }
+    }
+
+    /* 2. O(1) interpolation probe using relative offset (edit_unit - first_start) */
+    if (!s && nb_seg > 1) {
+        int64_t rel = av_sat_sub64(edit_unit, first_segment->index_start_position);
+        index_duration = av_sat_sub64(index_end, first_segment->index_start_position);
+        if (index_duration > 0 && rel >= 0 && rel <= INT64_MAX / nb_seg) {
+            int64_t i64 = (int64_t)nb_seg * rel / index_duration;
+            int guess = (int)FFMAX(0, FFMIN(nb_seg - 1, i64));
+            MXFIndexTableSegment *cand = index_table->segments[guess];
+            if ((uint64_t)edit_unit >= cand->index_start_position &&
+                (uint64_t)edit_unit - cand->index_start_position < cand->index_duration) {
+                seg_idx = guess;
+                s = cand;
+            }
+        }
+    }
+
+    /* 3. Strict O(log S) binary search fallback */
+    if (!s) {
+        int lo = 0, hi = nb_seg - 1;
+        while (lo <= hi) {
+            int mid = lo + ((hi - lo) >> 1);
+            MXFIndexTableSegment *cand = index_table->segments[mid];
+            if ((uint64_t)edit_unit < cand->index_start_position) {
+                hi = mid - 1;
+            } else if ((uint64_t)edit_unit - cand->index_start_position >= cand->index_duration) {
+                lo = mid + 1;
+            } else {
+                seg_idx = mid;
+                s = cand;
+                break;
+            }
+        }
+    }
+
+    if (s) {
+        int64_t index = (int64_t)((uint64_t)edit_unit - s->index_start_position);
+        int64_t offset_temp = s->offset;
+
+        index_table->last_seg_idx = seg_idx;
+
+        if (s->edit_unit_byte_count) {
+            if (index > INT64_MAX / s->edit_unit_byte_count ||
+                (int64_t)s->edit_unit_byte_count * index > INT64_MAX - offset_temp)
+                return AVERROR_INVALIDDATA;
+
+            offset_temp += (int64_t)s->edit_unit_byte_count * index;
+        } else {
+            if ((uint64_t)s->nb_index_entries == 2 * s->index_duration + 1)
+                index *= 2;     /* Avid index */
+
+            if (index < 0 || index >= s->nb_index_entries) {
+                av_log(mxf->fc, AV_LOG_ERROR, "IndexSID %i segment at %"PRId64" IndexEntryArray too small\n",
+                       index_table->index_sid, s->index_start_position);
+                return AVERROR_INVALIDDATA;
+            }
+
+            offset_temp = s->stream_offset_entries[index];
+        }
+
+        if (edit_unit_out) {
+            if (edit_rate.num == s->index_edit_rate.num && edit_rate.den == s->index_edit_rate.den)
+                *edit_unit_out = edit_unit;
+            else
+                *edit_unit_out = av_rescale_q(edit_unit, edit_rate, s->index_edit_rate);
+        }
+
+        return mxf_index_bodysid_offset(mxf, index_table, offset_temp, offset_out, partition_out);
     }
 
     if (nag)
@@ -2003,11 +2361,67 @@ static int mxf_edit_unit_absolute_offset(MXFContext *mxf, MXFIndexTable *index_t
     return AVERROR_INVALIDDATA;
 }
 
+static inline int64_t mxf_index_get_pts(const MXFIndexTable *t, int64_t x)
+{
+    int16_t d;
+    if (t->identity_pts)
+        return x;
+    d = t->ptses_delta[x];
+    return d == INT16_MIN ? AV_NOPTS_VALUE : x + d;
+}
+
+static inline int mxf_index_is_keyframe(const MXFIndexTable *t, int64_t pts)
+{
+    if (t->all_keyframes)
+        return 1;
+    return (t->keyframe_bits[pts >> 6] >> (pts & 63)) & 1;
+}
+
+static int mxf_find_keyframe_backward(const uint64_t *bits, int m)
+{
+    int word_idx = m >> 6;
+    int bit_idx  = m & 63;
+    uint64_t mask = (bit_idx == 63) ? ~0ULL : ((1ULL << (bit_idx + 1)) - 1);
+    uint64_t w = bits[word_idx] & mask;
+    uint32_t hi;
+    int top;
+
+    while (!w) {
+        if (--word_idx < 0)
+            return -1;
+        w = bits[word_idx];
+    }
+
+    hi = (uint32_t)(w >> 32);
+    top = hi ? (32 + av_log2(hi)) : av_log2((uint32_t)w);
+    return (word_idx << 6) + top;
+}
+
+static int mxf_find_keyframe_forward(const uint64_t *bits, int m, int nb_ptses)
+{
+    int word_idx = m >> 6;
+    int bit_idx  = m & 63;
+    int nb_words = (nb_ptses + 63) >> 6;
+    uint64_t w = bits[word_idx] & (~0ULL << bit_idx);
+    int k;
+
+    while (!w) {
+        if (++word_idx >= nb_words)
+            return -1;
+        w = bits[word_idx];
+    }
+
+    k = (word_idx << 6) + ff_ctzll(w);
+    return k < nb_ptses ? k : -1;
+}
+
 static int mxf_compute_ptses_fake_index(MXFContext *mxf, MXFIndexTable *index_table)
 {
-    int i, j, x;
+    int i, j, x, ret = 0;
     int8_t max_temporal_offset = -128;
-    uint8_t *flags;
+    uint8_t *flags = NULL;
+    int all_identity_kf = 1;
+    size_t nb_words;
 
     /* first compute how many entries we have */
     for (i = 0; i < index_table->nb_segments; i++) {
@@ -2015,44 +2429,60 @@ static int mxf_compute_ptses_fake_index(MXFContext *mxf, MXFIndexTable *index_ta
 
         if (!s->nb_index_entries) {
             index_table->nb_ptses = 0;
-            return 0;                               /* no TemporalOffsets */
+            goto free_temp;                         /* no TemporalOffsets */
         }
 
-        if (s->index_duration > INT_MAX - index_table->nb_ptses) {
+        if (s->index_duration > (uint64_t)(INT_MAX - index_table->nb_ptses)) {
             index_table->nb_ptses = 0;
             av_log(mxf->fc, AV_LOG_ERROR, "ignoring IndexSID %d, duration is too large\n", s->index_sid);
-            return 0;
+            goto free_temp;
         }
 
-        if (s->nb_index_entries != s->index_duration &&
-            s->nb_index_entries != s->index_duration + 1 &&  /* Avid index */
-            s->nb_index_entries != s->index_duration * 2 + 1) {
+        if ((uint64_t)s->nb_index_entries != s->index_duration &&
+            (uint64_t)s->nb_index_entries != s->index_duration + 1 &&  /* Avid index */
+            (uint64_t)s->nb_index_entries != s->index_duration * 2 + 1) {
             index_table->nb_ptses = 0;
             av_log(mxf->fc, AV_LOG_ERROR, "ignoring IndexSID %d, duration does not match nb_index_entries\n", s->index_sid);
-            return 0;
+            goto free_temp;
         }
 
-        index_table->nb_ptses += s->index_duration;
+        if (s->has_nonzero_temporal_offset || s->has_non_keyframe ||
+            (uint64_t)s->nb_index_entries != s->index_duration)
+            all_identity_kf = 0;
+
+        index_table->nb_ptses += (int)s->index_duration;
     }
 
     /* paranoid check */
     if (index_table->nb_ptses <= 0)
-        return 0;
+        goto free_temp;
 
-    if (!(index_table->ptses      = av_malloc_array(index_table->nb_ptses, sizeof(int64_t))) ||
-        !(index_table->fake_index = av_calloc(index_table->nb_ptses, sizeof(AVIndexEntry))) ||
-        !(index_table->offsets    = av_malloc_array(index_table->nb_ptses, sizeof(int8_t))) ||
-        !(flags                   = av_malloc_array(index_table->nb_ptses, sizeof(uint8_t)))) {
-        av_freep(&index_table->ptses);
-        av_freep(&index_table->fake_index);
+    /* All-intra / zero-temporal-offset VBR fast path: 0 bytes allocated, O(S) time */
+    if (all_identity_kf) {
+        index_table->has_vbr_index = 1;
+        index_table->identity_pts  = 1;
+        index_table->all_keyframes = 1;
+        index_table->first_dts     = 0;
+        goto free_temp;
+    }
+
+    nb_words = ((size_t)index_table->nb_ptses + 63) >> 6;
+    if (!(index_table->ptses_delta   = av_malloc_array(index_table->nb_ptses, sizeof(int16_t))) ||
+        !(index_table->keyframe_bits = av_calloc(nb_words, sizeof(uint64_t))) ||
+        !(index_table->offsets       = av_calloc(index_table->nb_ptses, sizeof(int8_t))) ||
+        !(flags                      = av_malloc_array(index_table->nb_ptses, sizeof(uint8_t)))) {
+        av_freep(&index_table->ptses_delta);
+        av_freep(&index_table->keyframe_bits);
         av_freep(&index_table->offsets);
-        return AVERROR(ENOMEM);
+        av_freep(&flags);
+        ret = AVERROR(ENOMEM);
+        goto free_temp;
     }
 
     /* we may have a few bad TemporalOffsets
      * make sure the corresponding PTSes don't have the bogus value 0 */
     for (x = 0; x < index_table->nb_ptses; x++)
-        index_table->ptses[x] = AV_NOPTS_VALUE;
+        index_table->ptses_delta[x] = INT16_MIN;
 
     /**
      * We have this:
@@ -2077,8 +2507,8 @@ static int mxf_compute_ptses_fake_index(MXFContext *mxf, MXFIndexTable *index_ta
      * 5:  4   4
      * 6:  5   5
      *
-     * We do this by bucket sorting x by x+TemporalOffset[x] into mxf->ptses,
-     * then settings ffstream(mxf)->first_dts = -max(TemporalOffset[x]).
+     * We do this by bucket sorting x by x+TemporalOffset[x] into ptses_delta,
+     * then setting first_dts = -max(TemporalOffset[x]).
      * The latter makes DTS <= PTS.
      */
     for (i = x = 0; i < index_table->nb_segments; i++) {
@@ -2086,9 +2516,9 @@ static int mxf_compute_ptses_fake_index(MXFContext *mxf, MXFIndexTable *index_ta
         int index_delta = 1;
         int n = s->nb_index_entries;
 
-        if (s->nb_index_entries == 2 * s->index_duration + 1)
+        if ((uint64_t)s->nb_index_entries == 2 * s->index_duration + 1)
             index_delta = 2;    /* Avid index */
-        if (s->nb_index_entries == index_delta * s->index_duration + 1)
+        if ((uint64_t)s->nb_index_entries == (uint64_t)index_delta * s->index_duration + 1)
             /* ignore the last entry - it's the size of the essence container in Avid */
             n--;
 
@@ -2103,7 +2533,7 @@ static int mxf_compute_ptses_fake_index(MXFContext *mxf, MXFIndexTable *index_ta
                 break;
             }
 
-            flags[x] = !(s->flag_entries[j] & 0x30) ? AVINDEX_KEYFRAME : 0;
+            flags[x] = !(s->flag_entries[j] & 0x30) ? 1 : 0;
 
             if (index < 0 || index >= index_table->nb_ptses) {
                 av_log(mxf->fc, AV_LOG_ERROR,
@@ -2112,23 +2542,35 @@ static int mxf_compute_ptses_fake_index(MXFContext *mxf, MXFIndexTable *index_ta
                 continue;
             }
 
-            index_table->offsets[x] = offset;
-            index_table->ptses[index] = x;
-            max_temporal_offset = FFMAX(max_temporal_offset, offset);
+            index_table->offsets[x]         = (int8_t)offset;
+            index_table->ptses_delta[index] = (int16_t)(-offset);
+            max_temporal_offset = FFMAX(max_temporal_offset, (int8_t)offset);
         }
     }
 
-    /* calculate the fake index table in display order */
+    /* build compact display-order keyframe bitset (1 bit/frame) */
     for (x = 0; x < index_table->nb_ptses; x++) {
-        index_table->fake_index[x].timestamp = x;
-        if (index_table->ptses[x] != AV_NOPTS_VALUE)
-            index_table->fake_index[index_table->ptses[x]].flags = flags[x];
+        int16_t d = index_table->ptses_delta[x];
+        if (d != INT16_MIN) {
+            int64_t pts = (int64_t)x + d;
+            if (flags[x])
+                index_table->keyframe_bits[pts >> 6] |= 1ULL << (pts & 63);
+            else
+                index_table->keyframe_bits[pts >> 6] &= ~(1ULL << (pts & 63));
+        }
     }
     av_freep(&flags);
 
+    index_table->has_vbr_index = 1;
     index_table->first_dts = -max_temporal_offset;
 
-    return 0;
+free_temp:
+    for (i = 0; i < index_table->nb_segments; i++) {
+        av_freep(&index_table->segments[i]->temporal_offset_entries);
+        av_freep(&index_table->segments[i]->flag_entries);
+    }
+
+    return ret;
 }
 
 /**
@@ -2202,8 +2644,10 @@ static int mxf_compute_index_tables(MXFContext *mxf)
         for (int k = 0; k < mxf->fc->nb_streams; k++) {
             MXFTrack *track = mxf->fc->streams[k]->priv_data;
             if (track && track->index_sid == t->index_sid) {
-                mxf_track = track;
-                break;
+                if (!mxf_track)
+                    mxf_track = track;
+                if (!track->index_table)
+                    track->index_table = t;
             }
         }
 
@@ -2764,7 +3208,7 @@ static int mxf_parse_structural_metadata(MXFContext *mxf)
 
             source_package = mxf_resolve_source_package(mxf, component->source_package_ul, component->source_package_uid);
             if (!source_package) {
-                av_log(mxf->fc, AV_LOG_TRACE, "material track %d: no corresponding source package found\n", material_track->track_id);
+                MXF_TRACE(mxf->fc, "material track %d: no corresponding source package found\n", material_track->track_id);
                 continue;
             }
             for (k = 0; k < source_package->tracks_count; k++) {
@@ -2787,7 +3231,7 @@ static int mxf_parse_structural_metadata(MXFContext *mxf)
                 MXFEssenceContainerData *essence_data;
 
                 if (!(essence_data = mxf_resolve_strong_ref(mxf, &mxf->essence_container_data_refs[k], EssenceContainerData))) {
-                    av_log(mxf->fc, AV_LOG_TRACE, "could not resolve essence container data strong ref\n");
+                    MXF_TRACE(mxf->fc, "could not resolve essence container data strong ref\n");
                     continue;
                 }
                 if (!memcmp(component->source_package_ul, essence_data->package_ul, sizeof(UID)) && !memcmp(component->source_package_uid, essence_data->package_uid, sizeof(UID))) {
@@ -3277,51 +3721,164 @@ static int mxf_read_preface_metadata(void *arg, AVIOContext *pb, int tag, int si
     return 0;
 }
 
-static const MXFMetadataReadTableEntry mxf_metadata_read_table[] = {
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x05,0x01,0x00 }, mxf_read_primer_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x02,0x01,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x02,0x02,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x02,0x03,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x02,0x04,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x03,0x01,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x03,0x02,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x03,0x03,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x03,0x04,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x04,0x02,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x04,0x04,0x00 }, mxf_read_partition_pack },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x2f,0x00 }, mxf_read_preface_metadata },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x30,0x00 }, mxf_read_identification_metadata },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x18,0x00 }, mxf_read_content_storage },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x37,0x00 }, mxf_read_package, sizeof(MXFPackage), SourcePackage },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x36,0x00 }, mxf_read_package, sizeof(MXFPackage), MaterialPackage },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x0f,0x00 }, mxf_read_sequence, sizeof(MXFSequence), Sequence },
-    { { 0x06,0x0E,0x2B,0x34,0x02,0x53,0x01,0x01,0x0D,0x01,0x01,0x01,0x01,0x01,0x05,0x00 }, mxf_read_essence_group, sizeof(MXFEssenceGroup), EssenceGroup},
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x11,0x00 }, mxf_read_source_clip, sizeof(MXFStructuralComponent), SourceClip },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x3f,0x00 }, mxf_read_tagged_value, sizeof(MXFTaggedValue), TaggedValue },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x44,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), MultipleDescriptor },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x42,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* Generic Sound */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x28,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* CDCI */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x29,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* RGBA */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x48,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* Wave */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x47,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* AES3 */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x51,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* MPEG2VideoDescriptor */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x5b,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* VBI - SMPTE 436M */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x5c,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* VANC/VBI - SMPTE 436M */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x5e,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* MPEG2AudioDescriptor */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x64,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* DC Timed Text Descriptor */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x6b,0x00 }, mxf_read_mca_sub_descriptor, sizeof(MXFMCASubDescriptor), AudioChannelLabelSubDescriptor },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x6c,0x00 }, mxf_read_mca_sub_descriptor, sizeof(MXFMCASubDescriptor), SoundfieldGroupLabelSubDescriptor },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x6d,0x00 }, mxf_read_mca_sub_descriptor, sizeof(MXFMCASubDescriptor), GroupOfSoundfieldGroupsLabelSubDescriptor },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x81,0x03 }, mxf_read_ffv1_sub_descriptor, sizeof(MXFFFV1SubDescriptor), FFV1SubDescriptor },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x3A,0x00 }, mxf_read_track, sizeof(MXFTrack), Track }, /* Static Track */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x3B,0x00 }, mxf_read_track, sizeof(MXFTrack), Track }, /* Generic Track */
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x14,0x00 }, mxf_read_timecode_component, sizeof(MXFTimecodeComponent), TimecodeComponent },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x0c,0x00 }, mxf_read_pulldown_component, sizeof(MXFPulldownComponent), PulldownComponent },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x04,0x01,0x02,0x02,0x00,0x00 }, mxf_read_cryptographic_context, sizeof(MXFCryptoContext), CryptoContext },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x10,0x01,0x00 }, mxf_read_index_table_segment, sizeof(MXFIndexTableSegment), IndexTableSegment },
-    { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x23,0x00 }, mxf_read_essence_container_data, sizeof(MXFEssenceContainerData), EssenceContainerData },
-    { { 0x06,0x0E,0x2B,0x34,0x01,0x01,0x01,0x02,0x03,0x01,0x02,0x10,0x01,0x00,0x00,0x00 } }, /* KLV fill, skip */
+enum {
+    MXF_META_PRIMER_PACK = 0,
+    MXF_META_HEADER_OPEN_INCOMPLETE,
+    MXF_META_HEADER_CLOSED_INCOMPLETE,
+    MXF_META_HEADER_OPEN_COMPLETE,
+    MXF_META_HEADER_CLOSED_COMPLETE,
+    MXF_META_BODY_OPEN_INCOMPLETE,
+    MXF_META_BODY_CLOSED_INCOMPLETE,
+    MXF_META_BODY_OPEN_COMPLETE,
+    MXF_META_BODY_CLOSED_COMPLETE,
+    MXF_META_FOOTER_CLOSED_INCOMPLETE,
+    MXF_META_FOOTER_CLOSED_COMPLETE,
+    MXF_META_PREFACE,
+    MXF_META_IDENTIFICATION,
+    MXF_META_CONTENT_STORAGE,
+    MXF_META_SOURCE_PACKAGE,
+    MXF_META_MATERIAL_PACKAGE,
+    MXF_META_SEQUENCE,
+    MXF_META_ESSENCE_GROUP,
+    MXF_META_SOURCE_CLIP,
+    MXF_META_TAGGED_VALUE,
+    MXF_META_MULTIPLE_DESCRIPTOR,
+    MXF_META_GENERIC_SOUND_DESCRIPTOR,
+    MXF_META_CDCI_DESCRIPTOR,
+    MXF_META_RGBA_DESCRIPTOR,
+    MXF_META_WAVE_DESCRIPTOR,
+    MXF_META_AES3_DESCRIPTOR,
+    MXF_META_MPEG2_VIDEO_DESCRIPTOR,
+    MXF_META_VBI_436M_DESCRIPTOR,
+    MXF_META_VANC_436M_DESCRIPTOR,
+    MXF_META_MPEG2_AUDIO_DESCRIPTOR,
+    MXF_META_TIMED_TEXT_DESCRIPTOR,
+    MXF_META_AUDIO_CHANNEL_LABEL,
+    MXF_META_SOUNDFIELD_GROUP_LABEL,
+    MXF_META_GROUP_OF_SOUNDFIELD_GROUPS_LABEL,
+    MXF_META_FFV1_SUB_DESCRIPTOR,
+    MXF_META_STATIC_TRACK,
+    MXF_META_GENERIC_TRACK,
+    MXF_META_TIMECODE_COMPONENT,
+    MXF_META_PULLDOWN_COMPONENT,
+    MXF_META_CRYPTO_CONTEXT,
+    MXF_META_INDEX_TABLE_SEGMENT,
+    MXF_META_ESSENCE_CONTAINER_DATA,
+    MXF_META_KLV_FILL,
 };
+
+static const MXFMetadataReadTableEntry mxf_metadata_read_table[] = {
+    [MXF_META_PRIMER_PACK]                      = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x05,0x01,0x00 }, mxf_read_primer_pack },
+    [MXF_META_HEADER_OPEN_INCOMPLETE]           = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x02,0x01,0x00 }, mxf_read_partition_pack },
+    [MXF_META_HEADER_CLOSED_INCOMPLETE]         = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x02,0x02,0x00 }, mxf_read_partition_pack },
+    [MXF_META_HEADER_OPEN_COMPLETE]             = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x02,0x03,0x00 }, mxf_read_partition_pack },
+    [MXF_META_HEADER_CLOSED_COMPLETE]           = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x02,0x04,0x00 }, mxf_read_partition_pack },
+    [MXF_META_BODY_OPEN_INCOMPLETE]             = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x03,0x01,0x00 }, mxf_read_partition_pack },
+    [MXF_META_BODY_CLOSED_INCOMPLETE]           = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x03,0x02,0x00 }, mxf_read_partition_pack },
+    [MXF_META_BODY_OPEN_COMPLETE]               = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x03,0x03,0x00 }, mxf_read_partition_pack },
+    [MXF_META_BODY_CLOSED_COMPLETE]             = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x03,0x04,0x00 }, mxf_read_partition_pack },
+    [MXF_META_FOOTER_CLOSED_INCOMPLETE]         = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x04,0x02,0x00 }, mxf_read_partition_pack },
+    [MXF_META_FOOTER_CLOSED_COMPLETE]           = { { 0x06,0x0e,0x2b,0x34,0x02,0x05,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x04,0x04,0x00 }, mxf_read_partition_pack },
+    [MXF_META_PREFACE]                          = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x2f,0x00 }, mxf_read_preface_metadata },
+    [MXF_META_IDENTIFICATION]                   = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x30,0x00 }, mxf_read_identification_metadata },
+    [MXF_META_CONTENT_STORAGE]                  = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x18,0x00 }, mxf_read_content_storage },
+    [MXF_META_SOURCE_PACKAGE]                   = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x37,0x00 }, mxf_read_package, sizeof(MXFPackage), SourcePackage },
+    [MXF_META_MATERIAL_PACKAGE]                 = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x36,0x00 }, mxf_read_package, sizeof(MXFPackage), MaterialPackage },
+    [MXF_META_SEQUENCE]                         = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x0f,0x00 }, mxf_read_sequence, sizeof(MXFSequence), Sequence },
+    [MXF_META_ESSENCE_GROUP]                    = { { 0x06,0x0E,0x2B,0x34,0x02,0x53,0x01,0x01,0x0D,0x01,0x01,0x01,0x01,0x01,0x05,0x00 }, mxf_read_essence_group, sizeof(MXFEssenceGroup), EssenceGroup},
+    [MXF_META_SOURCE_CLIP]                      = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x11,0x00 }, mxf_read_source_clip, sizeof(MXFStructuralComponent), SourceClip },
+    [MXF_META_TAGGED_VALUE]                     = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x3f,0x00 }, mxf_read_tagged_value, sizeof(MXFTaggedValue), TaggedValue },
+    [MXF_META_MULTIPLE_DESCRIPTOR]              = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x44,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), MultipleDescriptor },
+    [MXF_META_GENERIC_SOUND_DESCRIPTOR]         = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x42,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* Generic Sound */
+    [MXF_META_CDCI_DESCRIPTOR]                  = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x28,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* CDCI */
+    [MXF_META_RGBA_DESCRIPTOR]                  = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x29,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* RGBA */
+    [MXF_META_WAVE_DESCRIPTOR]                  = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x48,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* Wave */
+    [MXF_META_AES3_DESCRIPTOR]                  = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x47,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* AES3 */
+    [MXF_META_MPEG2_VIDEO_DESCRIPTOR]           = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x51,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* MPEG2VideoDescriptor */
+    [MXF_META_VBI_436M_DESCRIPTOR]              = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x5b,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* VBI - SMPTE 436M */
+    [MXF_META_VANC_436M_DESCRIPTOR]             = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x5c,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* VANC/VBI - SMPTE 436M */
+    [MXF_META_MPEG2_AUDIO_DESCRIPTOR]           = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x5e,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* MPEG2AudioDescriptor */
+    [MXF_META_TIMED_TEXT_DESCRIPTOR]            = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x64,0x00 }, mxf_read_generic_descriptor, sizeof(MXFDescriptor), Descriptor }, /* DC Timed Text Descriptor */
+    [MXF_META_AUDIO_CHANNEL_LABEL]              = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x6b,0x00 }, mxf_read_mca_sub_descriptor, sizeof(MXFMCASubDescriptor), AudioChannelLabelSubDescriptor },
+    [MXF_META_SOUNDFIELD_GROUP_LABEL]           = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x6c,0x00 }, mxf_read_mca_sub_descriptor, sizeof(MXFMCASubDescriptor), SoundfieldGroupLabelSubDescriptor },
+    [MXF_META_GROUP_OF_SOUNDFIELD_GROUPS_LABEL] = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x6d,0x00 }, mxf_read_mca_sub_descriptor, sizeof(MXFMCASubDescriptor), GroupOfSoundfieldGroupsLabelSubDescriptor },
+    [MXF_META_FFV1_SUB_DESCRIPTOR]              = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x81,0x03 }, mxf_read_ffv1_sub_descriptor, sizeof(MXFFFV1SubDescriptor), FFV1SubDescriptor },
+    [MXF_META_STATIC_TRACK]                     = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x3A,0x00 }, mxf_read_track, sizeof(MXFTrack), Track }, /* Static Track */
+    [MXF_META_GENERIC_TRACK]                    = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x3B,0x00 }, mxf_read_track, sizeof(MXFTrack), Track }, /* Generic Track */
+    [MXF_META_TIMECODE_COMPONENT]               = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x14,0x00 }, mxf_read_timecode_component, sizeof(MXFTimecodeComponent), TimecodeComponent },
+    [MXF_META_PULLDOWN_COMPONENT]               = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x0c,0x00 }, mxf_read_pulldown_component, sizeof(MXFPulldownComponent), PulldownComponent },
+    [MXF_META_CRYPTO_CONTEXT]                   = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x04,0x01,0x02,0x02,0x00,0x00 }, mxf_read_cryptographic_context, sizeof(MXFCryptoContext), CryptoContext },
+    [MXF_META_INDEX_TABLE_SEGMENT]              = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x02,0x01,0x01,0x10,0x01,0x00 }, mxf_read_index_table_segment, sizeof(MXFIndexTableSegment), IndexTableSegment },
+    [MXF_META_ESSENCE_CONTAINER_DATA]           = { { 0x06,0x0e,0x2b,0x34,0x02,0x53,0x01,0x01,0x0d,0x01,0x01,0x01,0x01,0x01,0x23,0x00 }, mxf_read_essence_container_data, sizeof(MXFEssenceContainerData), EssenceContainerData },
+    [MXF_META_KLV_FILL]                         = { { 0x06,0x0E,0x2B,0x34,0x01,0x01,0x01,0x02,0x03,0x01,0x02,0x10,0x01,0x00,0x00,0x00 } }, /* KLV fill, skip */
+};
+
+static const MXFMetadataReadTableEntry *mxf_find_metadata_read_entry(const UID key)
+{
+    int idx = -1;
+
+    switch (key[5]) {
+    case 0x01:
+        idx = MXF_META_KLV_FILL;
+        break;
+    case 0x05:
+        if (key[13] == 0x05)
+            idx = MXF_META_PRIMER_PACK;
+        else if (key[13] == 0x02 && key[14] >= 1 && key[14] <= 4)
+            idx = MXF_META_HEADER_OPEN_INCOMPLETE + (key[14] - 1);
+        else if (key[13] == 0x03 && key[14] >= 1 && key[14] <= 4)
+            idx = MXF_META_BODY_OPEN_INCOMPLETE + (key[14] - 1);
+        else if (key[13] == 0x04) {
+            if (key[14] == 2)
+                idx = MXF_META_FOOTER_CLOSED_INCOMPLETE;
+            else if (key[14] == 4)
+                idx = MXF_META_FOOTER_CLOSED_COMPLETE;
+        }
+        break;
+    case 0x53:
+        switch (key[14]) {
+        case 0x00: idx = MXF_META_CRYPTO_CONTEXT;                   break;
+        case 0x01: idx = MXF_META_INDEX_TABLE_SEGMENT;              break;
+        case 0x05: idx = MXF_META_ESSENCE_GROUP;                    break;
+        case 0x0c: idx = MXF_META_PULLDOWN_COMPONENT;               break;
+        case 0x0f: idx = MXF_META_SEQUENCE;                         break;
+        case 0x11: idx = MXF_META_SOURCE_CLIP;                      break;
+        case 0x14: idx = MXF_META_TIMECODE_COMPONENT;               break;
+        case 0x18: idx = MXF_META_CONTENT_STORAGE;                  break;
+        case 0x23: idx = MXF_META_ESSENCE_CONTAINER_DATA;           break;
+        case 0x28: idx = MXF_META_CDCI_DESCRIPTOR;                  break;
+        case 0x29: idx = MXF_META_RGBA_DESCRIPTOR;                  break;
+        case 0x2f: idx = MXF_META_PREFACE;                          break;
+        case 0x30: idx = MXF_META_IDENTIFICATION;                   break;
+        case 0x36: idx = MXF_META_MATERIAL_PACKAGE;                 break;
+        case 0x37: idx = MXF_META_SOURCE_PACKAGE;                   break;
+        case 0x3a: idx = MXF_META_STATIC_TRACK;                     break;
+        case 0x3b: idx = MXF_META_GENERIC_TRACK;                    break;
+        case 0x3f: idx = MXF_META_TAGGED_VALUE;                     break;
+        case 0x42: idx = MXF_META_GENERIC_SOUND_DESCRIPTOR;         break;
+        case 0x44: idx = MXF_META_MULTIPLE_DESCRIPTOR;              break;
+        case 0x47: idx = MXF_META_AES3_DESCRIPTOR;                  break;
+        case 0x48: idx = MXF_META_WAVE_DESCRIPTOR;                  break;
+        case 0x51: idx = MXF_META_MPEG2_VIDEO_DESCRIPTOR;           break;
+        case 0x5b: idx = MXF_META_VBI_436M_DESCRIPTOR;              break;
+        case 0x5c: idx = MXF_META_VANC_436M_DESCRIPTOR;             break;
+        case 0x5e: idx = MXF_META_MPEG2_AUDIO_DESCRIPTOR;           break;
+        case 0x64: idx = MXF_META_TIMED_TEXT_DESCRIPTOR;            break;
+        case 0x6b: idx = MXF_META_AUDIO_CHANNEL_LABEL;              break;
+        case 0x6c: idx = MXF_META_SOUNDFIELD_GROUP_LABEL;           break;
+        case 0x6d: idx = MXF_META_GROUP_OF_SOUNDFIELD_GROUPS_LABEL; break;
+        case 0x81: idx = MXF_META_FFV1_SUB_DESCRIPTOR;              break;
+        default:   return NULL;
+        }
+        break;
+    default:
+        return NULL;
+    }
+
+    if (idx >= 0 && IS_KLV_KEY(key, mxf_metadata_read_table[idx].key))
+        return &mxf_metadata_read_table[idx];
+    return NULL;
+}
 
 static int mxf_metadataset_init(MXFMetadataSet *ctx, enum MXFMetadataSetType type, MXFPartition *partition)
 {
@@ -3369,19 +3926,32 @@ static int mxf_read_local_tags(MXFContext *mxf, KLVPacket *klv, MXFMetadataReadF
         }
         next += size;
 
-        av_log(mxf->fc, AV_LOG_TRACE, "local tag %#04x size %d\n", tag, size);
+        MXF_TRACE(mxf->fc, "local tag %#04x size %d\n", tag, size);
         if (!size) { /* ignore empty tag, needed for some files with empty UMID tag */
             av_log(mxf->fc, AV_LOG_ERROR, "local tag %#04x with 0 size\n", tag);
             continue;
         }
         if (tag > 0x7FFF) { /* dynamic tag */
-            int i;
-            for (i = 0; i < mxf->local_tags_count; i++) {
-                int local_tag = AV_RB16(mxf->local_tags+i*18);
-                if (local_tag == tag) {
-                    memcpy(uid, mxf->local_tags+i*18+2, 16);
-                    av_log(mxf->fc, AV_LOG_TRACE, "local tag %#04x\n", local_tag);
-                    PRINT_KEY(mxf->fc, "uid", uid);
+            if (mxf->local_tag_hash) {
+                uint32_t slot = ((uint32_t)tag * 40503U) & mxf->local_tag_hash_mask;
+                while (mxf->local_tag_hash[slot].tag) {
+                    if (mxf->local_tag_hash[slot].tag == (uint16_t)tag) {
+                        int idx = mxf->local_tag_hash[slot].idx;
+                        memcpy(uid, mxf->local_tags + idx * 18 + 2, 16);
+                        MXF_TRACE(mxf->fc, "local tag %#04x\n", tag);
+                        PRINT_KEY(mxf->fc, "uid", uid);
+                        break;
+                    }
+                    slot = (slot + 1) & mxf->local_tag_hash_mask;
+                }
+            } else {
+                for (int i = 0; i < mxf->local_tags_count; i++) {
+                    int local_tag = AV_RB16(mxf->local_tags + i * 18);
+                    if (local_tag == tag) {
+                        memcpy(uid, mxf->local_tags + i * 18 + 2, 16);
+                        MXF_TRACE(mxf->fc, "local tag %#04x\n", local_tag);
+                        PRINT_KEY(mxf->fc, "uid", uid);
+                    }
                 }
             }
         }
@@ -3396,17 +3966,20 @@ static int mxf_read_local_tags(MXFContext *mxf, KLVPacket *klv, MXFMetadataReadF
 
         /* Accept the 64k local set limit being exceeded (Avid). Don't accept
          * it extending past the end of the KLV though (zzuf5.mxf). */
-        if (avio_tell(pb) > klv_end) {
-            if (meta) {
-                mxf_free_metadataset(&meta, type);
-            }
+        {
+            int64_t cur = avio_tell(pb);
+            if (cur < 0 || (uint64_t)cur > klv_end) {
+                if (meta) {
+                    mxf_free_metadataset(&meta, type);
+                }
 
-            av_log(mxf->fc, AV_LOG_ERROR,
-                   "local tag %#04x extends past end of local set @ %#"PRIx64"\n",
-                   tag, klv->offset);
-            return AVERROR_INVALIDDATA;
-        } else if (avio_tell(pb) <= next)   /* only seek forward, else this can loop for a long time */
-            avio_seek(pb, next, SEEK_SET);
+                av_log(mxf->fc, AV_LOG_ERROR,
+                       "local tag %#04x extends past end of local set @ %#"PRIx64"\n",
+                       tag, klv->offset);
+                return AVERROR_INVALIDDATA;
+            } else if (cur < next)   /* only seek forward, else this can loop for a long time */
+                avio_seek(pb, next, SEEK_SET);
+        }
     }
     return meta ? mxf_add_metadata_set(mxf, &meta, type) : 0;
 }
@@ -3438,22 +4011,259 @@ static int mxf_parse_klv(MXFContext *mxf, KLVPacket klv, MXFMetadataReadFunc *re
         res = mxf_read_local_tags(mxf, &klv, read, ctx_size, type);
     } else {
         uint64_t next = avio_tell(s->pb) + klv.length;
+        int64_t cur;
         res = read(mxf, s->pb, 0, klv.length, klv.key, klv.offset);
 
         /* only seek forward, else this can loop for a long time */
-        if (avio_tell(s->pb) > next) {
+        cur = avio_tell(s->pb);
+        if (cur < 0 || (uint64_t)cur > next) {
             av_log(s, AV_LOG_ERROR, "read past end of KLV @ %#"PRIx64"\n",
                    klv.offset);
             return AVERROR_INVALIDDATA;
         }
 
-        avio_seek(s->pb, next, SEEK_SET);
+        if ((uint64_t)cur < next)
+            avio_seek(s->pb, next, SEEK_SET);
     }
     if (res < 0) {
         av_log(s, AV_LOG_ERROR, "error reading header metadata\n");
         return res;
     }
     return 0;
+}
+
+static int mxf_cmp_partition(const MXFPartition *a, const MXFPartition *b)
+{
+    return a->pack_ofs < b->pack_ofs ? -1 : (a->pack_ofs > b->pack_ofs ? 1 : 0);
+}
+
+static int mxf_validate_rip(AVFormatContext *s, int64_t file_size, uint64_t *rip_footer_out)
+{
+    MXFContext *mxf = s->priv_data;
+    uint64_t max_rel, last_ofs;
+    int valid = 1;
+
+    if (mxf->rip_count < 2 || file_size <= mxf->run_in)
+        return 0;
+
+    max_rel  = (uint64_t)(file_size - mxf->run_in);
+    last_ofs = mxf->rip_entries[mxf->rip_count - 1].byte_offset;
+
+    /* sanity check */
+    if (last_ofs >= max_rel) {
+        av_log(s, AV_LOG_WARNING, "bad FooterPartition in RIP - ignoring\n");
+        av_freep(&mxf->rip_entries);
+        mxf->rip_count = 0;
+        mxf->rip_valid = 0;
+        return 0;
+    }
+
+    if (mxf->rip_entries[0].byte_offset != 0)
+        valid = 0;
+    for (int i = 1; valid && i < mxf->rip_count; i++) {
+        if (mxf->rip_entries[i].byte_offset <= mxf->rip_entries[i - 1].byte_offset ||
+            mxf->rip_entries[i].byte_offset >= max_rel)
+            valid = 0;
+    }
+    mxf->rip_valid = valid;
+    if (rip_footer_out)
+        *rip_footer_out = last_ofs;
+    return 1;
+}
+
+static int mxf_parse_rip_from_buf(AVFormatContext *s, const uint8_t *val_buf, uint64_t val_len,
+                                  int64_t file_size, uint64_t *rip_footer_out)
+{
+    MXFContext *mxf = s->priv_data;
+    uint64_t nb_entries_u64;
+    int nb_entries;
+
+    if (val_len <= 4 || (val_len - 4) % 12) {
+        av_log(s, AV_LOG_WARNING, "Invalid RIP KLV length\n");
+        return 0;
+    }
+
+    nb_entries_u64 = (val_len - 4) / 12;
+    if (nb_entries_u64 < 2 || nb_entries_u64 > INT_MAX / 2)
+        return 0;
+    nb_entries = (int)nb_entries_u64;
+
+    av_freep(&mxf->rip_entries);
+    mxf->rip_count = 0;
+    mxf->rip_valid = 0;
+
+    mxf->rip_entries = av_malloc_array(nb_entries, sizeof(*mxf->rip_entries));
+    if (!mxf->rip_entries)
+        return 0;
+
+    for (int i = 0; i < nb_entries; i++, val_buf += 12) {
+        mxf->rip_entries[i].body_sid    = (int)AV_RB32(val_buf);
+        mxf->rip_entries[i].byte_offset = AV_RB64(val_buf + 4);
+    }
+    mxf->rip_count = nb_entries;
+
+    return mxf_validate_rip(s, file_size, rip_footer_out);
+}
+
+static int mxf_parse_rip_inline(AVFormatContext *s, const KLVPacket *klv,
+                                int64_t file_size, uint64_t *rip_footer_out)
+{
+    MXFContext *mxf = s->priv_data;
+    int64_t max_rip_length;
+    uint64_t nb_entries_u64;
+    int nb_entries, idx = 0, remaining;
+    uint8_t buf[12 * 512];
+
+    if (file_size <= mxf->run_in || klv->next_klv != file_size)
+        return 0;
+
+    mxf->rip_read = 1;
+
+    max_rip_length = ((file_size - mxf->run_in) / 105) * 12 + 28;
+    max_rip_length = FFMIN(max_rip_length, INT_MAX);
+
+    if (klv->length <= 4 || (klv->length - 4) % 12 || klv->length > (uint64_t)max_rip_length) {
+        av_log(s, AV_LOG_WARNING, "Invalid RIP KLV length\n");
+        return 0;
+    }
+
+    nb_entries_u64 = (klv->length - 4) / 12;
+    if (nb_entries_u64 < 2 || nb_entries_u64 > INT_MAX / 2)
+        return 0;
+    nb_entries = (int)nb_entries_u64;
+
+    av_freep(&mxf->rip_entries);
+    mxf->rip_count = 0;
+    mxf->rip_valid = 0;
+
+    mxf->rip_entries = av_malloc_array(nb_entries, sizeof(*mxf->rip_entries));
+    if (!mxf->rip_entries)
+        return 0;
+
+    remaining = nb_entries;
+    while (remaining > 0) {
+        int n = FFMIN(remaining, 512);
+        int bytes = n * 12;
+        const uint8_t *p = buf;
+        if (avio_read(s->pb, buf, bytes) < bytes) {
+            av_freep(&mxf->rip_entries);
+            return 0;
+        }
+        for (int k = 0; k < n; k++, p += 12) {
+            mxf->rip_entries[idx + k].body_sid    = (int)AV_RB32(p);
+            mxf->rip_entries[idx + k].byte_offset = AV_RB64(p + 4);
+        }
+        idx += n;
+        remaining -= n;
+    }
+    avio_skip(s->pb, 4); /* OverallLength */
+    mxf->rip_count = nb_entries;
+
+    return mxf_validate_rip(s, file_size, rip_footer_out);
+}
+
+static int mxf_read_random_index_pack_tail(AVFormatContext *s, uint64_t *rip_footer_out)
+{
+    MXFContext *mxf = s->priv_data;
+    uint32_t length;
+    int64_t file_size, max_rip_length, min_rip_length, avail;
+    int tail_cap, tail_len, got;
+    uint8_t *tail_buf;
+    KLVPacket klv;
+
+    mxf->rip_read = 1;
+
+    if (!(s->pb->seekable & AVIO_SEEKABLE_NORMAL))
+        return 0;
+
+    file_size = avio_size(s->pb);
+    if (file_size <= mxf->run_in + 4)
+        return 0;
+
+    /* S377m says to check the RIP length for "silly" values, without defining "silly".
+     * The limit below assumes a file with nothing but partition packs and a RIP.
+     * Before changing this, consider that a muxer may place each sample in its own partition.
+     *
+     * 105 is the size of the smallest possible PartitionPack
+     * 12 is the size of each RIP entry
+     * 28 is the size of the RIP header and footer, assuming an 8-byte BER
+     */
+    max_rip_length = ((file_size - mxf->run_in) / 105) * 12 + 28;
+    max_rip_length = FFMIN(max_rip_length, INT_MAX); //2 GiB and up is also silly
+
+    /* We're only interested in RIPs with at least two entries.. */
+    min_rip_length = 16 + 1 + 24 + 4;
+
+    /* Single tail read: keep <= AVIO buffer_size (up to 64 KiB) so a Footer
+     * preceding the RIP stays hot inside s->pb's read buffer. */
+    avail    = file_size - mxf->run_in;
+    tail_cap = (s->pb->buffer_size >= 4096) ? FFMIN(s->pb->buffer_size, 65536) : 4096;
+    tail_len = (int)FFMIN(avail, (int64_t)tail_cap);
+
+    if (avio_seek(s->pb, file_size - tail_len, SEEK_SET) < 0)
+        return 0;
+
+    tail_buf = av_malloc(tail_len);
+    if (!tail_buf)
+        return 0;
+
+    got = avio_read(s->pb, tail_buf, tail_len);
+    if (got != tail_len || got < 4) {
+        av_free(tail_buf);
+        return 0;
+    }
+
+    /* See S377m section 11 */
+    length = AV_RB32(tail_buf + got - 4);
+    if (length < (uint32_t)min_rip_length || (int64_t)length > max_rip_length) {
+        av_free(tail_buf);
+        return 0;
+    }
+
+    if ((int64_t)length <= got) {
+        const uint8_t *p   = tail_buf + (got - (int)length);
+        const uint8_t *end = tail_buf + got;
+        int ret = 0;
+
+        if (end - p >= 17 && IS_KLV_KEY(p, ff_mxf_random_index_pack_key)) {
+            int llen = 1;
+            uint64_t val_len = p[16];
+            int ok = 1;
+            if (val_len & 0x80) {
+                int bytes_num = (int)(val_len & 0x7f);
+                if (bytes_num > 8 || end - (p + 17) < bytes_num) {
+                    ok = 0;
+                } else {
+                    val_len = 0;
+                    for (int i = 0; i < bytes_num; i++)
+                        val_len = (val_len << 8) | p[17 + i];
+                    llen = bytes_num + 1;
+                }
+            }
+            if (ok) {
+                if ((uint64_t)(end - (p + 16 + llen)) != val_len)
+                    av_log(s, AV_LOG_WARNING, "Invalid RIP KLV length\n");
+                else
+                    ret = mxf_parse_rip_from_buf(s, p + 16 + llen, val_len, file_size, rip_footer_out);
+            }
+        }
+        av_free(tail_buf);
+        return ret;
+    }
+
+    av_free(tail_buf);
+
+    if (avio_seek(s->pb, file_size - length, SEEK_SET) < 0)
+        return 0;
+    if (klv_read_packet(mxf, &klv, s->pb) < 0 ||
+        !IS_KLV_KEY(klv.key, ff_mxf_random_index_pack_key))
+        return 0;
+    if (klv.next_klv != file_size || klv.length <= 4 || (klv.length - 4) % 12) {
+        av_log(s, AV_LOG_WARNING, "Invalid RIP KLV length\n");
+        return 0;
+    }
+
+    return mxf_parse_rip_inline(s, &klv, file_size, rip_footer_out);
 }
 
 /**
@@ -3468,7 +4278,8 @@ static int mxf_seek_to_previous_partition(MXFContext *mxf)
     int ret;
 
     if (!mxf->current_partition ||
-        mxf->run_in + mxf->current_partition->previous_partition <= mxf->last_forward_tell)
+        (mxf->last_forward_tell >= mxf->run_in &&
+         mxf->current_partition->previous_partition <= (uint64_t)(mxf->last_forward_tell - mxf->run_in)))
         return 0;   /* we've parsed all partitions */
 
     /* seek to previous partition */
@@ -3476,7 +4287,7 @@ static int mxf_seek_to_previous_partition(MXFContext *mxf)
     avio_seek(pb, mxf->run_in + mxf->current_partition->previous_partition, SEEK_SET);
     mxf->current_partition = NULL;
 
-    av_log(mxf->fc, AV_LOG_TRACE, "seeking to previous partition\n");
+    MXF_TRACE(mxf->fc, "seeking to previous partition\n");
 
     /* Make sure this is actually a PartitionPack, and if so parse it.
      * See deadlock2.mxf
@@ -3508,6 +4319,127 @@ static int mxf_seek_to_previous_partition(MXFContext *mxf)
 }
 
 /**
+ * Seeks to the next body partition in ascending offset order from RIP.
+ * Falls back cleanly to PreviousPartition backward crawl on any RIP mismatch.
+ * @return <= 0 if we should stop parsing, > 0 if we should keep going
+ */
+static int mxf_seek_to_next_rip_partition(MXFContext *mxf)
+{
+    AVIOContext *pb = mxf->fc->pb;
+    KLVPacket klv;
+    int64_t target;
+    int ret;
+
+    while (mxf->rip_cursor < mxf->rip_count - 1) {
+        uint64_t rel = mxf->rip_entries[mxf->rip_cursor++].byte_offset;
+        if (rel > (uint64_t)(INT64_MAX - mxf->run_in))
+            break;
+        target = mxf->run_in + (int64_t)rel;
+        if (target <= mxf->rip_last_ofs)
+            continue;
+        if (target >= mxf->rip_stop_ofs)
+            return 0;
+
+        if (mxf->need_partition_sort) {
+            int seen = 0;
+            for (unsigned i = 0; i < mxf->partitions_count; i++) {
+                if (mxf->partitions[i].pack_ofs == target) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (seen) {
+                mxf->rip_last_ofs = target;
+                continue;
+            }
+        }
+
+        if (avio_tell(pb) != target && avio_seek(pb, target, SEEK_SET) < 0)
+            goto fallback_backward;
+        mxf->current_partition = NULL;
+
+        MXF_TRACE(mxf->fc, "seeking forward to RIP partition @ 0x%" PRIx64 "\n", target);
+
+        ret = klv_read_packet(mxf, &klv, pb);
+        if (ret < 0 || klv.offset != target || !mxf_is_partition_pack_key(klv.key))
+            goto fallback_backward;
+
+        if ((ret = mxf_parse_klv(mxf, klv, mxf_read_partition_pack, 0, 0)) < 0)
+            return ret;
+
+        mxf->rip_last_ofs = target;
+        return 1;
+    }
+
+    return 0;
+
+fallback_backward:
+    mxf->rip_valid = 0;
+    mxf->need_partition_sort = 1;
+    mxf->last_forward_tell = FFMAX(mxf->last_forward_tell, mxf->rip_last_ofs);
+    mxf->current_partition = (mxf->footer_partition_idx >= 0 &&
+                              (unsigned)mxf->footer_partition_idx < mxf->partitions_count)
+                           ? &mxf->partitions[mxf->footer_partition_idx] : NULL;
+    mxf->parse_mode = MXF_PARSE_BACKWARD;
+    return mxf_seek_to_previous_partition(mxf);
+}
+
+/**
+ * Called after finishing the Footer partition (at inline RIP, EOF, essence, or next partition).
+ * Preserves RIP FooterPartition precedence (b83affdc94a) and starts forward RIP traversal
+ * (or backward PreviousPartition fallback) if intermediate body partitions remain.
+ */
+static int mxf_parse_handle_footer_done(MXFContext *mxf)
+{
+    AVIOContext *pb = mxf->fc->pb;
+
+    if (!mxf->rip_read) {
+        uint64_t rip_footer = 0;
+        if (mxf_read_random_index_pack_tail(mxf->fc, &rip_footer) &&
+            rip_footer && rip_footer != mxf->footer_partition) {
+            av_log(mxf->fc, AV_LOG_ERROR,
+                   "inconsistent FooterPartition value: %"PRIu64" != %"PRIu64"\n",
+                   rip_footer, mxf->footer_partition);
+            mxf->footer_partition = rip_footer;
+            mxf->need_partition_sort = 1;
+            if (avio_seek(pb, mxf->run_in + rip_footer, SEEK_SET) >= 0) {
+                mxf->current_partition = NULL;
+                return 1;
+            }
+        }
+    }
+
+    if (!mxf->current_partition ||
+        (mxf->last_forward_tell >= mxf->run_in &&
+         mxf->current_partition->previous_partition <= (uint64_t)(mxf->last_forward_tell - mxf->run_in)))
+        return 0;   /* we've parsed all partitions */
+
+    /* Prefer ascending-offset forward RIP traversal when RIP matches Footer's link */
+    if (mxf->rip_valid && mxf->rip_count >= 2) {
+        uint64_t footer_this = (uint64_t)(mxf->current_partition->pack_ofs - mxf->run_in);
+        if (mxf->rip_entries[mxf->rip_count - 1].byte_offset == footer_this &&
+            mxf->rip_entries[mxf->rip_count - 2].byte_offset == mxf->current_partition->previous_partition) {
+            int idx = 0;
+            while (idx < mxf->rip_count - 1 &&
+                   mxf->run_in + (int64_t)mxf->rip_entries[idx].byte_offset <= mxf->last_forward_tell)
+                idx++;
+            if (idx < mxf->rip_count - 1) {
+                mxf->footer_partition_idx = (int)(mxf->current_partition - mxf->partitions);
+                mxf->rip_stop_ofs         = mxf->current_partition->pack_ofs;
+                mxf->rip_cursor           = idx;
+                mxf->rip_last_ofs         = mxf->last_forward_tell;
+                mxf->parse_mode           = MXF_PARSE_RIP_FORWARD;
+                return mxf_seek_to_next_rip_partition(mxf);
+            }
+            return 0;
+        }
+    }
+
+    mxf->parse_mode = MXF_PARSE_BACKWARD;
+    return mxf_seek_to_previous_partition(mxf);
+}
+
+/**
  * Called when essence is encountered
  * @return <= 0 if we should stop parsing, > 0 if we should keep going
  */
@@ -3516,35 +4448,63 @@ static int mxf_parse_handle_essence(MXFContext *mxf)
     AVIOContext *pb = mxf->fc->pb;
     int64_t ret;
 
-    if (mxf->parsing_backward) {
+    if (mxf->parse_mode == MXF_PARSE_BACKWARD) {
         return mxf_seek_to_previous_partition(mxf);
+    } else if (mxf->parse_mode == MXF_PARSE_RIP_FORWARD) {
+        return mxf_seek_to_next_rip_partition(mxf);
+    } else if (mxf->parse_mode == MXF_PARSE_FOOTER) {
+        return mxf_parse_handle_footer_done(mxf);
     } else {
-        if (!mxf->footer_partition) {
-            av_log(mxf->fc, AV_LOG_TRACE, "no FooterPartition\n");
-            return 0;
-        }
-
-        av_log(mxf->fc, AV_LOG_TRACE, "seeking to FooterPartition\n");
-
         /* remember where we were so we don't end up seeking further back than this */
         mxf->last_forward_tell = avio_tell(pb);
 
         if (!(pb->seekable & AVIO_SEEKABLE_NORMAL)) {
+            if (!mxf->footer_partition) {
+                MXF_TRACE(mxf->fc, "no FooterPartition\n");
+                return 0;
+            }
+            MXF_TRACE(mxf->fc, "seeking to FooterPartition\n");
             av_log(mxf->fc, AV_LOG_INFO, "file is not seekable - not parsing FooterPartition\n");
             return -1;
         }
 
-        /* seek to FooterPartition and parse backward */
-        if ((ret = avio_seek(pb, mxf->run_in + mxf->footer_partition, SEEK_SET)) < 0) {
+        /* Open Header (FooterPartition == 0): fetch RIP once via single tail read */
+        if (!mxf->footer_partition && !mxf->rip_read) {
+            uint64_t rip_footer = 0;
+            if (mxf_read_random_index_pack_tail(mxf->fc, &rip_footer) && rip_footer)
+                mxf->footer_partition = rip_footer;
+        }
+
+        if (!mxf->footer_partition) {
+            MXF_TRACE(mxf->fc, "no FooterPartition\n");
+            return 0;
+        }
+
+        MXF_TRACE(mxf->fc, "seeking to FooterPartition\n");
+
+        /* Seek directly to FooterPartition (and parse RIP inline right after Footer) */
+        ret = avio_seek(pb, mxf->run_in + mxf->footer_partition, SEEK_SET);
+        if (ret < 0 && !mxf->rip_read) {
+            uint64_t rip_footer = 0;
+            if (mxf_read_random_index_pack_tail(mxf->fc, &rip_footer) &&
+                rip_footer && rip_footer != mxf->footer_partition) {
+                av_log(mxf->fc, AV_LOG_ERROR,
+                       "inconsistent FooterPartition value: %"PRIu64" != %"PRIu64"\n",
+                       rip_footer, mxf->footer_partition);
+                mxf->footer_partition = rip_footer;
+                ret = avio_seek(pb, mxf->run_in + mxf->footer_partition, SEEK_SET);
+            }
+        }
+        if (ret < 0) {
             av_log(mxf->fc, AV_LOG_ERROR,
                    "failed to seek to FooterPartition @ 0x%" PRIx64
                    " (%"PRId64") - partial file?\n",
                    mxf->run_in + mxf->footer_partition, ret);
-            return ret;
+            return (int)ret;
         }
 
         mxf->current_partition = NULL;
-        mxf->parsing_backward = 1;
+        mxf->parse_mode = MXF_PARSE_FOOTER;
     }
 
     return 1;
@@ -3554,9 +4514,19 @@ static int mxf_parse_handle_essence(MXFContext *mxf)
  * Called when the next partition or EOF is encountered
  * @return <= 0 if we should stop parsing, > 0 if we should keep going
  */
-static int mxf_parse_handle_partition_or_eof(MXFContext *mxf)
+static int mxf_parse_handle_partition_or_eof(MXFContext *mxf, int is_eof)
 {
-    return mxf->parsing_backward ? mxf_seek_to_previous_partition(mxf) : 1;
+    switch (mxf->parse_mode) {
+    case MXF_PARSE_FORWARD:
+        return is_eof ? 0 : 1;
+    case MXF_PARSE_FOOTER:
+        return mxf_parse_handle_footer_done(mxf);
+    case MXF_PARSE_RIP_FORWARD:
+        return mxf_seek_to_next_rip_partition(mxf);
+    case MXF_PARSE_BACKWARD:
+        return mxf_seek_to_previous_partition(mxf);
+    }
+    return 0;
 }
 
 static MXFWrappingScheme mxf_get_wrapping_by_body_sid(AVFormatContext *s, int body_sid)
@@ -3570,12 +4540,13 @@ static MXFWrappingScheme mxf_get_wrapping_by_body_sid(AVFormatContext *s, int bo
 }
 
 /**
- * Figures out the proper offset and length of the essence container in each partition
+ * Figures out the proper offset and length of the essence container in each partition,
+ * and builds compact per-index-table sorted partition arrays for O(1)/O(log P_sid) lookup.
  */
 static void mxf_compute_essence_containers(AVFormatContext *s)
 {
     MXFContext *mxf = s->priv_data;
-    int x;
+    unsigned x;
 
     for (x = 0; x < mxf->partitions_count; x++) {
         MXFPartition *p = &mxf->partitions[x];
@@ -3604,20 +4575,40 @@ static void mxf_compute_essence_containers(AVFormatContext *s)
                 /* next ThisPartition < essence_offset */
                 p->essence_length = 0;
                 av_log(mxf->fc, AV_LOG_ERROR,
-                       "partition %i: bad ThisPartition = %"PRIX64"\n",
+                       "partition %u: bad ThisPartition = %"PRIX64"\n",
                        x+1, mxf->partitions[x+1].pack_ofs - mxf->run_in);
             }
         }
     }
-}
 
-static MXFIndexTable *mxf_find_index_table(MXFContext *mxf, int index_sid)
-{
-    int i;
-    for (i = 0; i < mxf->nb_index_tables; i++)
-        if (mxf->index_tables[i].index_sid == index_sid)
-            return &mxf->index_tables[i];
-    return NULL;
+    for (int j = 0; j < mxf->nb_index_tables; j++) {
+        MXFIndexTable *t = &mxf->index_tables[j];
+        int cnt = 0;
+        MXFPartition *last = NULL;
+
+        for (x = 0; x < mxf->partitions_count; x++) {
+            if (mxf->partitions[x].body_sid == t->body_sid) {
+                cnt++;
+                last = &mxf->partitions[x];
+            }
+        }
+
+        t->nb_partitions = cnt;
+        t->last_part_idx = 0;
+        t->essence_end   = (last && last->essence_length)
+                         ? (last->essence_offset + last->essence_length) : 0;
+
+        if (cnt > 0) {
+            t->partitions = av_malloc_array(cnt, sizeof(*t->partitions));
+            if (t->partitions) {
+                int idx = 0;
+                for (x = 0; x < mxf->partitions_count; x++) {
+                    if (mxf->partitions[x].body_sid == t->body_sid)
+                        t->partitions[idx++] = &mxf->partitions[x];
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -3636,7 +4627,7 @@ static void mxf_compute_edit_units_per_packet(MXFContext *mxf, AVStream *st)
     if (track->wrapping != ClipWrapped)
         return;
 
-    t = mxf_find_index_table(mxf, track->index_sid);
+    t = track->index_table;
 
     /* expect PCM with exactly one index table segment and a small (< 32) EUBC */
     if (st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO         ||
@@ -3723,60 +4714,6 @@ static int mxf_handle_missing_index_segment(MXFContext *mxf, AVStream *st)
     return 0;
 }
 
-static void mxf_read_random_index_pack(AVFormatContext *s)
-{
-    MXFContext *mxf = s->priv_data;
-    uint32_t length;
-    int64_t file_size, max_rip_length, min_rip_length;
-    KLVPacket klv;
-
-    if (!(s->pb->seekable & AVIO_SEEKABLE_NORMAL))
-        return;
-
-    file_size = avio_size(s->pb);
-
-    /* S377m says to check the RIP length for "silly" values, without defining "silly".
-     * The limit below assumes a file with nothing but partition packs and a RIP.
-     * Before changing this, consider that a muxer may place each sample in its own partition.
-     *
-     * 105 is the size of the smallest possible PartitionPack
-     * 12 is the size of each RIP entry
-     * 28 is the size of the RIP header and footer, assuming an 8-byte BER
-     */
-    max_rip_length = ((file_size - mxf->run_in) / 105) * 12 + 28;
-    max_rip_length = FFMIN(max_rip_length, INT_MAX); //2 GiB and up is also silly
-
-    /* We're only interested in RIPs with at least two entries.. */
-    min_rip_length = 16+1+24+4;
-
-    /* See S377m section 11 */
-    avio_seek(s->pb, file_size - 4, SEEK_SET);
-    length = avio_rb32(s->pb);
-
-    if (length < min_rip_length || length > max_rip_length)
-        goto end;
-    avio_seek(s->pb, file_size - length, SEEK_SET);
-    if (klv_read_packet(mxf, &klv, s->pb) < 0 ||
-        !IS_KLV_KEY(klv.key, ff_mxf_random_index_pack_key))
-        goto end;
-    if (klv.next_klv != file_size || klv.length <= 4 || (klv.length - 4) % 12) {
-        av_log(s, AV_LOG_WARNING, "Invalid RIP KLV length\n");
-        goto end;
-    }
-
-    avio_skip(s->pb, klv.length - 12);
-    mxf->footer_partition = avio_rb64(s->pb);
-
-    /* sanity check */
-    if (mxf->run_in + mxf->footer_partition >= file_size) {
-        av_log(s, AV_LOG_WARNING, "bad FooterPartition in RIP - ignoring\n");
-        mxf->footer_partition = 0;
-    }
-
-end:
-    avio_seek(s->pb, mxf->run_in, SEEK_SET);
-}
-
 static int mxf_read_header(AVFormatContext *s)
 {
     MXFContext *mxf = s->priv_data;
@@ -3785,7 +4722,8 @@ static int mxf_read_header(AVFormatContext *s)
     int ret;
     int64_t run_in;
 
-    mxf->last_forward_tell = INT64_MAX;
+    mxf->last_forward_tell    = INT64_MAX;
+    mxf->footer_partition_idx = -1;
 
     if (!mxf_read_sync(s->pb, mxf_header_partition_pack_key, 14)) {
         av_log(s, AV_LOG_ERROR, "could not find header partition pack key\n");
@@ -3796,32 +4734,53 @@ static int mxf_read_header(AVFormatContext *s)
     run_in = avio_tell(s->pb);
     if (run_in < 0 || run_in > RUN_IN_MAX)
         return AVERROR_INVALIDDATA;
-    mxf->run_in = run_in;
-
-    mxf_read_random_index_pack(s);
+    mxf->run_in = (int)run_in;
 
     while (!avio_feof(s->pb)) {
-        size_t x;
+        const MXFMetadataReadTableEntry *metadata;
 
         ret = klv_read_packet(mxf, &klv, s->pb);
         if (ret < 0 || IS_KLV_KEY(klv.key, ff_mxf_random_index_pack_key)) {
-            if (ret >= 0 && avio_size(s->pb) > klv.next_klv)
-                av_log(s, AV_LOG_WARNING, "data after the RandomIndexPack, assuming end of file\n");
-            /* EOF - seek to previous partition or stop */
-            if(mxf_parse_handle_partition_or_eof(mxf) <= 0)
+            int is_rip = (ret >= 0);
+            if (is_rip) {
+                int64_t file_size = (s->pb->seekable & AVIO_SEEKABLE_NORMAL) ? avio_size(s->pb) : -1;
+                if (file_size > klv.next_klv)
+                    av_log(s, AV_LOG_WARNING, "data after the RandomIndexPack, assuming end of file\n");
+                if (mxf->parse_mode == MXF_PARSE_FOOTER && !mxf->rip_read && file_size > 0) {
+                    uint64_t rip_footer = 0;
+                    if (mxf_parse_rip_inline(s, &klv, file_size, &rip_footer) &&
+                        rip_footer && rip_footer != mxf->footer_partition) {
+                        av_log(s, AV_LOG_ERROR,
+                               "inconsistent FooterPartition value: %"PRIu64" != %"PRIu64"\n",
+                               rip_footer, mxf->footer_partition);
+                        mxf->footer_partition = rip_footer;
+                        mxf->need_partition_sort = 1;
+                        if (avio_seek(s->pb, mxf->run_in + rip_footer, SEEK_SET) >= 0) {
+                            mxf->current_partition = NULL;
+                            continue;
+                        }
+                    }
+                } else if (mxf->parse_mode == MXF_PARSE_RIP_FORWARD) {
+                    break;
+                }
+            }
+            /* EOF or RIP - seek to next/previous partition or stop */
+            if (mxf_parse_handle_partition_or_eof(mxf, 1) <= 0)
                 break;
             else
                 continue;
         }
 
         PRINT_KEY(s, "read header", klv.key);
-        av_log(s, AV_LOG_TRACE, "size %"PRIu64" offset %#"PRIx64"\n", klv.length, klv.offset);
-        if (mxf_match_uid(klv.key, mxf_encrypted_triplet_key, sizeof(mxf_encrypted_triplet_key)) ||
-            IS_KLV_KEY(klv.key, mxf_essence_element_key) ||
-            IS_KLV_KEY(klv.key, mxf_canopus_essence_element_key) ||
-            IS_KLV_KEY(klv.key, mxf_avid_essence_element_key) ||
-            IS_KLV_KEY(klv.key, mxf_system_item_key_cp) ||
-            IS_KLV_KEY(klv.key, mxf_system_item_key_gc)) {
+        MXF_TRACE(s, "size %"PRIu64" offset %#"PRIx64"\n", klv.length, klv.offset);
+        if ((klv.key[4] == 0x01 && klv.key[5] == 0x02 &&
+             (IS_KLV_KEY(klv.key, mxf_essence_element_key) ||
+              IS_KLV_KEY(klv.key, mxf_canopus_essence_element_key) ||
+              IS_KLV_KEY(klv.key, mxf_avid_essence_element_key))) ||
+            (klv.key[4] == 0x02 &&
+             ((klv.key[5] == 0x04 && mxf_match_uid(klv.key, mxf_encrypted_triplet_key, sizeof(mxf_encrypted_triplet_key))) ||
+              (klv.key[5] == 0x05 && IS_KLV_KEY(klv.key, mxf_system_item_key_cp)) ||
+              (klv.key[5] == 0x53 && IS_KLV_KEY(klv.key, mxf_system_item_key_gc))))) {
 
             if (!mxf->current_partition) {
                 av_log(mxf->fc, AV_LOG_ERROR, "found essence prior to first PartitionPack\n");
@@ -3834,37 +4793,78 @@ static int mxf_read_header(AVFormatContext *s)
             if (!essence_offset)
                 essence_offset = klv.offset;
 
-            /* seek to footer, previous partition or stop */
+            /* seek to footer, next/previous partition or stop */
             if (mxf_parse_handle_essence(mxf) <= 0)
                 break;
             continue;
-        } else if (mxf_is_partition_pack_key(klv.key) && mxf->current_partition) {
-            /* next partition pack - keep going, seek to previous partition or stop */
-            if(mxf_parse_handle_partition_or_eof(mxf) <= 0)
-                break;
-            else if (mxf->parsing_backward)
-                continue;
-            /* we're still parsing forward. proceed to parsing this partition pack */
+        } else if (klv.key[5] == 0x05 && mxf_is_partition_pack_key(klv.key) && mxf->current_partition) {
+            /* next partition pack - keep going, seek to next/previous partition or stop */
+            if (mxf->parse_mode == MXF_PARSE_RIP_FORWARD) {
+                if (klv.offset >= mxf->rip_stop_ofs)
+                    break;
+                while (mxf->rip_cursor < mxf->rip_count - 1 &&
+                       mxf->run_in + (int64_t)mxf->rip_entries[mxf->rip_cursor].byte_offset <= klv.offset)
+                    mxf->rip_cursor++;
+                mxf->rip_last_ofs = klv.offset;
+            } else {
+                if (mxf_parse_handle_partition_or_eof(mxf, 0) <= 0)
+                    break;
+                else if (mxf->parse_mode != MXF_PARSE_FORWARD)
+                    continue;
+            }
+            /* still parsing forward (or seamlessly entering next RIP partition) */
         }
 
-        for (x = 0; x < FF_ARRAY_ELEMS(mxf_metadata_read_table); x++) {
-            const MXFMetadataReadTableEntry *metadata = &mxf_metadata_read_table[x];
-            if (IS_KLV_KEY(klv.key, metadata->key)) {
-                if (metadata->read) {
-                    if ((ret = mxf_parse_klv(mxf, klv, metadata->read, metadata->ctx_size, metadata->type)) < 0)
-                        return ret;
-                } else {
-                    avio_skip(s->pb, klv.length);
-                }
-                break;
+        metadata = mxf_find_metadata_read_entry(klv.key);
+        if (metadata) {
+            if (metadata->read) {
+                if ((ret = mxf_parse_klv(mxf, klv, metadata->read, metadata->ctx_size, metadata->type)) < 0)
+                    return ret;
+            } else {
+                avio_skip(s->pb, klv.length);
             }
-        }
-        if (x >= FF_ARRAY_ELEMS(mxf_metadata_read_table)) {
+        } else {
             av_log(s, AV_LOG_VERBOSE, "Dark key " PRIxUID "\n",
-                            UID_ARG(klv.key));
+                   UID_ARG(klv.key));
             avio_skip(s->pb, klv.length);
         }
     }
+
+    /* Restore ascending pack_ofs order in O(P) */
+    if (mxf->partitions_count > 1) {
+        unsigned lfp = mxf->last_forward_partition;
+        if (!mxf->need_partition_sort && mxf->partitions_count > lfp + 1) {
+            if (mxf->parse_mode == MXF_PARSE_BACKWARD) {
+                for (unsigned lo = lfp, hi = mxf->partitions_count - 1; lo < hi; lo++, hi--)
+                    FFSWAP(MXFPartition, mxf->partitions[lo], mxf->partitions[hi]);
+            } else if (mxf->parse_mode == MXF_PARSE_RIP_FORWARD &&
+                       mxf->footer_partition_idx == (int)lfp) {
+                MXFPartition footer_part = mxf->partitions[lfp];
+                memmove(&mxf->partitions[lfp], &mxf->partitions[lfp + 1],
+                        (mxf->partitions_count - lfp - 1) * sizeof(*mxf->partitions));
+                mxf->partitions[mxf->partitions_count - 1] = footer_part;
+            }
+        }
+        for (unsigned i = 1; i < mxf->partitions_count; i++) {
+            if (mxf->partitions[i].pack_ofs < mxf->partitions[i - 1].pack_ofs) {
+                AV_QSORT(mxf->partitions, mxf->partitions_count, MXFPartition, mxf_cmp_partition);
+                break;
+            }
+        }
+        if (mxf->need_partition_sort) {
+            unsigned out = 1;
+            for (unsigned i = 1; i < mxf->partitions_count; i++) {
+                if (mxf->partitions[i].pack_ofs != mxf->partitions[out - 1].pack_ofs)
+                    mxf->partitions[out++] = mxf->partitions[i];
+                else if (!mxf->partitions[out - 1].first_essence_klv.offset &&
+                         mxf->partitions[i].first_essence_klv.offset)
+                    mxf->partitions[out - 1] = mxf->partitions[i];
+            }
+            mxf->partitions_count = out;
+        }
+    }
+    mxf->current_partition = NULL;
+
     /* FIXME avoid seek */
     if (!essence_offset)  {
         av_log(s, AV_LOG_ERROR, "no essence\n");
@@ -3904,10 +4904,123 @@ static int mxf_read_header(AVFormatContext *s)
 static int mxf_get_next_track_edit_unit(MXFContext *mxf, MXFTrack *track, int64_t current_offset, int64_t *edit_unit_out)
 {
     int64_t a, b, m, offset;
-    MXFIndexTable *t = mxf_find_index_table(mxf, track->index_sid);
+    MXFIndexTable *t = track->index_table;
 
     if (!t || track->original_duration <= 0)
         return -1;
+
+    /* Direct O(1) CBR / O(log P_sid + log S + log N_seg) VBR lookup,
+     * self-verified against mxf_edit_unit_absolute_offset. */
+    if (t->nb_segments > 0 && t->partitions && t->nb_partitions > 0 &&
+        t->segments[0]->index_edit_rate.num == track->edit_rate.num &&
+        t->segments[0]->index_edit_rate.den == track->edit_rate.den) {
+        MXFPartition **parts = t->partitions;
+        int np = t->nb_partitions;
+        int64_t target_stream_ofs = -1;
+        int64_t cand = -1;
+
+        if (current_offset <= parts[0]->essence_offset) {
+            cand = 0;
+        } else {
+            int pa = -1, pb = np;
+            while (pb - pa > 1) {
+                int pm = (pa + pb) >> 1;
+                if (parts[pm]->essence_offset <= current_offset)
+                    pa = pm;
+                else
+                    pb = pm;
+            }
+            if (pa >= 0) {
+                MXFPartition *p = parts[pa];
+                if (p->essence_length && current_offset >= p->essence_offset + p->essence_length) {
+                    if (pa + 1 < np)
+                        target_stream_ofs = parts[pa + 1]->body_offset;
+                    else
+                        cand = track->original_duration;
+                } else {
+                    target_stream_ofs = p->body_offset + (current_offset - p->essence_offset);
+                }
+            }
+        }
+
+        if (cand < 0 && target_stream_ofs >= 0) {
+            int ns = t->nb_segments;
+            MXFIndexTableSegment *seg = NULL;
+
+            if (ns == 1) {
+                seg = t->segments[0];
+            } else {
+                int sa = -1, sb = ns;
+                while (sb - sa > 1) {
+                    int sm = (sa + sb) >> 1;
+                    MXFIndexTableSegment *cs = t->segments[sm];
+                    int64_t seg_start = cs->edit_unit_byte_count ? cs->offset
+                                      : (cs->nb_index_entries > 0 ? (int64_t)cs->stream_offset_entries[0] : -1);
+                    if (seg_start < 0) {
+                        sa = -2;
+                        break;
+                    }
+                    if (seg_start <= target_stream_ofs)
+                        sa = sm;
+                    else
+                        sb = sm;
+                }
+                if (sa == -1)
+                    seg = t->segments[0];
+                else if (sa >= 0)
+                    seg = t->segments[sa];
+            }
+
+            if (seg && seg->index_start_position <= (uint64_t)INT64_MAX) {
+                if (seg->edit_unit_byte_count) {
+                    int64_t eubc = seg->edit_unit_byte_count;
+                    if (target_stream_ofs <= seg->offset) {
+                        cand = (int64_t)seg->index_start_position;
+                    } else {
+                        int64_t delta = target_stream_ofs - seg->offset;
+                        int64_t idx = (delta - 1) / eubc + 1;
+                        if (idx <= INT64_MAX - (int64_t)seg->index_start_position)
+                            cand = (int64_t)seg->index_start_position + idx;
+                    }
+                } else if (seg->nb_index_entries > 0 && seg->stream_offset_entries) {
+                    int index_delta = ((uint64_t)seg->nb_index_entries == 2 * seg->index_duration + 1) ? 2 : 1;
+                    int64_t max_units = index_delta == 2 ? (seg->nb_index_entries + 1) / 2 : seg->nb_index_entries;
+                    int64_t n_units = (seg->index_duration < (uint64_t)max_units)
+                                    ? (int64_t)seg->index_duration : max_units;
+                    int64_t lo = -1, hi = n_units;
+                    while (hi - lo > 1) {
+                        int64_t mid = (lo + hi) >> 1;
+                        if ((int64_t)seg->stream_offset_entries[mid * index_delta] < target_stream_ofs)
+                            lo = mid;
+                        else
+                            hi = mid;
+                    }
+                    if (hi <= INT64_MAX - (int64_t)seg->index_start_position)
+                        cand = (int64_t)seg->index_start_position + hi;
+                }
+            }
+        }
+
+        if (cand >= 0) {
+            int ok = 1;
+            if (cand > track->original_duration)
+                cand = track->original_duration;
+            if (cand > 0) {
+                if (mxf_edit_unit_absolute_offset(mxf, t, cand - 1, track->edit_rate, NULL, &offset, NULL, 0) < 0 ||
+                    offset >= current_offset)
+                    ok = 0;
+            }
+            if (ok && cand < track->original_duration) {
+                if (mxf_edit_unit_absolute_offset(mxf, t, cand, track->edit_rate, NULL, &offset, NULL, 0) < 0 ||
+                    offset < current_offset)
+                    ok = 0;
+            }
+            if (ok) {
+                *edit_unit_out = cand;
+                return 0;
+            }
+        }
+    }
 
     a = -1;
     b = track->original_duration;
@@ -3961,15 +5074,18 @@ static int64_t mxf_set_current_edit_unit(MXFContext *mxf, AVStream *st, int64_t 
 {
     int64_t next_ofs = -1;
     MXFTrack *track = st->priv_data;
-    int64_t edit_unit = av_rescale_q(track->sample_count, st->time_base, av_inv_q(track->edit_rate));
+    int64_t edit_unit = (st->time_base.num == track->edit_rate.den &&
+                         st->time_base.den == track->edit_rate.num)
+                      ? (int64_t)track->sample_count
+                      : av_rescale_q(track->sample_count, st->time_base, av_inv_q(track->edit_rate));
     int64_t new_edit_unit;
-    MXFIndexTable *t = mxf_find_index_table(mxf, track->index_sid);
+    MXFIndexTable *t = track->index_table;
 
     if (!t || track->wrapping == UnknownWrapped || edit_unit > INT64_MAX - track->edit_units_per_packet)
         return -1;
 
     if (mxf_edit_unit_absolute_offset(mxf, t, edit_unit + track->edit_units_per_packet, track->edit_rate, NULL, &next_ofs, NULL, 0) < 0 &&
-        (next_ofs = mxf_essence_container_end(mxf, t->body_sid)) <= 0) {
+        (next_ofs = t->essence_end) <= 0) {
         av_log(mxf->fc, AV_LOG_ERROR, "unable to compute the size of the last packet\n");
         return -1;
     }
@@ -4024,11 +5140,11 @@ static int mxf_set_pts(MXFContext *mxf, AVStream *st, AVPacket *pkt)
 
     if (par->codec_type == AVMEDIA_TYPE_VIDEO) {
         /* see if we have an index table to derive timestamps from */
-        MXFIndexTable *t = mxf_find_index_table(mxf, track->index_sid);
+        MXFIndexTable *t = track->index_table;
 
-        if (t && track->sample_count < t->nb_ptses) {
+        if (t && t->nb_ptses > 0 && track->sample_count < (uint64_t)t->nb_ptses) {
             pkt->dts = track->sample_count + t->first_dts;
-            pkt->pts = t->ptses[track->sample_count];
+            pkt->pts = mxf_index_get_pts(t, track->sample_count);
         } else if (track->intra_only) {
             /* intra-only -> PTS = EditUnit.
              * let utils.c figure out DTS since it can be < PTS if low_delay = 0 (Sony IMX30) */
@@ -4066,8 +5182,9 @@ static int mxf_read_packet(AVFormatContext *s, AVPacket *pkt)
             max_data_size = klv.length;
             pos = klv.next_klv - klv.length;
             PRINT_KEY(s, "read packet", klv.key);
-            av_log(s, AV_LOG_TRACE, "size %"PRIu64" offset %#"PRIx64"\n", klv.length, klv.offset);
-            if (mxf_match_uid(klv.key, mxf_encrypted_triplet_key, sizeof(mxf_encrypted_triplet_key))) {
+            MXF_TRACE(s, "size %"PRIu64" offset %#"PRIx64"\n", klv.length, klv.offset);
+            if (klv.key[4] == 0x02 && klv.key[5] == 0x04 &&
+                mxf_match_uid(klv.key, mxf_encrypted_triplet_key, sizeof(mxf_encrypted_triplet_key))) {
                 ret = mxf_decrypt_triplet(s, pkt, &klv);
                 if (ret < 0) {
                     av_log(s, AV_LOG_ERROR, "invalid encoded triplet\n");
@@ -4163,7 +5280,8 @@ static int mxf_read_packet(AVFormatContext *s, AVPacket *pkt)
             }
 
             /* seek for truncated packets */
-            avio_seek(s->pb, klv.next_klv, SEEK_SET);
+            if (avio_tell(s->pb) != klv.next_klv)
+                avio_seek(s->pb, klv.next_klv, SEEK_SET);
 
             return 0;
         } else {
@@ -4191,17 +5309,26 @@ static int mxf_read_close(AVFormatContext *s)
             mxf_free_metadataset(mg->metadata_sets + i, type);
         mg->metadata_sets_count = 0;
         av_freep(&mg->metadata_sets);
+        av_freep(&mg->uid_hash);
+        mg->uid_hash_size = 0;
     }
     av_freep(&mxf->partitions);
+    mxf->partitions_count = 0;
+    mxf->partitions_alloc = 0;
+    av_freep(&mxf->rip_entries);
+    mxf->rip_count = 0;
     av_freep(&mxf->aesc);
     av_freep(&mxf->local_tags);
+    av_freep(&mxf->local_tag_hash);
+    mxf->local_tag_hash_mask = 0;
 
     if (mxf->index_tables) {
         for (int i = 0; i < mxf->nb_index_tables; i++) {
             av_freep(&mxf->index_tables[i].segments);
-            av_freep(&mxf->index_tables[i].ptses);
-            av_freep(&mxf->index_tables[i].fake_index);
+            av_freep(&mxf->index_tables[i].ptses_delta);
+            av_freep(&mxf->index_tables[i].keyframe_bits);
             av_freep(&mxf->index_tables[i].offsets);
+            av_freep(&mxf->index_tables[i].partitions);
         }
     }
     av_freep(&mxf->index_tables);
@@ -4250,7 +5377,9 @@ static int mxf_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
         return 0;
 
     /* if audio then truncate sample_time to EditRate */
-    if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+    if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO &&
+        (st->time_base.num != source_track->edit_rate.den ||
+         st->time_base.den != source_track->edit_rate.num))
         sample_time = av_rescale_q(sample_time, st->time_base,
                                    av_inv_q(source_track->edit_rate));
 
@@ -4277,7 +5406,9 @@ static int mxf_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
             for (i = 0; i < s->nb_streams; i++) {
                 MXFTrack *new_source_track = s->streams[i]->priv_data;
                 if (new_source_track && new_source_track->index_sid == t->index_sid) {
-                    sample_time = av_rescale_q(sample_time, new_source_track->edit_rate, source_track->edit_rate);
+                    if (new_source_track->edit_rate.num != source_track->edit_rate.num ||
+                        new_source_track->edit_rate.den != source_track->edit_rate.den)
+                        sample_time = av_rescale_q(sample_time, new_source_track->edit_rate, source_track->edit_rate);
                     source_track = new_source_track;
                     st = s->streams[i];
                     break;
@@ -4287,26 +5418,43 @@ static int mxf_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
                 return AVERROR_INVALIDDATA;
         }
 
-        /* clamp above zero, else ff_index_search_timestamp() returns negative
+        /* clamp above zero, else index search returns negative
          * this also means we allow seeking before the start */
         sample_time = FFMAX(sample_time, 0);
 
-        if (t->fake_index) {
+        if (t->has_vbr_index) {
+            int64_t pts0 = mxf_index_get_pts(t, 0);
+            int idx;
+
             /* The first frames may not be keyframes in presentation order, so
              * we have to advance the target to be able to find the first
              * keyframe backwards... */
             if (!(flags & AVSEEK_FLAG_ANY) &&
                 (flags & AVSEEK_FLAG_BACKWARD) &&
-                t->ptses[0] != AV_NOPTS_VALUE &&
-                sample_time < t->ptses[0] &&
-                (t->fake_index[t->ptses[0]].flags & AVINDEX_KEYFRAME))
-                sample_time = t->ptses[0];
+                pts0 != AV_NOPTS_VALUE &&
+                sample_time < pts0 &&
+                mxf_index_is_keyframe(t, pts0))
+                sample_time = pts0;
 
-            /* behave as if we have a proper index */
-            if ((sample_time = ff_index_search_timestamp(t->fake_index, t->nb_ptses, sample_time, flags)) < 0)
-                return sample_time;
+            /* O(1) clamp + O(GOP/64) bit-scan matching ff_index_search_timestamp() */
+            if (sample_time >= t->nb_ptses) {
+                if (!(flags & AVSEEK_FLAG_BACKWARD))
+                    return -1;
+                idx = t->nb_ptses - 1;
+            } else {
+                idx = (int)sample_time;
+            }
+
+            if (!(flags & AVSEEK_FLAG_ANY) && !t->all_keyframes) {
+                idx = (flags & AVSEEK_FLAG_BACKWARD)
+                    ? mxf_find_keyframe_backward(t->keyframe_bits, idx)
+                    : mxf_find_keyframe_forward(t->keyframe_bits, idx, t->nb_ptses);
+                if (idx < 0)
+                    return -1;
+            }
+
             /* get the stored order index from the display order index */
-            sample_time += t->offsets[sample_time];
+            sample_time = t->identity_pts ? idx : idx + t->offsets[idx];
         } else {
             /* no IndexEntryArray (one or more CBR segments)
              * make sure we don't seek past the end */
@@ -4334,14 +5482,47 @@ static int mxf_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
     }
 
     // Update all tracks sample count
-    for (int i = 0; i < s->nb_streams; i++) {
-        AVStream *cur_st = s->streams[i];
-        MXFTrack *cur_track = cur_st->priv_data;
-        if (cur_track) {
-            int64_t track_edit_unit = sample_time;
-            if (st != cur_st)
-                mxf_get_next_track_edit_unit(mxf, cur_track, seekpos, &track_edit_unit);
-            cur_track->sample_count = mxf_compute_sample_count(mxf, cur_st, track_edit_unit);
+    {
+        MXFIndexTable *ref_table = (mxf->nb_index_tables > 0) ? &mxf->index_tables[0] : NULL;
+        int shared_eu_ready = 0;
+        int64_t shared_eu = sample_time;
+
+        for (int i = 0; i < s->nb_streams; i++) {
+            AVStream *cur_st = s->streams[i];
+            MXFTrack *cur_track = cur_st->priv_data;
+            if (cur_track) {
+                int64_t track_edit_unit = sample_time;
+                if (st != cur_st) {
+                    if (ref_table && cur_track->index_table == ref_table &&
+                        cur_track->edit_rate.num == source_track->edit_rate.num &&
+                        cur_track->edit_rate.den == source_track->edit_rate.den &&
+                        cur_track->original_duration == source_track->original_duration) {
+                        if (!shared_eu_ready) {
+                            if (cur_track->original_duration <= 0) {
+                                shared_eu = sample_time;
+                            } else if (sample_time == 0) {
+                                shared_eu = 0;
+                            } else if (sample_time > 0 && sample_time < cur_track->original_duration) {
+                                int64_t prev_ofs = 0;
+                                if (mxf_edit_unit_absolute_offset(mxf, ref_table, sample_time - 1,
+                                                                  cur_track->edit_rate, NULL, &prev_ofs, NULL, 0) == 0 &&
+                                    prev_ofs < seekpos) {
+                                    shared_eu = sample_time;
+                                } else {
+                                    mxf_get_next_track_edit_unit(mxf, cur_track, seekpos, &shared_eu);
+                                }
+                            } else {
+                                mxf_get_next_track_edit_unit(mxf, cur_track, seekpos, &shared_eu);
+                            }
+                            shared_eu_ready = 1;
+                        }
+                        track_edit_unit = shared_eu;
+                    } else {
+                        mxf_get_next_track_edit_unit(mxf, cur_track, seekpos, &track_edit_unit);
+                    }
+                }
+                cur_track->sample_count = mxf_compute_sample_count(mxf, cur_st, track_edit_unit);
+            }
         }
     }
     return 0;

@@ -24,9 +24,19 @@
 #include "libavutil/mem.h"
 #include "libavutil/x86/cpu.h"
 
+#include "../lut3d.h"
 #include "../ops_chain.h"
 #include "../uops.h"
 #include "../uops_macros.h"
+
+static_assert(sizeof(v3u16_t) == 6, "v3u16_t size mismatch");
+static_assert(sizeof(v2u16_t) == 4, "v2u16_t size mismatch");
+static_assert(offsetof(SwsLut3D, output) - offsetof(SwsLut3D, input) ==
+              sizeof(((SwsLut3D *) 0)->input),
+              "SwsLut3D output offset mismatch");
+static_assert(offsetof(SwsLut3D, tone_map) - offsetof(SwsLut3D, input) ==
+              sizeof(((SwsLut3D *) 0)->input) + sizeof(((SwsLut3D *) 0)->output),
+              "SwsLut3D tone_map offset mismatch");
 
 static int setup_rw_packed(const SwsImplParams *params, SwsImplResult *out)
 {
@@ -330,6 +340,15 @@ static int setup_dither(const SwsImplParams *params, SwsImplResult *out)
     return 0;
 }
 
+static int setup_lut3d(const SwsImplParams *params, SwsImplResult *out)
+{
+    const SwsLut3D *lut = params->uop->data.lut3d;
+    out->priv.ptr     = (void *) av_refstruct_ref_c(lut);
+    out->priv.uptr[1] = (uintptr_t) &lut->input[0][0][0];
+    out->free         = ff_op_priv_unref;
+    return 0;
+}
+
 static void splat_lane(void *dst, SwsPixelType type, SwsPixel px)
 {
     switch (ff_sws_pixel_type_size(type)) {
@@ -536,6 +555,7 @@ SWS_FOR_STRUCT(F32, READ_PLANAR_FV, DECL_ENTRY, EXT, NULL, setup_filter_v)      
 SWS_FOR_STRUCT(U8,  READ_PLANAR_FV_FMA, DECL_ENTRY, EXT, NULL, setup_filter_v)  \
 SWS_FOR_STRUCT(U16, READ_PLANAR_FV_FMA, DECL_ENTRY, EXT, NULL, setup_filter_v)  \
 SWS_FOR_STRUCT(F32, READ_PLANAR_FV_FMA, DECL_ENTRY, EXT, NULL, setup_filter_v)  \
+SWS_FOR_STRUCT(F32, LUT_3D,             DECL_ENTRY, EXT, NULL, setup_lut3d)     \
                                                                                 \
 static const SwsUOpTable uops_f32##EXT = {                                      \
     .cpu_flags = AV_CPU_FLAG_##FLAG,                                            \
@@ -561,6 +581,7 @@ static const SwsUOpTable uops_f32##EXT = {                                      
         SWS_FOR(U8,  READ_PLANAR_FV_FMA, REF_ENTRY, EXT)                        \
         SWS_FOR(U16, READ_PLANAR_FV_FMA, REF_ENTRY, EXT)                        \
         SWS_FOR(F32, READ_PLANAR_FV_FMA, REF_ENTRY, EXT)                        \
+        SWS_FOR(F32, LUT_3D,             REF_ENTRY, EXT)                        \
         NULL                                                                    \
     },                                                                          \
 };

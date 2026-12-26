@@ -45,6 +45,47 @@ pw_8000:       times 16 dw 0x8000
 pw_mask16:     dw 0x0000, 0x0001, 0x0003, 0x0007, 0x000f, 0x001f, 0x003f, 0x007f
                dw 0x00ff, 0x01ff, 0x03ff, 0x07ff, 0x0fff, 0x1fff, 0x3fff, 0x7fff
 
+pf_csc_r:      times 8 dd 0x3fc98fc5        ; 1.5747f
+pf_csc_gu:     times 8 dd 0x3e3fcb92        ; 0.1873f
+pf_csc_gv:     times 8 dd 0x3eefb7e9        ; 0.4682f
+pf_csc_b:      times 8 dd 0x3fed844d        ; 1.8556f
+pf_one:        times 8 dd 0x3f800000        ; 1.0f
+pf_2p2:        times 8 dd 0x400ccccd        ; 2.2f
+pf_48:         times 8 dd 0x42400000        ; 48.0f
+pf_khi:        times 8 dd 0x404b21a8        ; (float)log2((double)expf(2.2f))
+pf_klo:        times 8 dd 0xb37390c6        ; (float)(log2((double)expf(2.2f)) - K_hi)
+pf_cl0:        times 8 dd 0x404b21a6
+pf_cl1:        times 8 dd 0xbfcb21a5
+pf_cl2:        times 8 dd 0x3f876d96
+pf_cl3:        times 8 dd 0xbf4b2655
+pf_cl4:        times 8 dd 0x3f21fd84
+pf_cl5:        times 8 dd 0xbf067b81
+pf_cl6:        times 8 dd 0x3ef56d1e
+pf_cl7:        times 8 dd 0xbeeb44a3
+pf_cl8:        times 8 dd 0x3e89f91a
+pf_ce0:        times 8 dd 0x3f317218
+pf_ce1:        times 8 dd 0x3e75fdee
+pf_ce2:        times 8 dd 0x3d63576b
+pf_ce3:        times 8 dd 0x3c1d9662
+pf_ce4:        times 8 dd 0x3aafa26e
+pf_ce5:        times 8 dd 0x39212c6c
+
+pd_abs:        times 8 dd 0x7fffffff
+pd_sign:       times 8 dd 0x80000000
+pd_sqrt05:     times 8 dd 0x3f3504f3
+pd_m150:       times 8 dd -150
+pd_p150:       times 8 dd 150
+pd_127:        times 8 dd 127
+pd_tiny_lim:   times 8 dd 0x39b00000
+pd_norm_lo:    times 8 dd 0x3c4fffff
+pd_norm_hi:    times 8 dd 0x40c00000
+pd_1fff:       times 8 dd 0x00001fff
+pd_17:         times 8 dd 17
+pd_chk_trunc:  times 8 dd 8
+pd_chk_rne:    times 8 dd 0x00001008
+pd_hsub_trunc: times 8 dd 0x38000000
+pd_hsub_rne:   times 8 dd 0x37fff000
+
 cextern pb_15
 cextern pb_80
 cextern pw_255
@@ -247,7 +288,12 @@ cglobal b44_unpack_block, 3,5,6, dst, stride, src, tmp, shift
 ;------------------------------------------------------------------------------
 
 %macro WAV_DECODE_P1 1 ; 14 or 16
+%if %1 == 14
 cglobal wav_decode_%1_p1, 3,5,7, r0, r1, nx, t0, t1
+%else
+cglobal wav_decode_%1_p1, 3,5,8, r0, r1, nx, t0, t1
+    vmovdqa         m7, [pw_8000]
+%endif
     cmp             nxd, 32
     jl .tail_pairs
     vmovdqa         m6, [pb_wav_deint]
@@ -264,14 +310,13 @@ cglobal wav_decode_%1_p1, 3,5,7, r0, r1, nx, t0, t1
     vpaddw          m0, m4, m2
     vpaddw          m1, m5, m3
 %else
+    ; Defer ^0x8000 on vertical i00: cancels with horizontal ^0x8000 on r0_even!
     vpsrlw          m4, m2, 1
     vpsrlw          m5, m3, 1
     vpsubw          m4, m0, m4
     vpsubw          m5, m1, m5
     vpaddw          m0, m4, m2
     vpaddw          m1, m5, m3
-    vpxor           m0, m0, [pw_8000]
-    vpxor           m1, m1, [pw_8000]
 %endif
     vpshufb         m0, m0, m6
     vpshufb         m1, m1, m6
@@ -282,10 +327,11 @@ cglobal wav_decode_%1_p1, 3,5,7, r0, r1, nx, t0, t1
     vpsubw          m0, m2, m0
     vpaddw          m2, m0, m3
 %else
+    vpxor           m3, m3, m7              ; i01 (exact)
     vpsrlw          m0, m3, 1
-    vpsubw          m0, m2, m0
-    vpaddw          m2, m0, m3
-    vpxor           m2, m2, [pw_8000]
+    vpsubw          m0, m2, m0              ; r0_odd ^ 0x8000
+    vpaddw          m2, m0, m3              ; r0_even (exact!)
+    vpxor           m0, m0, m7              ; r0_odd (exact)
 %endif
     vpunpcklwd      m1, m2, m0
     vpunpckhwd      m3, m2, m0
@@ -303,7 +349,7 @@ cglobal wav_decode_%1_p1, 3,5,7, r0, r1, nx, t0, t1
     vpsrlw          m0, m3, 1
     vpsubw          m0, m2, m0
     vpaddw          m2, m0, m3
-    vpxor           m2, m2, [pw_8000]
+    vpxor           m2, m2, m7
 %endif
     vpunpcklwd      m1, m2, m0
     vpunpckhwd      m3, m2, m0
@@ -329,7 +375,7 @@ cglobal wav_decode_%1_p1, 3,5,7, r0, r1, nx, t0, t1
     vpsrlw          xm2, xm1, 1
     vpsubw          xm2, xm0, xm2           ; [i10, i11]
     vpaddw          xm0, xm2, xm1
-    vpxor           xm0, xm0, [pw_8000]     ; [i00, i01]
+    vpxor           xm0, xm0, xm7           ; [i00, i01]
 %endif
     vpunpckldq      xm0, xm0, xm2           ; [i00, i01, i10, i11]
     vpsrld          xm3, xm0, 16            ; [i01, 0, i11, 0]
@@ -341,7 +387,7 @@ cglobal wav_decode_%1_p1, 3,5,7, r0, r1, nx, t0, t1
     vpsrlw          xm4, xm3, 1
     vpsubw          xm4, xm0, xm4           ; [b0, ?, b1, ?]
     vpaddw          xm5, xm4, xm3
-    vpxor           xm5, xm5, [pw_8000]     ; [a0, ?, a1, ?]
+    vpxor           xm5, xm5, xm7           ; [a0, ?, a1, ?]
 %endif
     vpslld          xm4, xm4, 16            ; [0, b0, 0, b1]
     vpblendw        xm5, xm5, xm4, 0xaa     ; [a0, b0, a1, b1]
@@ -381,6 +427,298 @@ cglobal wav_decode_%1_p1, 3,5,7, r0, r1, nx, t0, t1
 
 WAV_DECODE_P1 14
 WAV_DECODE_P1 16
+
+;------------------------------------------------------------------------------
+; void ff_wav_decode_14_p2_avx2(uint16_t *r0, uint16_t *r1, int nx);
+; void ff_wav_decode_16_p2_avx2(uint16_t *r0, uint16_t *r1, int nx);
+;------------------------------------------------------------------------------
+
+%macro WAV_DECODE_P2 1 ; 14 or 16
+%if %1 == 14
+cglobal wav_decode_%1_p2, 3,5,6, r0, r1, nx, t0, t1
+%else
+cglobal wav_decode_%1_p2, 3,5,7, r0, r1, nx, t0, t1
+    vmovdqa         m6, [pw_8000]
+%endif
+    cmp             nxd, 16
+    jl .tail_quads
+.loop16:
+    vmovdqu         m0, [r0q]               ; [a0,u0,b0,u1, a1,u2,b1,u3 | ...]
+    vmovdqu         m1, [r1q]
+%if %1 == 14
+    vpsraw          m2, m1, 1
+    vpsubw          m2, m0, m2              ; i1
+    vpaddw          m3, m2, m1              ; i0
+%else
+    vpsrlw          m2, m1, 1
+    vpsubw          m2, m0, m2              ; i1
+    vpaddw          m3, m2, m1
+    vpxor           m3, m3, m6              ; i0
+%endif
+    ; Horizontal pass row 0: align b (word 2,6) with a (word 0,4) via vpsrlq 32
+    vpsrlq          m4, m3, 32
+%if %1 == 14
+    vpsraw          m5, m4, 1
+    vpsubw          m5, m3, m5              ; r0_b in words 0,4
+    vpaddw          m3, m5, m4              ; r0_a in words 0,4
+%else
+    vpsrlw          m5, m4, 1
+    vpsubw          m5, m3, m5
+    vpaddw          m3, m5, m4
+    vpxor           m3, m3, m6
+%endif
+    vpsllq          m5, m5, 32              ; r0_b in words 2,6
+    vpblendw        m3, m3, m5, 0x44
+    vpblendw        m3, m3, m0, 0xaa        ; restore untouched odd words
+    vmovdqu         [r0q], m3
+
+    ; Horizontal pass row 1
+    vpsrlq          m4, m2, 32
+%if %1 == 14
+    vpsraw          m5, m4, 1
+    vpsubw          m5, m2, m5              ; r1_b
+    vpaddw          m2, m5, m4              ; r1_a
+%else
+    vpsrlw          m5, m4, 1
+    vpsubw          m5, m2, m5
+    vpaddw          m2, m5, m4
+    vpxor           m2, m2, m6
+%endif
+    vpsllq          m5, m5, 32
+    vpblendw        m2, m2, m5, 0x44
+    vpblendw        m2, m2, m1, 0xaa        ; restore untouched odd words
+    vmovdqu         [r1q], m2
+
+    add             r0q, 32
+    add             r1q, 32
+    sub             nxd, 16
+    cmp             nxd, 16
+    jge .loop16
+
+.tail_quads:
+    cmp             nxd, 4
+    jl .tail_half
+.quad_loop:
+    vmovq           xm0, [r0q]              ; [a, u0, b, u1]
+    vmovq           xm1, [r1q]
+%if %1 == 14
+    vpsraw          xm2, xm1, 1
+    vpsubw          xm2, xm0, xm2           ; i1
+    vpaddw          xm3, xm2, xm1           ; i0
+%else
+    vpsrlw          xm2, xm1, 1
+    vpsubw          xm2, xm0, xm2
+    vpaddw          xm3, xm2, xm1
+    vpxor           xm3, xm3, xm6
+%endif
+    vpsrlq          xm4, xm3, 32
+%if %1 == 14
+    vpsraw          xm5, xm4, 1
+    vpsubw          xm5, xm3, xm5
+    vpaddw          xm3, xm5, xm4
+%else
+    vpsrlw          xm5, xm4, 1
+    vpsubw          xm5, xm3, xm5
+    vpaddw          xm3, xm5, xm4
+    vpxor           xm3, xm3, xm6
+%endif
+    vpsllq          xm5, xm5, 32
+    vpblendw        xm3, xm3, xm5, 0x44
+    vpblendw        xm3, xm3, xm0, 0xaa
+    vmovq           [r0q], xm3
+
+    vpsrlq          xm4, xm2, 32
+%if %1 == 14
+    vpsraw          xm5, xm4, 1
+    vpsubw          xm5, xm2, xm5
+    vpaddw          xm2, xm5, xm4
+%else
+    vpsrlw          xm5, xm4, 1
+    vpsubw          xm5, xm2, xm5
+    vpaddw          xm2, xm5, xm4
+    vpxor           xm2, xm2, xm6
+%endif
+    vpsllq          xm5, xm5, 32
+    vpblendw        xm2, xm2, xm5, 0x44
+    vpblendw        xm2, xm2, xm1, 0xaa
+    vmovq           [r1q], xm2
+
+    add             r0q, 8
+    add             r1q, 8
+    sub             nxd, 4
+    cmp             nxd, 4
+    jge .quad_loop
+
+.tail_half:
+    test            nxd, 2
+    jz .done
+    movzx           t0d, word [r0q]
+%if %1 == 14
+    movsx           t1d, word [r1q]
+    mov             nxd, t1d
+    sar             nxd, 1
+    sub             t0d, nxd
+    mov             [r1q], t0w
+    add             t0d, t1d
+    mov             [r0q], t0w
+%else
+    movzx           t1d, word [r1q]
+    mov             nxd, t1d
+    shr             nxd, 1
+    sub             t0d, nxd
+    mov             [r1q], t0w
+    add             t0d, t1d
+    xor             t0d, 0x8000
+    mov             [r0q], t0w
+%endif
+.done:
+    RET
+%endmacro
+
+WAV_DECODE_P2 14
+WAV_DECODE_P2 16
+
+;------------------------------------------------------------------------------
+; void ff_wav_decode_14_ox2_p1_avx2(uint16_t *r0, uint16_t *r1, int nx);
+; void ff_wav_decode_16_ox2_p1_avx2(uint16_t *r0, uint16_t *r1, int nx);
+; Fused dual-halfword (FLOAT/UINT32, ox=2, p=1) Haar inverse wavelet.
+; nx = number of 32-bit pixels (2*nx uint16_t elements per row).
+;------------------------------------------------------------------------------
+
+%macro WAV_DECODE_OX2_P1 1 ; 14 or 16
+%if %1 == 14
+cglobal wav_decode_%1_ox2_p1, 3,3,6, r0, r1, nx
+%else
+cglobal wav_decode_%1_ox2_p1, 3,3,7, r0, r1, nx
+    vmovdqa         m6, [pw_8000]
+%endif
+    cmp             nxd, 16
+    jl .tail_pairs
+.loop16:
+    vmovdqu         m0, [r0q     ]          ; pixels 0..7
+    vmovdqu         m1, [r0q + 32]          ; pixels 8..15
+    vmovdqu         m2, [r1q     ]
+    vmovdqu         m3, [r1q + 32]
+%if %1 == 14
+    vpsraw          m4, m2, 1
+    vpsraw          m5, m3, 1
+    vpsubw          m4, m0, m4
+    vpsubw          m5, m1, m5
+    vpaddw          m0, m4, m2
+    vpaddw          m1, m5, m3
+%else
+    ; Deferred ^0x8000 on vertical i00
+    vpsrlw          m4, m2, 1
+    vpsrlw          m5, m3, 1
+    vpsubw          m4, m0, m4
+    vpsubw          m5, m1, m5
+    vpaddw          m0, m4, m2
+    vpaddw          m1, m5, m3
+%endif
+    ; Horizontal pass row 0: deinterleave even/odd 32-bit pixels
+    vshufps         m2, m0, m1, 0x88        ; [p0,p2,p8,p10 | p4,p6,p12,p14]
+    vshufps         m3, m0, m1, 0xdd        ; [p1,p3,p9,p11 | p5,p7,p13,p15]
+%if %1 == 14
+    vpsraw          m0, m3, 1
+    vpsubw          m0, m2, m0
+    vpaddw          m2, m0, m3
+%else
+    vpxor           m3, m3, m6              ; i01 exact
+    vpsrlw          m0, m3, 1
+    vpsubw          m0, m2, m0              ; r0_odd ^ 0x8000
+    vpaddw          m2, m0, m3              ; r0_even exact
+    vpxor           m0, m0, m6              ; r0_odd exact
+%endif
+    vpunpckldq      m1, m2, m0
+    vpunpckhdq      m3, m2, m0
+    vmovdqu         [r0q     ], m1
+    vmovdqu         [r0q + 32], m3
+
+    ; Horizontal pass row 1
+    vshufps         m2, m4, m5, 0x88
+    vshufps         m3, m4, m5, 0xdd
+%if %1 == 14
+    vpsraw          m0, m3, 1
+    vpsubw          m0, m2, m0
+    vpaddw          m2, m0, m3
+%else
+    vpsrlw          m0, m3, 1
+    vpsubw          m0, m2, m0
+    vpaddw          m2, m0, m3
+    vpxor           m2, m2, m6
+%endif
+    vpunpckldq      m1, m2, m0
+    vpunpckhdq      m3, m2, m0
+    vmovdqu         [r1q     ], m1
+    vmovdqu         [r1q + 32], m3
+
+    add             r0q, 64
+    add             r1q, 64
+    sub             nxd, 16
+    cmp             nxd, 16
+    jge .loop16
+
+.tail_pairs:
+    cmp             nxd, 2
+    jl .tail_odd
+.pair_loop:
+    vmovq           xm0, [r0q]              ; [lo0, hi0, lo1, hi1]
+    vmovq           xm1, [r1q]
+%if %1 == 14
+    vpsraw          xm2, xm1, 1
+    vpsubw          xm2, xm0, xm2           ; [i10_lo, i10_hi, i11_lo, i11_hi]
+    vpaddw          xm0, xm2, xm1           ; [i00_lo, i00_hi, i01_lo, i01_hi]
+%else
+    vpsrlw          xm2, xm1, 1
+    vpsubw          xm2, xm0, xm2
+    vpaddw          xm0, xm2, xm1
+    vpxor           xm0, xm0, xm6
+%endif
+    vpunpcklqdq     xm0, xm0, xm2           ; [i00, i01 | i10, i11] (32-bit pixels)
+    vpsrlq          xm3, xm0, 32            ; [i01, 0   | i11, 0  ]
+%if %1 == 14
+    vpsraw          xm4, xm3, 1
+    vpsubw          xm4, xm0, xm4           ; [b0, ? | b1, ?]
+    vpaddw          xm5, xm4, xm3           ; [a0, ? | a1, ?]
+%else
+    vpsrlw          xm4, xm3, 1
+    vpsubw          xm4, xm0, xm4
+    vpaddw          xm5, xm4, xm3
+    vpxor           xm5, xm5, xm6
+%endif
+    vpsllq          xm4, xm4, 32            ; [0, b0 | 0, b1]
+    vpblendw        xm5, xm5, xm4, 0xcc     ; [a0, b0 | a1, b1]
+    vmovq           [r0q], xm5
+    vmovhps         [r1q], xm5
+    add             r0q, 8
+    add             r1q, 8
+    sub             nxd, 2
+    cmp             nxd, 2
+    jge .pair_loop
+
+.tail_odd:
+    test            nxd, 1
+    jz .done
+    vmovd           xm0, [r0q]              ; [lo0, hi0]
+    vmovd           xm1, [r1q]              ; [lo0', hi0']
+%if %1 == 14
+    vpsraw          xm2, xm1, 1
+    vpsubw          xm2, xm0, xm2
+    vpaddw          xm0, xm2, xm1
+%else
+    vpsrlw          xm2, xm1, 1
+    vpsubw          xm2, xm0, xm2
+    vpaddw          xm0, xm2, xm1
+    vpxor           xm0, xm0, xm6
+%endif
+    vmovd           [r0q], xm0
+    vmovd           [r1q], xm2
+.done:
+    RET
+%endmacro
+
+WAV_DECODE_OX2_P1 14
+WAV_DECODE_OX2_P1 16
 
 ;------------------------------------------------------------------------------
 ; void ff_pxr24_half_avx2(uint8_t *dst, const uint8_t *hi, const uint8_t *lo, ptrdiff_t width);
@@ -620,6 +958,62 @@ cglobal exr_float_to_half, 3,4,4, dst, src, n, tmp
     mov             [dstq], tmpw
     add             srcq, 4
     add             dstq, 2
+    dec             nq
+    jnz .scalar
+.done:
+    RET
+
+;------------------------------------------------------------------------------
+; void ff_exr_half_to_float_f16c(float *dst, const uint16_t *src, ptrdiff_t n);
+;------------------------------------------------------------------------------
+
+cglobal exr_half_to_float, 3,4,4, dst, src, n, tmp
+    cmp             nq, 32
+    jl .loop8_check
+.loop32:
+    vcvtph2ps       m0, [srcq     ]
+    vcvtph2ps       m1, [srcq + 16]
+    vcvtph2ps       m2, [srcq + 32]
+    vcvtph2ps       m3, [srcq + 48]
+    vmovups         [dstq     ], m0
+    vmovups         [dstq + 32], m1
+    vmovups         [dstq + 64], m2
+    vmovups         [dstq + 96], m3
+    add             srcq, 64
+    add             dstq, 128
+    sub             nq, 32
+    cmp             nq, 32
+    jge .loop32
+.loop8_check:
+    cmp             nq, 8
+    jl .tail4
+.loop8:
+    vcvtph2ps       m0, [srcq]
+    vmovups         [dstq], m0
+    add             srcq, 16
+    add             dstq, 32
+    sub             nq, 8
+    cmp             nq, 8
+    jge .loop8
+.tail4:
+    cmp             nq, 4
+    jl .tail1
+    vmovq           xm0, [srcq]
+    vcvtph2ps       xm0, xm0
+    vmovups         [dstq], xm0
+    add             srcq, 8
+    add             dstq, 16
+    sub             nq, 4
+.tail1:
+    test            nq, nq
+    jle .done
+.scalar:
+    movzx           tmpd, word [srcq]
+    vmovd           xm0, tmpd
+    vcvtph2ps       xm0, xm0
+    vmovss          [dstq], xm0
+    add             srcq, 2
+    add             dstq, 4
     dec             nq
     jnz .scalar
 .done:
@@ -940,6 +1334,224 @@ cglobal exr_rle_compress, 4,11,3, out, out_size, in, rem, o, cnt, maxc, lim, tmp
 %endif
 
 ;------------------------------------------------------------------------------
+; Fused DWAA/DWAB CSC + to_linear (AVX2 + FMA3)
+;------------------------------------------------------------------------------
+
+%if ARCH_X86_64 && HAVE_AVX2_EXTERNAL && HAVE_FMA3_EXTERNAL
+
+; Input: m0 = x, m9 = 0.0f
+; Output: m0 = |x|, m1 = sign (0x80000000 where !(x > 0)), m3 = exp2(frac), m8 = k_f
+; Clobbers: m2, m4, m5, m6, m7
+%macro DWA_TO_LINEAR_CORE_AVX2 0
+    vcmpps          m1, m0, m9, 0x1a        ; NGT_UQ: !(x > 0)
+    vpand           m1, m1, [pd_sign]       ; sign bit
+    vpand           m0, m0, [pd_abs]        ; ax = |x|
+    vcmpps          m2, m0, [pf_one], 0x16  ; NLE_UQ: !(ax <= 1.0f) (gt1 or NaN)
+
+    ; Branch 1 (ax <= 1.0f): 2.2f * log2(ax) = k_lo + frac_lo
+    vpsubd          m3, m0, [pd_sqrt05]
+    vpsrad          m3, m3, 23              ; ei
+    vpslld          m4, m3, 23
+    vpsubd          m4, m0, m4              ; mi in [sqrt(0.5), sqrt(2))
+    vsubps          m4, m4, [pf_one]        ; f = m - 1.0f
+    vcvtdq2ps       m3, m3                  ; ef
+
+    vmovaps         m5, [pf_cl8]
+    vfmadd213ps     m5, m4, [pf_cl7]
+    vfmadd213ps     m5, m4, [pf_cl6]
+    vfmadd213ps     m5, m4, [pf_cl5]
+    vfmadd213ps     m5, m4, [pf_cl4]
+    vfmadd213ps     m5, m4, [pf_cl3]
+    vfmadd213ps     m5, m4, [pf_cl2]
+    vfmadd213ps     m5, m4, [pf_cl1]
+    vfmadd213ps     m5, m4, [pf_cl0]
+    vmulps          m5, m5, m4              ; q = 2.2f * log2(1 + f)
+
+    vmovaps         m6, [pf_2p2]
+    vmulps          m7, m3, m6              ; p_hi = ef * 2.2f
+    vfmsub213ps     m3, m6, m7              ; p_lo = fma(ef, 2.2f, -p_hi)
+    vroundps        m8, m7, 0x08            ; k1 = rintf(p_hi)
+    vsubps          m7, m7, m8              ; p_hi - k1
+    vaddps          m5, m5, m3              ; q + p_lo
+    vaddps          m7, m7, m5              ; r_lo
+    vroundps        m4, m7, 0x08            ; k2 = rintf(r_lo)
+    vsubps          m7, m7, m4              ; frac_lo = r_lo - k2
+    vaddps          m8, m8, m4              ; k_lo = k1 + k2
+
+    ; Branch 2 (ax > 1.0f or NaN): K * (ax - 1.0f) = k_hi + frac_hi
+    vsubps          m3, m0, [pf_one]        ; d = ax - 1.0f
+    vmovaps         m4, [pf_48]
+    vminps          m3, m4, m3              ; min(48.0f, d) (preserves NaN!)
+    vmovaps         m5, [pf_khi]
+    vmulps          m4, m3, m5              ; p_hi = d * K_hi
+    vmovaps         m6, m3
+    vfmsub213ps     m6, m5, m4              ; p_err = fma(d, K_hi, -p_hi)
+    vfmadd231ps     m6, m3, [pf_klo]        ; p_lo  = fma(d, K_lo, p_err)
+    vroundps        m5, m4, 0x08            ; k1 = rintf(p_hi)
+    vsubps          m4, m4, m5
+    vaddps          m4, m4, m6              ; r_hi
+    vroundps        m6, m4, 0x08            ; k2 = rintf(r_hi)
+    vsubps          m4, m4, m6              ; frac_hi
+    vaddps          m5, m5, m6              ; k_hi
+
+    ; Select branch via m2 (gt1 or NaN)
+    vblendvps       m7, m7, m4, m2          ; frac
+    vblendvps       m8, m8, m5, m2          ; k_f
+
+    ; Shared exp2(frac), degree 6
+    vmovaps         m3, [pf_ce5]
+    vfmadd213ps     m3, m7, [pf_ce4]
+    vfmadd213ps     m3, m7, [pf_ce3]
+    vfmadd213ps     m3, m7, [pf_ce2]
+    vfmadd213ps     m3, m7, [pf_ce1]
+    vfmadd213ps     m3, m7, [pf_ce0]
+    vfmadd213ps     m3, m7, [pf_one]        ; m = exp2(frac)
+%endmacro
+
+%macro DWA_FINISH_FLOAT_AVX2 1 ; dst_mem
+    vcvtps2dq       m8, m8
+    vpmaxsd         m8, m8, [pd_m150]
+    vpminsd         m8, m8, [pd_p150]
+    vpsrad          m4, m8, 1               ; k1 = k >> 1
+    vpsubd          m5, m8, m4              ; k2 = k - k1
+    vpaddd          m4, m4, [pd_127]
+    vpaddd          m5, m5, [pd_127]
+    vpslld          m4, m4, 23
+    vpslld          m5, m5, 23
+    vmulps          m3, m3, m4
+    vmulps          m3, m3, m5
+    vorps           m3, m3, m1
+    vmovups         %1, m3
+%endmacro
+
+; Uses m13 = chk_off, m14 = hsub, cntq = iter (0..7), maskq, tmpd
+%macro DWA_FINISH_HALF_AVX2 2 ; dst_reg, ch_off (0, 8, or 16)
+    vcvtps2dq       m8, m8
+    vpslld          m8, m8, 23
+    vpaddd          m3, m3, m8              ; f_approx bits
+
+    vmovdqa         m4, [pd_tiny_lim]
+    vpcmpgtd        m4, m4, m0              ; is_tiny = (ax < 0x39b00000)
+    vmovdqa         m5, [pd_norm_lo]
+    vpcmpgtd        m5, m0, m5              ; ax >= 0x3c500000
+    vmovdqa         m6, [pd_norm_hi]
+    vpcmpgtd        m6, m6, m0              ; ax < 0x40c00000
+    vpand           m5, m5, m6              ; in_normal_range
+
+    vpaddd          m6, m3, m13             ; f_approx + chk_off
+    vpand           m6, m6, [pd_1fff]
+    vmovdqa         m7, [pd_17]
+    vpcmpgtd        m6, m7, m6              ; near_bndry = (chk <= 16)
+    vpandn          m6, m6, m5              ; safe_normal = in_normal_range & ~near_bndry
+    vpor            m5, m4, m6              ; safe = is_tiny | safe_normal
+    vmovmskps       tmpd, m5
+    xor             tmpd, 0xff              ; fail mask (bit i = 1 -> needs fixup)
+    mov             byte [maskq + cntq + %2], tmpb
+
+    vpsubd          m3, m3, m14             ; f_approx - 0x38000000 + bias
+    vpsrld          m3, m3, 13
+    vpandn          m3, m4, m3              ; zero magnitude if is_tiny
+    vpsrld          m1, m1, 16              ; sign16
+    vpor            m3, m3, m1
+    vextracti128    xm4, m3, 1
+    vpackusdw       xm3, xm3, xm4
+    vmovdqu         [%1], xm3
+%endmacro
+
+INIT_YMM avx2
+; void ff_dwa_csc_to_linear_float_avx2(float *dr, float *dg, float *db,
+;                                      const float *y, const float *u, const float *v);
+cglobal dwa_csc_to_linear_float, 6,7,13, dr, dg, db, y, u, v, cnt
+    vpxor           m9, m9, m9
+    xor             cntd, cntd
+.loop:
+    vmovups         m10, [yq + cntq]
+    vmovups         m11, [uq + cntq]
+    vmovups         m12, [vq + cntq]
+
+    ; R = y + 1.5747f * v (strict non-FMA)
+    vmulps          m0, m12, [pf_csc_r]
+    vaddps          m0, m10, m0
+    DWA_TO_LINEAR_CORE_AVX2
+    DWA_FINISH_FLOAT_AVX2 [drq + cntq]
+
+    ; G = (y - 0.1873f * u) - 0.4682f * v (strict non-FMA)
+    vmulps          m0, m11, [pf_csc_gu]
+    vsubps          m0, m10, m0
+    vmulps          m1, m12, [pf_csc_gv]
+    vsubps          m0, m0, m1
+    DWA_TO_LINEAR_CORE_AVX2
+    DWA_FINISH_FLOAT_AVX2 [dgq + cntq]
+
+    ; B = y + 1.8556f * u (strict non-FMA)
+    vmulps          m0, m11, [pf_csc_b]
+    vaddps          m0, m10, m0
+    DWA_TO_LINEAR_CORE_AVX2
+    DWA_FINISH_FLOAT_AVX2 [dbq + cntq]
+
+    add             cntq, 32
+    cmp             cntq, 256
+    jl .loop
+    RET
+
+; uint64_t ff_dwa_csc_to_linear_half_core_avx2(uint16_t *dr, uint16_t *dg, uint16_t *db,
+;                                              const float *y, const float *u, const float *v,
+;                                              uint64_t mask[3], int mode_rne);
+cglobal dwa_csc_to_linear_half_core, 8,10,15, dr, dg, db, y, u, v, mask, mode, cnt, tmp
+    vpxor           m9, m9, m9
+    test            moded, moded
+    jnz .rne
+    vmovdqa         m13, [pd_chk_trunc]
+    vmovdqa         m14, [pd_hsub_trunc]
+    jmp .start
+.rne:
+    vmovdqa         m13, [pd_chk_rne]
+    vmovdqa         m14, [pd_hsub_rne]
+.start:
+    xor             cntd, cntd
+.loop:
+    vmovups         m10, [yq]
+    vmovups         m11, [uq]
+    vmovups         m12, [vq]
+
+    ; R = y + 1.5747f * v (strict non-FMA)
+    vmulps          m0, m12, [pf_csc_r]
+    vaddps          m0, m10, m0
+    DWA_TO_LINEAR_CORE_AVX2
+    DWA_FINISH_HALF_AVX2 drq, 0
+
+    ; G = (y - 0.1873f * u) - 0.4682f * v (strict non-FMA)
+    vmulps          m0, m11, [pf_csc_gu]
+    vsubps          m0, m10, m0
+    vmulps          m1, m12, [pf_csc_gv]
+    vsubps          m0, m0, m1
+    DWA_TO_LINEAR_CORE_AVX2
+    DWA_FINISH_HALF_AVX2 dgq, 8
+
+    ; B = y + 1.8556f * u (strict non-FMA)
+    vmulps          m0, m11, [pf_csc_b]
+    vaddps          m0, m10, m0
+    DWA_TO_LINEAR_CORE_AVX2
+    DWA_FINISH_HALF_AVX2 dbq, 16
+
+    add             yq, 32
+    add             uq, 32
+    add             vq, 32
+    add             drq, 16
+    add             dgq, 16
+    add             dbq, 16
+    inc             cntq
+    cmp             cntq, 8
+    jl .loop
+
+    mov             cntq, [maskq]
+    or              cntq, [maskq + 8]
+    or              cntq, [maskq + 16]
+    mov             rax, cntq
+    RET
+%endif
+
+;------------------------------------------------------------------------------
 ; AVX-512 kernels: ff_exr_reorder_and_predict_avx512, ff_exr_float_to_half_avx512
 ;------------------------------------------------------------------------------
 
@@ -1108,5 +1720,249 @@ cglobal exr_float_to_half, 3,4,4, dst, src, n, tmp
     vmovups         m0{k1}{z}, [srcq]
     vcvtps2ph       [dstq]{k1}, m0, 0x00
 .done:
+    RET
+
+;------------------------------------------------------------------------------
+; void ff_exr_half_to_float_avx512(float *dst, const uint16_t *src, ptrdiff_t n);
+;------------------------------------------------------------------------------
+
+cglobal exr_half_to_float, 3,4,4, dst, src, n, tmp
+    cmp             nq, 64
+    jl .loop16_check
+.loop64:
+    vcvtph2ps       m0, [srcq     ]
+    vcvtph2ps       m1, [srcq + 32]
+    vcvtph2ps       m2, [srcq + 64]
+    vcvtph2ps       m3, [srcq + 96]
+    vmovups         [dstq      ], m0
+    vmovups         [dstq +  64], m1
+    vmovups         [dstq + 128], m2
+    vmovups         [dstq + 192], m3
+    add             srcq, 128
+    add             dstq, 256
+    sub             nq, 64
+    cmp             nq, 64
+    jge .loop64
+.loop16_check:
+    cmp             nq, 16
+    jl .tail
+.loop16:
+    vcvtph2ps       m0, [srcq]
+    vmovups         [dstq], m0
+    add             srcq, 32
+    add             dstq, 64
+    sub             nq, 16
+    cmp             nq, 16
+    jge .loop16
+.tail:
+    test            nq, nq
+    jle .done
+    lea             tmpq, [pw_mask16]
+    kmovw           k1, word [tmpq + nq*2]
+    vcvtph2ps       m0{k1}{z}, [srcq]
+    vmovups         [dstq]{k1}, m0
+.done:
+    RET
+
+;------------------------------------------------------------------------------
+; Fused DWAA/DWAB CSC + to_linear (AVX-512F)
+;------------------------------------------------------------------------------
+
+; Input: m0 = x, m9 = 0.0f
+; Output: m0 = |x|, m1 = sign, m3 = exp2(frac), m8 = k_f
+; Clobbers: m2, m4, m5, m6, m7, k1, k2
+%macro DWA_TO_LINEAR_CORE_AVX512 0
+    vcmpps          k1, m0, m9, 0x1a        ; NGT_UQ: !(x > 0)
+    vpbroadcastd    m1{k1}{z}, dword [pd_sign]
+    vpandd          m0, m0, [pd_abs]{1to16} ; ax = |x|
+    vcmpps          k2, m0, [pf_one]{1to16}, 0x16 ; NLE_UQ: !(ax <= 1.0f)
+
+    ; Branch 1 (ax <= 1.0f)
+    vpsubd          m3, m0, [pd_sqrt05]{1to16}
+    vpsrad          m3, m3, 23              ; ei
+    vpslld          m4, m3, 23
+    vpsubd          m4, m0, m4              ; mi
+    vsubps          m4, m4, [pf_one]{1to16} ; f = m - 1.0f
+    vcvtdq2ps       m3, m3                  ; ef
+
+    vbroadcastss    m5, [pf_cl8]
+    vfmadd213ps     m5, m4, [pf_cl7]{1to16}
+    vfmadd213ps     m5, m4, [pf_cl6]{1to16}
+    vfmadd213ps     m5, m4, [pf_cl5]{1to16}
+    vfmadd213ps     m5, m4, [pf_cl4]{1to16}
+    vfmadd213ps     m5, m4, [pf_cl3]{1to16}
+    vfmadd213ps     m5, m4, [pf_cl2]{1to16}
+    vfmadd213ps     m5, m4, [pf_cl1]{1to16}
+    vfmadd213ps     m5, m4, [pf_cl0]{1to16}
+    vmulps          m5, m5, m4              ; q
+
+    vbroadcastss    m6, [pf_2p2]
+    vmulps          m7, m3, m6              ; p_hi = ef * 2.2f
+    vfmsub213ps     m3, m6, m7              ; p_lo = fma(ef, 2.2f, -p_hi)
+    vrndscaleps     m8, m7, 0x08            ; k1
+    vsubps          m7, m7, m8
+    vaddps          m5, m5, m3
+    vaddps          m7, m7, m5              ; r_lo
+    vrndscaleps     m4, m7, 0x08            ; k2
+    vsubps          m7, m7, m4              ; frac_lo
+    vaddps          m8, m8, m4              ; k_lo
+
+    ; Branch 2 (ax > 1.0f or NaN)
+    vsubps          m3, m0, [pf_one]{1to16} ; d = ax - 1.0f
+    vbroadcastss    m4, [pf_48]
+    vminps          m3, m4, m3              ; min(48.0f, d) (preserves NaN!)
+    vbroadcastss    m5, [pf_khi]
+    vmulps          m4, m3, m5              ; p_hi = d * K_hi
+    vmovaps         m6, m3
+    vfmsub213ps     m6, m5, m4              ; p_err
+    vfmadd231ps     m6, m3, [pf_klo]{1to16} ; p_lo
+    vrndscaleps     m5, m4, 0x08            ; k1
+    vsubps          m4, m4, m5
+    vaddps          m4, m4, m6              ; r_hi
+    vrndscaleps     m6, m4, 0x08            ; k2
+    vsubps          m4, m4, m6              ; frac_hi
+    vaddps          m5, m5, m6              ; k_hi
+
+    ; Select branch via k2
+    vblendmps       m7{k2}, m7, m4          ; frac
+    vblendmps       m8{k2}, m8, m5          ; k_f
+
+    ; Shared exp2(frac), degree 6
+    vbroadcastss    m3, [pf_ce5]
+    vfmadd213ps     m3, m7, [pf_ce4]{1to16}
+    vfmadd213ps     m3, m7, [pf_ce3]{1to16}
+    vfmadd213ps     m3, m7, [pf_ce2]{1to16}
+    vfmadd213ps     m3, m7, [pf_ce1]{1to16}
+    vfmadd213ps     m3, m7, [pf_ce0]{1to16}
+    vfmadd213ps     m3, m7, [pf_one]{1to16} ; m = exp2(frac)
+%endmacro
+
+%macro DWA_FINISH_FLOAT_AVX512 1 ; dst_mem
+    vcvtps2dq       m8, m8
+    vpmaxsd         m8, m8, [pd_m150]{1to16}
+    vpminsd         m8, m8, [pd_p150]{1to16}
+    vpsrad          m4, m8, 1
+    vpsubd          m5, m8, m4
+    vpaddd          m4, m4, [pd_127]{1to16}
+    vpaddd          m5, m5, [pd_127]{1to16}
+    vpslld          m4, m4, 23
+    vpslld          m5, m5, 23
+    vmulps          m3, m3, m4
+    vmulps          m3, m3, m5
+    vpord           m3, m3, m1
+    vmovups         %1, m3
+%endmacro
+
+%macro DWA_FINISH_HALF_AVX512 2 ; dst_reg, ch_off (0, 8, or 16)
+    vcvtps2dq       m8, m8
+    vpslld          m8, m8, 23
+    vpaddd          m3, m3, m8              ; f_approx bits
+
+    vpcmpd          k3, m0, [pd_tiny_lim]{1to16}, 1 ; is_tiny: ax < 0x39b00000
+    vpcmpd          k4, m0, [pd_norm_lo]{1to16},  6 ; ax >= 0x3c500000
+    vpcmpd          k5, m0, [pd_norm_hi]{1to16},  1 ; ax < 0x40c00000
+    kandw           k4, k4, k5                      ; in_normal_range
+
+    vpaddd          m6, m3, m13                     ; f_approx + chk_off
+    vpandd          m6, m6, [pd_1fff]{1to16}
+    vpcmpd          k5, m6, [pd_17]{1to16},       1 ; near_bndry: chk < 17
+    kandnw          k4, k5, k4                      ; safe_normal = ~near_bndry & in_normal_range
+    korw            k4, k3, k4                      ; safe = is_tiny | safe_normal
+    knotw           k4, k4                          ; fail = ~safe
+    kmovw           [maskq + cntq*2 + %2], k4
+
+    vpsubd          m3, m3, m14
+    vpsrld          m3, m3, 13
+    knotw           k3, k3                          ; ~is_tiny
+    vmovdqa32       m3{k3}{z}, m3                   ; zero if is_tiny
+    vpsrld          m1, m1, 16                      ; sign16
+    vpord           m3, m3, m1
+    vpmovdw         [%1], m3
+%endmacro
+
+cglobal dwa_csc_to_linear_float, 6,7,13, dr, dg, db, y, u, v, cnt
+    vpxord          m9, m9, m9
+    xor             cntd, cntd
+.loop:
+    vmovups         m10, [yq + cntq]
+    vmovups         m11, [uq + cntq]
+    vmovups         m12, [vq + cntq]
+
+    ; R = y + 1.5747f * v (strict non-FMA)
+    vmulps          m0, m12, [pf_csc_r]{1to16}
+    vaddps          m0, m10, m0
+    DWA_TO_LINEAR_CORE_AVX512
+    DWA_FINISH_FLOAT_AVX512 [drq + cntq]
+
+    ; G = (y - 0.1873f * u) - 0.4682f * v (strict non-FMA)
+    vmulps          m0, m11, [pf_csc_gu]{1to16}
+    vsubps          m0, m10, m0
+    vmulps          m1, m12, [pf_csc_gv]{1to16}
+    vsubps          m0, m0, m1
+    DWA_TO_LINEAR_CORE_AVX512
+    DWA_FINISH_FLOAT_AVX512 [dgq + cntq]
+
+    ; B = y + 1.8556f * u (strict non-FMA)
+    vmulps          m0, m11, [pf_csc_b]{1to16}
+    vaddps          m0, m10, m0
+    DWA_TO_LINEAR_CORE_AVX512
+    DWA_FINISH_FLOAT_AVX512 [dbq + cntq]
+
+    add             cntq, 64
+    cmp             cntq, 256
+    jl .loop
+    RET
+
+cglobal dwa_csc_to_linear_half_core, 8,9,15, dr, dg, db, y, u, v, mask, mode, cnt
+    vpxord          m9, m9, m9
+    test            moded, moded
+    jnz .rne
+    vpbroadcastd    m13, dword [pd_chk_trunc]
+    vpbroadcastd    m14, dword [pd_hsub_trunc]
+    jmp .start
+.rne:
+    vpbroadcastd    m13, dword [pd_chk_rne]
+    vpbroadcastd    m14, dword [pd_hsub_rne]
+.start:
+    xor             cntd, cntd
+.loop:
+    vmovups         m10, [yq]
+    vmovups         m11, [uq]
+    vmovups         m12, [vq]
+
+    ; R = y + 1.5747f * v (strict non-FMA)
+    vmulps          m0, m12, [pf_csc_r]{1to16}
+    vaddps          m0, m10, m0
+    DWA_TO_LINEAR_CORE_AVX512
+    DWA_FINISH_HALF_AVX512 drq, 0
+
+    ; G = (y - 0.1873f * u) - 0.4682f * v (strict non-FMA)
+    vmulps          m0, m11, [pf_csc_gu]{1to16}
+    vsubps          m0, m10, m0
+    vmulps          m1, m12, [pf_csc_gv]{1to16}
+    vsubps          m0, m0, m1
+    DWA_TO_LINEAR_CORE_AVX512
+    DWA_FINISH_HALF_AVX512 dgq, 8
+
+    ; B = y + 1.8556f * u (strict non-FMA)
+    vmulps          m0, m11, [pf_csc_b]{1to16}
+    vaddps          m0, m10, m0
+    DWA_TO_LINEAR_CORE_AVX512
+    DWA_FINISH_HALF_AVX512 dbq, 16
+
+    add             yq, 64
+    add             uq, 64
+    add             vq, 64
+    add             drq, 32
+    add             dgq, 32
+    add             dbq, 32
+    inc             cntq
+    cmp             cntq, 4
+    jl .loop
+
+    mov             cntq, [maskq]
+    or              cntq, [maskq + 8]
+    or              cntq, [maskq + 16]
+    mov             rax, cntq
     RET
 %endif

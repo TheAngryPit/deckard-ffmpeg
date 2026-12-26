@@ -98,19 +98,18 @@ static void check_yuv2yuv(void)
                     int ss_w = !!fmt, ss_h = fmt == 2;
                     int y_src_stride = W << !!idepth, y_dst_stride = W << !!odepth;
                     int uv_src_stride = y_src_stride >> ss_w, uv_dst_stride = y_dst_stride >> ss_w;
+                    const ptrdiff_t dst_strides[3] = { y_dst_stride, uv_dst_stride, uv_dst_stride };
+                    const ptrdiff_t src_strides[3] = { y_src_stride, uv_src_stride, uv_src_stride };
 
                     randomize_buffers();
-                    call_ref(dst0, (ptrdiff_t[3]) { y_dst_stride, uv_dst_stride, uv_dst_stride },
-                             src, (ptrdiff_t[3]) { y_src_stride, uv_src_stride, uv_src_stride },
-                             W, H, coeff, offset);
-                    call_new(dst1, (ptrdiff_t[3]) { y_dst_stride, uv_dst_stride, uv_dst_stride },
-                             src, (ptrdiff_t[3]) { y_src_stride, uv_src_stride, uv_src_stride },
-                             W, H, coeff, offset);
+                    call_ref(dst0, dst_strides, src, src_strides, W, H, coeff, offset);
+                    call_new(dst1, dst_strides, src, src_strides, W, H, coeff, offset);
                     if (memcmp(dst0[0], dst1[0], y_dst_stride * H) ||
                         memcmp(dst0[1], dst1[1], uv_dst_stride * H >> ss_h) ||
                         memcmp(dst0[2], dst1[2], uv_dst_stride * H >> ss_h)) {
                         fail();
                     }
+                    bench_new(dst1, dst_strides, src, src_strides, W, H, coeff, offset);
                 }
             }
         }
@@ -161,19 +160,17 @@ static void check_yuv2rgb(void)
                 int ss_w = !!fmt, ss_h = fmt == 2;
                 int y_src_stride = W << !!idepth;
                 int uv_src_stride = y_src_stride >> ss_w;
+                const ptrdiff_t src_strides[3] = { y_src_stride, uv_src_stride, uv_src_stride };
 
                 randomize_buffers();
-                call_ref(dst0, W, src,
-                         (ptrdiff_t[3]) { y_src_stride, uv_src_stride, uv_src_stride },
-                         W, H, coeff, offset);
-                call_new(dst1, W, src,
-                         (ptrdiff_t[3]) { y_src_stride, uv_src_stride, uv_src_stride },
-                         W, H, coeff, offset);
+                call_ref(dst0, W, src, src_strides, W, H, coeff, offset);
+                call_new(dst1, W, src, src_strides, W, H, coeff, offset);
                 if (memcmp(dst0[0], dst1[0], W * H * sizeof(int16_t)) ||
                     memcmp(dst0[1], dst1[1], W * H * sizeof(int16_t)) ||
                     memcmp(dst0[2], dst1[2], W * H * sizeof(int16_t))) {
                     fail();
                 }
+                bench_new(dst1, W, src, src_strides, W, H, coeff, offset);
             }
         }
     }
@@ -242,17 +239,17 @@ static void check_rgb2yuv(void)
                 int ss_w = !!fmt, ss_h = fmt == 2;
                 int y_dst_stride = W << !!odepth;
                 int uv_dst_stride = y_dst_stride >> ss_w;
+                const ptrdiff_t dst_strides[3] = { y_dst_stride, uv_dst_stride, uv_dst_stride };
 
                 randomize_buffers();
-                call_ref(dst0, (ptrdiff_t[3]) { y_dst_stride, uv_dst_stride, uv_dst_stride },
-                         src, W, W, H, coeff, offset);
-                call_new(dst1, (ptrdiff_t[3]) { y_dst_stride, uv_dst_stride, uv_dst_stride },
-                         src, W, W, H, coeff, offset);
+                call_ref(dst0, dst_strides, src, W, W, H, coeff, offset);
+                call_new(dst1, dst_strides, src, W, W, H, coeff, offset);
                 if (memcmp(dst0[0], dst1[0], H * y_dst_stride) ||
                     memcmp(dst0[1], dst1[1], H * uv_dst_stride >> ss_h) ||
                     memcmp(dst0[2], dst1[2], H * uv_dst_stride >> ss_h)) {
                     fail();
                 }
+                bench_new(dst1, dst_strides, src, W, W, H, coeff, offset);
             }
         }
     }
@@ -301,9 +298,70 @@ static void check_multiply3x3(void)
             memcmp(dst0[2], dst1[2], H * W * sizeof(*dst0_v))) {
             fail();
         }
+        bench_new(dst1, W, W, H, coeff);
     }
 
     report("multiply3x3");
+}
+
+static void check_apply_lut(void)
+{
+    static const int test_widths[] = { 1, 7, 8, 9, 15, 16, 17, 31, 33, W };
+    static const int16_t edge_vals[] = {
+        -32768, -4096, -2049, -2048, -2047, -1, 0, 1,
+         16384, 28672, 30718, 30719, 30720, 32767
+    };
+    declare_func(void, int16_t *buf[3], ptrdiff_t stride,
+                 int w, int h, const int16_t *lut);
+    ColorSpaceDSPContext dsp;
+    LOCAL_ALIGNED_32(int16_t, dst0_y, [W * H]);
+    LOCAL_ALIGNED_32(int16_t, dst0_u, [W * H]);
+    LOCAL_ALIGNED_32(int16_t, dst0_v, [W * H]);
+    LOCAL_ALIGNED_32(int16_t, dst1_y, [W * H]);
+    LOCAL_ALIGNED_32(int16_t, dst1_u, [W * H]);
+    LOCAL_ALIGNED_32(int16_t, dst1_v, [W * H]);
+    LOCAL_ALIGNED_32(int16_t, lut,    [32768]);
+    int16_t *dst0[3] = { dst0_y, dst0_u, dst0_v };
+    int16_t *dst1[3] = { dst1_y, dst1_u, dst1_v };
+
+    ff_colorspacedsp_init(&dsp);
+
+    for (int i = 0; i < 32768; i++)
+        lut[i] = (int16_t)(rnd() & 0xFFFF);
+    lut[0]     = -12345;
+    lut[32767] =  23456;
+
+    if (check_func(dsp.apply_lut, "ff_colorspacedsp_apply_lut")) {
+        for (size_t wi = 0; wi < FF_ARRAY_ELEMS(test_widths); wi++) {
+            const int w = test_widths[wi];
+            const int h = (w == W) ? H : 8;
+
+            for (int p = 0; p < 3; p++) {
+                for (int i = 0; i < W * h; i++)
+                    dst0[p][i] = (int16_t)(rnd() & 0xFFFF);
+                for (int k = 0; k < (int)FF_ARRAY_ELEMS(edge_vals) && k < w; k++)
+                    dst0[p][k] = edge_vals[k];
+                memcpy(dst1[p], dst0[p], W * h * sizeof(int16_t));
+            }
+
+            call_ref(dst0, W, w, h, lut);
+            call_new(dst1, W, w, h, lut);
+            if (memcmp(dst0[0], dst1[0], W * h * sizeof(int16_t)) ||
+                memcmp(dst0[1], dst1[1], W * h * sizeof(int16_t)) ||
+                memcmp(dst0[2], dst1[2], W * h * sizeof(int16_t))) {
+                fail();
+                break;
+            }
+        }
+
+        for (int p = 0; p < 3; p++) {
+            for (int i = 0; i < W * H; i++)
+                dst1[p][i] = (int16_t)(rnd() & 0xFFFF);
+        }
+        bench_new(dst1, W, W, H, lut);
+    }
+
+    report("apply_lut");
 }
 
 void checkasm_check_colorspace(void)
@@ -312,4 +370,5 @@ void checkasm_check_colorspace(void)
     check_yuv2rgb();
     check_rgb2yuv();
     check_multiply3x3();
+    check_apply_lut();
 }

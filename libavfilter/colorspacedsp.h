@@ -73,11 +73,16 @@ typedef struct ColorSpaceDSPContext {
      * (our internal data format) */
     void (*multiply3x3)(int16_t *data[3], ptrdiff_t stride,
                         int w, int h, const int16_t m[3][3][8]);
+
+    /* In-place 15-bit LUT lookup across all 3 intermediate RGB planes */
+    void (*apply_lut)(int16_t *buf[3], ptrdiff_t stride,
+                      int w, int h, const int16_t *lut);
 } ColorSpaceDSPContext;
 
 void ff_colorspacedsp_init(ColorSpaceDSPContext *dsp);
 
 /* internal */
 void ff_colorspacedsp_x86_init(ColorSpaceDSPContext *dsp);
+void ff_colorspacedsp_aarch64_init(ColorSpaceDSPContext *dsp);
 
 #endif /* AVFILTER_COLORSPACEDSP_H */

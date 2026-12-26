@@ -99,6 +99,23 @@ static void multiply3x3_c(int16_t *buf[3], ptrdiff_t stride,
     }
 }
 
+static void apply_lut_c(int16_t *buf[3], ptrdiff_t stride,
+                        int w, int h, const int16_t *lut)
+{
+    int y, x, n;
+
+    for (n = 0; n < 3; n++) {
+        int16_t *data = buf[n];
+
+        for (y = 0; y < h; y++) {
+            for (x = 0; x < w; x++)
+                data[x] = lut[av_clip_uintp2(2048 + data[x], 15)];
+
+            data += stride;
+        }
+    }
+}
+
 void ff_colorspacedsp_init(ColorSpaceDSPContext *dsp)
 {
 #define init_yuv2rgb_fn(bit) \
@@ -142,8 +159,11 @@ void ff_colorspacedsp_init(ColorSpaceDSPContext *dsp)
     init_yuv2yuv_fns(12);
 
     dsp->multiply3x3 = multiply3x3_c;
+    dsp->apply_lut   = apply_lut_c;
 
 #if ARCH_X86 && HAVE_X86ASM
     ff_colorspacedsp_x86_init(dsp);
+#elif ARCH_AARCH64
+    ff_colorspacedsp_aarch64_init(dsp);
 #endif
 }

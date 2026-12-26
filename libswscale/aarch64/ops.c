@@ -18,6 +18,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "../lut3d.h"
 #include "../ops_chain.h"
 
 #include "libavutil/avassert.h"
@@ -25,6 +26,15 @@
 #include "libavutil/tree.h"
 
 #include "ops_impl_conv.c"
+
+static_assert(sizeof(v3u16_t) == 6, "v3u16_t size mismatch");
+static_assert(sizeof(v2u16_t) == 4, "v2u16_t size mismatch");
+static_assert(offsetof(SwsLut3D, output) - offsetof(SwsLut3D, input) ==
+              sizeof(((SwsLut3D *) 0)->input),
+              "SwsLut3D output offset mismatch");
+static_assert(offsetof(SwsLut3D, tone_map) - offsetof(SwsLut3D, input) ==
+              sizeof(((SwsLut3D *) 0)->input) + sizeof(((SwsLut3D *) 0)->output),
+              "SwsLut3D tone_map offset mismatch");
 
 /**
  * Check that there is no mismatch for the SwsOpExec/SwsOpImpl offset
@@ -55,9 +65,19 @@ static const struct {
 #undef ENTRY
 };
 
+/* Forward-declare hand-written NEON 3DLUT CPS kernels. */
+extern void ff_sws_lut_3d_static_8_f32_neon(void);
+extern void ff_sws_lut_3d_dynamic_8_f32_neon(void);
+
 /* Look up the exported function pointer for the given parameters. */
 static SwsFuncPtr aarch64_lookup(const SwsAArch64OpImplParams *p)
 {
+    if (p->uop == SWS_UOP_LUT_3D && p->type == SWS_PIXEL_F32 &&
+        p->block_size == 8 && (p->mask == 0x7 || p->mask == 0xf)) {
+        return p->par.lut3d.dynamic ? ff_sws_lut_3d_dynamic_8_f32_neon
+                                    : ff_sws_lut_3d_static_8_f32_neon;
+    }
+
     for (int i = 0; i < FF_ARRAY_ELEMS(ops_entries); i++)
         if (!memcmp(p, &ops_entries[i].params, sizeof(SwsAArch64OpImplParams)))
             return ops_entries[i].func;
@@ -112,6 +132,15 @@ static int aarch64_setup_dither(const SwsUOp *uop, SwsImplResult *res)
     return 0;
 }
 
+static int aarch64_setup_lut3d(const SwsUOp *uop, SwsImplResult *res)
+{
+    const SwsLut3D *lut = uop->data.lut3d;
+    res->priv.ptr     = (void *) av_refstruct_ref_c(lut);
+    res->priv.uptr[1] = (uintptr_t) &lut->input[0][0][0];
+    res->free         = ff_op_priv_unref;
+    return 0;
+}
+
 /*********************************************************************/
 static int aarch64_setup(const SwsUOp *uop, const SwsAArch64OpImplParams *p,
                          SwsImplResult *out)
@@ -146,6 +175,8 @@ static int aarch64_setup(const SwsUOp *uop, const SwsAArch64OpImplParams *p,
         return aarch64_setup_linear(p, uop, out);
     case SWS_UOP_DITHER:
         return aarch64_setup_dither(uop, out);
+    case SWS_UOP_LUT_3D:
+        return aarch64_setup_lut3d(uop, out);
     }
     return 0;
 }

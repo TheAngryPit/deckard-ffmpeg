@@ -33,6 +33,20 @@ align 16
 bias32:    times 4 dd 0x8000 * SWS_FILTER_SCALE
 scale_inv: times 4 dd 0x38800000 ; 1.0f / SWS_FILTER_SCALE
 
+align 4
+lut3d_f_one:      dd 0x3f800000 ; 1.0f
+lut3d_f_tone:     dd 0x3b800080 ; 256.0f / 65535.0f
+lut3d_f_outi:     dd 0x3a800080 ; 64.0f  / 65535.0f
+lut3d_f_outpt:    dd 0x3b000080 ; 128.0f / 65535.0f
+lut3d_f_32768:    dd 0x47000000 ; 32768.0f
+lut3d_f_inv32768: dd 0x38000000 ; 1.0f / 32768.0f
+lut3d_i_64:       dd 64
+lut3d_i_128:      dd 128
+lut3d_i_6:        dd 6
+lut3d_i_390:      dd 390
+lut3d_i_25350:    dd 25350
+lut3d_i_50310:    dd 50310
+
 SECTION .text
 
 ;---------------------------------------------------------
@@ -862,6 +876,137 @@ IF W,   addps mw2, m11
 %endmacro
 
 ;---------------------------------------------------------
+; 3D LUT interpolation (static tetrahedral & dynamic tone_map + trilinear)
+
+%macro LUT3D_STATIC_PAIR 3 ; dst, pair_idx (0..3), shuf_imm
+        vshufps     m12, m0,  m0,  %3
+        mov         tmp1d, [rsp +  0 + 4 * %2]
+        mov         tmp2d, [rsp + 16 + 4 * %2]
+        vmovq       xm8, [tmp0q + tmp1q]
+        vmovq       xm9, [tmp0q + tmp2q]
+        vpunpcklqdq xm8, xm8, xm9
+        vpmovzxwd   m8,  xm8
+        vcvtdq2ps   m8,  m8
+        vmulps      m8,  m8,  m12
+
+        vshufps     m12, m1,  m1,  %3
+        mov         tmp1d, [rsp + 32 + 4 * %2]
+        mov         tmp2d, [rsp + 48 + 4 * %2]
+        vmovq       xm9,  [tmp0q + tmp1q]
+        vmovq       xm10, [tmp0q + tmp2q]
+        vpunpcklqdq xm9, xm9, xm10
+        vpmovzxwd   m9,  xm9
+        vcvtdq2ps   m9,  m9
+        vmulps      m9,  m9,  m12
+        vaddps      m8,  m8,  m9
+
+        vshufps     m12, m2,  m2,  %3
+        mov         tmp1d, [rsp + 64 + 4 * %2]
+        mov         tmp2d, [rsp + 80 + 4 * %2]
+        vmovq       xm9,  [tmp0q + tmp1q]
+        vmovq       xm10, [tmp0q + tmp2q]
+        vpunpcklqdq xm9, xm9, xm10
+        vpmovzxwd   m9,  xm9
+        vcvtdq2ps   m9,  m9
+        vmulps      m9,  m9,  m12
+        vaddps      m8,  m8,  m9
+
+        vshufps     m12, m15, m15, %3
+        mov         tmp1d, [rsp +  96 + 4 * %2]
+        mov         tmp2d, [rsp + 112 + 4 * %2]
+        vmovq       xm9,  [tmp0q + tmp1q]
+        vmovq       xm10, [tmp0q + tmp2q]
+        vpunpcklqdq xm9, xm9, xm10
+        vpmovzxwd   m9,  xm9
+        vcvtdq2ps   m9,  m9
+        vmulps      m9,  m9,  m12
+        vaddps      %1,  m8,  m9
+%endmacro
+
+%macro LUT3D_LOAD_LERP_X 6 ; dst_idx, t1_idx, t2_idx, stack_off, pair_idx, w0_reg
+        mov         tmp1d, [rsp + %4 +  0 + 4 * %5]
+        mov         tmp2d, [rsp + %4 + 16 + 4 * %5]
+        vmovdqu     xm%2, [tmp0q + tmp1q]
+        vmovdqu     xm%3, [tmp0q + tmp2q]
+        vpunpcklqdq xm%1, xm%2, xm%3
+        vpsrldq     xm%2, xm%2, 6
+        vpsrldq     xm%3, xm%3, 6
+        vpunpcklqdq xm%2, xm%2, xm%3
+        vpmovzxwd   m%1,  xm%1
+        vpmovzxwd   m%2,  xm%2
+        vcvtdq2ps   m%1,  m%1
+        vcvtdq2ps   m%2,  m%2
+        vsubps      m%2,  m%2,  m%1
+        vmulps      m%2,  %6,   m%2
+        vaddps      m%1,  m%1,  m%2
+%endmacro
+
+%macro LUT3D_DYNAMIC_PAIR 2 ; pair_idx (0..3), shuf_imm
+        vshufps     m15, m0,  m0,  %2 ; w0_pair
+        vshufps     m14, m1,  m1,  %2 ; w1_pair
+        LUT3D_LOAD_LERP_X  8,  9, 10,  0, %1, m15 ; c00 -> m8
+        LUT3D_LOAD_LERP_X  9, 10, 11, 32, %1, m15 ; c01 -> m9
+        vsubps      m9,  m9,  m8
+        vmulps      m9,  m14, m9
+        vaddps      m13, m8,  m9      ; c0 -> m13
+        LUT3D_LOAD_LERP_X  8,  9, 10, 64, %1, m15 ; c10 -> m8
+        LUT3D_LOAD_LERP_X  9, 10, 11, 96, %1, m15 ; c11 -> m9
+        vsubps      m9,  m9,  m8
+        vmulps      m9,  m14, m9
+        vaddps      m8,  m8,  m9      ; c1 -> m8
+        vshufps     m14, m2,  m2,  %2 ; w2_pair
+        vsubps      m8,  m8,  m13
+        vmulps      m8,  m14, m8
+        vaddps      m8,  m13, m8      ; out_pair -> m8
+    %if %1 < 3
+        vmovups     [rsp + 128 + 32 * %1], m8
+    %endif
+%endmacro
+
+%macro LUT3D_TONEMAP_LOAD_PAIR 2 ; dst, pair_idx
+        mov         tmp1d, [rsp +  0 + 4 * %2]
+        mov         tmp2d, [rsp + 16 + 4 * %2]
+        vmovq       xm9,  [tmp0q + tmp1q]
+        vmovq       xm10, [tmp0q + tmp2q]
+        vpunpcklqdq xm9,  xm9, xm10
+        vpmovzxwd   m9,   xm9
+        vcvtdq2ps   %1,   m9
+%endmacro
+
+%macro LUT_3D 1 ; dynamic
+        mov     tmp0q, [implq + SwsOpImpl.priv + 8] ; &lut3d->input[0][0][0]
+    %if %1
+        call    lut3d_dynamic_8px_avx2
+    %else
+        call    lut3d_static_8px_avx2
+    %endif
+        vmovaps m8,  m0
+        vmovaps m9,  m1
+        vmovaps m10, m2
+        vmovaps m0,  m4
+        vmovaps m1,  m5
+        vmovaps m2,  m6
+        vmovaps m4,  m8
+        vmovaps m5,  m9
+        vmovaps m6,  m10
+    %if %1
+        call    lut3d_dynamic_8px_avx2
+    %else
+        call    lut3d_static_8px_avx2
+    %endif
+        vmovaps m8,  m0
+        vmovaps m9,  m1
+        vmovaps m10, m2
+        vmovaps m0,  m4
+        vmovaps m1,  m5
+        vmovaps m2,  m6
+        vmovaps m4,  m8
+        vmovaps m5,  m9
+        vmovaps m6,  m10
+        CONTINUE
+%endmacro
+
+;---------------------------------------------------------
 ; Instantiate above macros to generate all uop kernels
 
 %macro decl_filter_ops 1 ; type
@@ -884,10 +1029,216 @@ IF W,   addps mw2, m11
     DECL_%1_LINEAR          (LINEAR)
     DECL_%1_LINEAR_FMA      (LINEAR_FMA)
     DECL_%1_DITHER          (DITHER)
+    DECL_%1_LUT_3D          (LUT_3D)
 %endmacro
 
 INIT_YMM avx2
 %assign V2 1
+
+; Internal 8-pixel 3DLUT helpers (called from LUT_3D, preserve m3..m7 and tmp0q)
+ALIGN 16
+lut3d_static_8px_avx2:
+        sub          rsp, 128
+        vcvttps2dq   m8,  m0                ; r_base
+        vcvttps2dq   m9,  m1                ; g_base
+        vcvttps2dq   m10, m2                ; b_base
+        vcvtdq2ps    m11, m8
+        vsubps       m0,  m0, m11           ; f0
+        vcvtdq2ps    m11, m9
+        vsubps       m1,  m1, m11           ; f1
+        vcvtdq2ps    m11, m10
+        vsubps       m2,  m2, m11           ; f2
+
+        ; A0 = ((b_base * 65 + g_base) * 65 + r_base) * 6
+        vpslld       m15, m10, 6
+        vpaddd       m15, m15, m10
+        vpaddd       m15, m15, m9
+        vpslld       m11, m15, 6
+        vpaddd       m15, m15, m11
+        vpaddd       m15, m15, m8
+        vpslld       m11, m15, 2
+        vpslld       m15, m15, 1
+        vpaddd       m15, m15, m11
+        vmovdqu      [rsp + 0], m15
+
+        ; off0, off1, off2
+        vpbroadcastd m11, [lut3d_i_64]
+        vpcmpgtd     m8,  m11, m8
+        vpcmpgtd     m9,  m11, m9
+        vpcmpgtd     m10, m11, m10
+        vpbroadcastd m12, [lut3d_i_6]
+        vpbroadcastd m13, [lut3d_i_390]
+        vpbroadcastd m14, [lut3d_i_25350]
+        vpand        m8,  m8,  m12
+        vpand        m9,  m9,  m13
+        vpand        m10, m10, m14
+
+        ; 3-step branchless sort network descending by (f0, f1, f2)
+        vcmpltps     m11, m0,  m1
+        vblendvps    m12, m0,  m1,  m11
+        vblendvps    m1,  m1,  m0,  m11
+        vmovaps      m0,  m12
+        vblendvps    m12, m8,  m9,  m11
+        vblendvps    m9,  m9,  m8,  m11
+        vmovaps      m8,  m12
+
+        vcmpltps     m11, m0,  m2
+        vblendvps    m12, m0,  m2,  m11
+        vblendvps    m2,  m2,  m0,  m11
+        vmovaps      m0,  m12
+        vblendvps    m12, m8,  m10, m11
+        vblendvps    m10, m10, m8,  m11
+        vmovaps      m8,  m12
+
+        vcmpltps     m11, m1,  m2
+        vblendvps    m12, m1,  m2,  m11
+        vblendvps    m2,  m2,  m1,  m11
+        vmovaps      m1,  m12
+        vblendvps    m12, m9,  m10, m11
+        vblendvps    m10, m10, m9,  m11
+        vmovaps      m9,  m12
+
+        ; Store A1, A2, A3 and compute weights w0..w3 in m0, m1, m2, m15
+        vpaddd       m15, m15, m8
+        vmovdqu      [rsp + 32], m15
+        vpaddd       m15, m15, m9
+        vmovdqu      [rsp + 64], m15
+        vpaddd       m15, m15, m10
+        vmovdqu      [rsp + 96], m15
+
+        vbroadcastss m11, [lut3d_f_one]
+        vmovaps      m15, m2                ; w3 = f2
+        vsubps       m2,  m1,  m2           ; w2 = f1 - f2
+        vsubps       m1,  m0,  m1           ; w1 = f0 - f1
+        vsubps       m0,  m11, m0           ; w0 = 1.0f - f0
+
+        LUT3D_STATIC_PAIR m11, 0, 0x00
+        LUT3D_STATIC_PAIR m13, 1, 0x55
+        LUT3D_STATIC_PAIR m14, 2, 0xaa
+        LUT3D_STATIC_PAIR m8,  3, 0xff
+
+        ; Dual-lane 4x3 transpose into planar m0 (R), m1 (G), m2 (B)
+        vunpcklps    m9,  m11, m13
+        vunpckhps    m10, m11, m13
+        vunpcklps    m12, m14, m8
+        vunpckhps    m15, m14, m8
+        vshufps      m0,  m9,  m12, 0x44
+        vshufps      m1,  m9,  m12, 0xee
+        vshufps      m2,  m10, m15, 0x44
+        add          rsp, 128
+        ret
+
+ALIGN 16
+lut3d_dynamic_8px_avx2:
+        call         lut3d_static_8px_avx2
+        sub          rsp, 224
+
+        ; Tone mapping LUT lookup & linear interpolation
+        vbroadcastss m8,  [lut3d_f_tone]
+        vmulps       m8,  m0,  m8
+        vcvttps2dq   m9,  m8
+        vcvtdq2ps    m10, m9
+        vsubps       m0,  m8,  m10          ; If
+        vpslld       m9,  m9,  2
+        vmovdqu      [rsp + 0], m9          ; Ix * 4
+
+        add          tmp0q, 8137740         ; &lut3d->tone_map[0]
+        LUT3D_TONEMAP_LOAD_PAIR m11, 0
+        LUT3D_TONEMAP_LOAD_PAIR m13, 1
+        LUT3D_TONEMAP_LOAD_PAIR m14, 2
+        LUT3D_TONEMAP_LOAD_PAIR m8,  3
+
+        vunpcklps    m15, m11, m13
+        vunpckhps    m11, m11, m13
+        vunpcklps    m13, m14, m8
+        vunpckhps    m14, m14, m8
+        vshufps      m8,  m15, m13, 0x44    ; a.x
+        vshufps      m9,  m15, m13, 0xee    ; a.y
+        vshufps      m10, m11, m14, 0x44    ; b.x
+        vshufps      m12, m11, m14, 0xee    ; b.y
+
+        vsubps       m12, m12, m9
+        vmulps       m12, m0,  m12
+        vaddps       m9,  m9,  m12          ; k
+        vbroadcastss m13, [lut3d_f_32768]
+        vsubps       m13, m13, m9           ; bias = 32768.0f - k
+        vbroadcastss m14, [lut3d_f_inv32768]
+        vmulps       m9,  m9,  m14          ; scale = k / 32768.0f
+
+        vsubps       m10, m10, m8
+        vmulps       m10, m0,  m10
+        vaddps       m0,  m8,  m10          ; rgb.x
+        vmulps       m1,  m9,  m1
+        vaddps       m1,  m13, m1           ; rgb.y
+        vmulps       m2,  m9,  m2
+        vaddps       m2,  m13, m2           ; rgb.z
+
+        vbroadcastss m8,  [lut3d_f_outi]
+        vbroadcastss m9,  [lut3d_f_outpt]
+        vmulps       m0,  m0,  m8
+        vmulps       m1,  m1,  m9
+        vmulps       m2,  m2,  m9
+
+        ; Output 3DLUT trilinear interpolation (129x129x65)
+        sub          tmp0q, 6489990         ; &lut3d->output[0][0][0]
+        vcvttps2dq   m8,  m0                ; lo0
+        vcvttps2dq   m9,  m1                ; lo1
+        vcvttps2dq   m10, m2                ; lo2
+        vcvtdq2ps    m11, m8
+        vsubps       m0,  m0,  m11          ; w0
+        vpbroadcastd m11, [lut3d_i_64]
+        vpcmpgtd     m11, m11, m8           ; lo0 < 64
+        vandps       m0,  m0,  m11          ; zero w0 when lo0 == 64 (exact clamp)
+        vcvtdq2ps    m11, m9
+        vsubps       m1,  m1,  m11          ; w1
+        vcvtdq2ps    m11, m10
+        vsubps       m2,  m2,  m11          ; w2
+
+        ; P00 = ((lo2 * 129 + lo1) * 65 + lo0) * 6
+        vpslld       m15, m10, 7
+        vpaddd       m15, m15, m10
+        vpaddd       m15, m15, m9
+        vpslld       m11, m15, 6
+        vpaddd       m15, m15, m11
+        vpaddd       m15, m15, m8
+        vpslld       m11, m15, 2
+        vpslld       m15, m15, 1
+        vpaddd       m15, m15, m11
+        vmovdqu      [rsp + 0], m15
+
+        vpbroadcastd m11, [lut3d_i_128]
+        vpcmpgtd     m9,  m11, m9
+        vpcmpgtd     m10, m11, m10
+        vpbroadcastd m12, [lut3d_i_390]
+        vpbroadcastd m13, [lut3d_i_50310]
+        vpand        m9,  m9,  m12          ; d1
+        vpand        m10, m10, m13          ; d2
+        vpaddd       m12, m15, m9
+        vmovdqu      [rsp + 32], m12        ; P01
+        vpaddd       m13, m15, m10
+        vmovdqu      [rsp + 64], m13        ; P10
+        vpaddd       m12, m12, m10
+        vmovdqu      [rsp + 96], m12        ; P11
+
+        LUT3D_DYNAMIC_PAIR 0, 0x00
+        LUT3D_DYNAMIC_PAIR 1, 0x55
+        LUT3D_DYNAMIC_PAIR 2, 0xaa
+        LUT3D_DYNAMIC_PAIR 3, 0xff
+
+        vmovups      m11, [rsp + 128]
+        vmovups      m13, [rsp + 160]
+        vmovups      m14, [rsp + 192]
+        vunpcklps    m9,  m11, m13
+        vunpckhps    m10, m11, m13
+        vunpcklps    m12, m14, m8
+        vunpckhps    m15, m14, m8
+        vshufps      m0,  m9,  m12, 0x44
+        vshufps      m1,  m9,  m12, 0xee
+        vshufps      m2,  m10, m15, 0x44
+
+        sub          tmp0q, 1647750         ; restore &lut3d->input[0][0][0]
+        add          rsp, 224
+        ret
 
 decl_filter_ops U8
 decl_filter_ops U16

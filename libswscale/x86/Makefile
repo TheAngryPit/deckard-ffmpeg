@@ -22,6 +22,7 @@ X86ASM-OBJS                     += x86/input.o                          \
 SKIPHEADERS                     += x86/uops_macros.asm.h
 
 ifdef ARCH_X86_64
+X86ASM-OBJS                     += x86/lut3d.o
 X86ASM-OBJS-$(CONFIG_UNSTABLE)  += x86/ops_common.o                     \
                                    x86/ops_int.o                        \
                                    x86/ops_float.o                      \

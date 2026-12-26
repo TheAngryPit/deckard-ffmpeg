@@ -23,7 +23,10 @@
 #include <string.h>
 
 #include "libavutil/attributes.h"
+#include "libavutil/common.h"
+#include "libavutil/float2half.h"
 #include "libavutil/intfloat.h"
+#include "libavutil/intmath.h"
 #include "libavutil/intreadwrite.h"
 #include "libavutil/macros.h"
 #include "libavutil/mathematics.h"
@@ -159,6 +162,88 @@ static void wav_decode_16_p1_c(uint16_t *r0, uint16_t *r1, int nx)
         uint16_t i00;
         wdec16_c(r0[x], r1[x], &i00, &r1[x]);
         r0[x] = i00;
+    }
+}
+
+static void wav_decode_14_p2_c(uint16_t *r0, uint16_t *r1, int nx)
+{
+    int x = 0;
+    for (; x <= nx - 4; x += 4) {
+        uint16_t i00, i01, i10, i11;
+        wdec14_c(r0[x],     r1[x],     &i00, &i10);
+        wdec14_c(r0[x + 2], r1[x + 2], &i01, &i11);
+        wdec14_c(i00, i01, &r0[x], &r0[x + 2]);
+        wdec14_c(i10, i11, &r1[x], &r1[x + 2]);
+    }
+    if (nx & 2) {
+        uint16_t i00;
+        wdec14_c(r0[x], r1[x], &i00, &r1[x]);
+        r0[x] = i00;
+    }
+}
+
+static void wav_decode_16_p2_c(uint16_t *r0, uint16_t *r1, int nx)
+{
+    int x = 0;
+    for (; x <= nx - 4; x += 4) {
+        uint16_t i00, i01, i10, i11;
+        wdec16_c(r0[x],     r1[x],     &i00, &i10);
+        wdec16_c(r0[x + 2], r1[x + 2], &i01, &i11);
+        wdec16_c(i00, i01, &r0[x], &r0[x + 2]);
+        wdec16_c(i10, i11, &r1[x], &r1[x + 2]);
+    }
+    if (nx & 2) {
+        uint16_t i00;
+        wdec16_c(r0[x], r1[x], &i00, &r1[x]);
+        r0[x] = i00;
+    }
+}
+
+static void wav_decode_14_ox2_p1_c(uint16_t *r0, uint16_t *r1, int nx)
+{
+    int x = 0;
+    for (; x <= nx - 2; x += 2) {
+        for (int j = 0; j < 2; j++) {
+            uint16_t i00, i01, i10, i11;
+            int p0 = 2 * x + j;
+            int p1 = 2 * (x + 1) + j;
+            wdec14_c(r0[p0], r1[p0], &i00, &i10);
+            wdec14_c(r0[p1], r1[p1], &i01, &i11);
+            wdec14_c(i00, i01, &r0[p0], &r0[p1]);
+            wdec14_c(i10, i11, &r1[p0], &r1[p1]);
+        }
+    }
+    if (nx & 1) {
+        for (int j = 0; j < 2; j++) {
+            uint16_t i00;
+            int p0 = 2 * x + j;
+            wdec14_c(r0[p0], r1[p0], &i00, &r1[p0]);
+            r0[p0] = i00;
+        }
+    }
+}
+
+static void wav_decode_16_ox2_p1_c(uint16_t *r0, uint16_t *r1, int nx)
+{
+    int x = 0;
+    for (; x <= nx - 2; x += 2) {
+        for (int j = 0; j < 2; j++) {
+            uint16_t i00, i01, i10, i11;
+            int p0 = 2 * x + j;
+            int p1 = 2 * (x + 1) + j;
+            wdec16_c(r0[p0], r1[p0], &i00, &i10);
+            wdec16_c(r0[p1], r1[p1], &i01, &i11);
+            wdec16_c(i00, i01, &r0[p0], &r0[p1]);
+            wdec16_c(i10, i11, &r1[p0], &r1[p1]);
+        }
+    }
+    if (nx & 1) {
+        for (int j = 0; j < 2; j++) {
+            uint16_t i00;
+            int p0 = 2 * x + j;
+            wdec16_c(r0[p0], r1[p0], &i00, &r1[p0]);
+            r0[p0] = i00;
+        }
     }
 }
 
@@ -300,6 +385,139 @@ static void float_to_half_c(uint16_t *dst, const float *src, ptrdiff_t n)
 #endif
 }
 
+static void half_to_float_c(float *dst, const uint16_t *src, ptrdiff_t n)
+{
+#if HAVE_FAST_FLOAT16
+    for (ptrdiff_t i = 0; i < n; i++) {
+        union {
+            _Float16 f;
+            uint16_t u;
+        } h;
+        h.u = src[i];
+        dst[i] = h.f;
+    }
+#else
+    for (ptrdiff_t i = 0; i < n; i++) {
+        uint32_t h    = src[i];
+        uint32_t sign = (h & 0x8000u) << 16;
+        uint32_t exp  = (h >> 10) & 0x1fu;
+        uint32_t mant = h & 0x03ffu;
+        uint32_t f;
+
+        if (exp == 0) {
+            if (mant == 0) {
+                f = sign;
+            } else {
+                uint32_t e = 127u - 14u;
+                while (!(mant & 0x0400u)) {
+                    mant <<= 1;
+                    e--;
+                }
+                mant &= 0x03ffu;
+                f = sign | (e << 23) | (mant << 13);
+            }
+        } else if (exp == 31) {
+            if (mant == 0)
+                f = sign | 0x7F800000u;
+            else
+                f = sign | 0x7FC00000u | (mant << 13);
+        } else {
+            f = sign | ((exp + (127u - 15u)) << 23) | (mant << 13);
+        }
+        dst[i] = av_int2float(f);
+    }
+#endif
+}
+
+static inline float dwa_to_linear_pos_c(float ax, float log_base)
+{
+    if (ax <= 1.f)
+        return powf(ax, 2.2f);
+    else
+        return powf(log_base, ax - 1.f);
+}
+
+static inline float dwa_to_linear_c(float x, float log_base)
+{
+    return FFSIGN(x) * dwa_to_linear_pos_c(fabsf(x), log_base);
+}
+
+static void dwa_csc_to_linear_half_c(uint16_t *dst_r, uint16_t *dst_g, uint16_t *dst_b,
+                                     const float *y, const float *u, const float *v,
+                                     const Float2HalfTables *f2h)
+{
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+    const float log_base = expf(2.2f);
+
+    for (int i = 0; i < 64; i++) {
+        float yi = y[i], ui = u[i], vi = v[i];
+        float r  = yi + 1.5747f * vi;
+        float g  = (yi - 0.1873f * ui) - 0.4682f * vi;
+        float b  = yi + 1.8556f * ui;
+
+        dst_r[i] = float2half(av_float2int(dwa_to_linear_c(r, log_base)), f2h);
+        dst_g[i] = float2half(av_float2int(dwa_to_linear_c(g, log_base)), f2h);
+        dst_b[i] = float2half(av_float2int(dwa_to_linear_c(b, log_base)), f2h);
+    }
+}
+
+static void dwa_csc_to_linear_float_c(float *dst_r, float *dst_g, float *dst_b,
+                                      const float *y, const float *u, const float *v)
+{
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+    const float log_base = expf(2.2f);
+
+    for (int i = 0; i < 64; i++) {
+        float yi = y[i], ui = u[i], vi = v[i];
+        float r  = yi + 1.5747f * vi;
+        float g  = (yi - 0.1873f * ui) - 0.4682f * vi;
+        float b  = yi + 1.8556f * ui;
+
+        dst_r[i] = dwa_to_linear_c(r, log_base);
+        dst_g[i] = dwa_to_linear_c(g, log_base);
+        dst_b[i] = dwa_to_linear_c(b, log_base);
+    }
+}
+
+void ff_exr_dwa_csc_to_linear_half_fixup(uint16_t *dst_r, uint16_t *dst_g, uint16_t *dst_b,
+                                         const float *y, const float *u, const float *v,
+                                         const Float2HalfTables *f2h, const uint64_t mask[3])
+{
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+    const float log_base = expf(2.2f);
+    uint64_t m;
+
+    m = mask[0];
+    while (m) {
+        int i = ff_ctzll(m);
+        float r = y[i] + 1.5747f * v[i];
+        dst_r[i] = float2half(av_float2int(dwa_to_linear_c(r, log_base)), f2h);
+        m &= m - 1;
+    }
+
+    m = mask[1];
+    while (m) {
+        int i = ff_ctzll(m);
+        float g = (y[i] - 0.1873f * u[i]) - 0.4682f * v[i];
+        dst_g[i] = float2half(av_float2int(dwa_to_linear_c(g, log_base)), f2h);
+        m &= m - 1;
+    }
+
+    m = mask[2];
+    while (m) {
+        int i = ff_ctzll(m);
+        float b = y[i] + 1.8556f * u[i];
+        dst_b[i] = float2half(av_float2int(dwa_to_linear_c(b, log_base)), f2h);
+        m &= m - 1;
+    }
+}
+
 static int64_t rle_compress_c(uint8_t *out, int64_t out_size,
                               const uint8_t *in, int64_t in_size)
 {
@@ -349,10 +567,17 @@ av_cold void ff_exrdsp_init(ExrDSPContext *c)
     c->b44_unpack_block    = b44_unpack_block_c;
     c->wav_decode_14_p1    = wav_decode_14_p1_c;
     c->wav_decode_16_p1    = wav_decode_16_p1_c;
+    c->wav_decode_14_p2    = wav_decode_14_p2_c;
+    c->wav_decode_16_p2    = wav_decode_16_p2_c;
+    c->wav_decode_14_ox2_p1 = wav_decode_14_ox2_p1_c;
+    c->wav_decode_16_ox2_p1 = wav_decode_16_ox2_p1_c;
     c->pxr24_half          = pxr24_half_c;
     c->dwa_idct_8x8        = dwa_idct_8x8_c;
     c->reorder_and_predict = reorder_and_predict_c;
     c->float_to_half       = float_to_half_c;
+    c->half_to_float       = half_to_float_c;
+    c->dwa_csc_to_linear_half  = dwa_csc_to_linear_half_c;
+    c->dwa_csc_to_linear_float = dwa_csc_to_linear_float_c;
     c->rle_compress        = rle_compress_c;
     c->dwa_idct_coefs[0] = .5f * cosf(    M_PI / 4.f);
     c->dwa_idct_coefs[1] = .5f * cosf(    M_PI / 16.f);

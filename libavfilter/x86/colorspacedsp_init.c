@@ -86,6 +86,10 @@ void ff_multiply3x3_sse2(int16_t *data[3], ptrdiff_t stride, int w, int h,
                          const int16_t coeff[3][3][8]);
 void ff_multiply3x3_avx2(int16_t *data[3], ptrdiff_t stride, int w, int h,
                          const int16_t coeff[3][3][8]);
+void ff_apply_lut_avx2(int16_t *buf[3], ptrdiff_t stride, int w, int h,
+                       const int16_t *lut);
+void ff_apply_lut_avx512(int16_t *buf[3], ptrdiff_t stride, int w, int h,
+                         const int16_t *lut);
 
 void ff_colorspacedsp_x86_init(ColorSpaceDSPContext *dsp)
 {
@@ -143,6 +147,13 @@ void ff_colorspacedsp_x86_init(ColorSpaceDSPContext *dsp)
         assign_rgb2yuv_fns(444, avx2);
 
         dsp->multiply3x3 = ff_multiply3x3_avx2;
+        dsp->apply_lut   = ff_apply_lut_avx2;
     }
+
+#if HAVE_AVX512_EXTERNAL
+    if (EXTERNAL_AVX512(cpu_flags)) {
+        dsp->apply_lut   = ff_apply_lut_avx512;
+    }
+#endif
 #endif
 }

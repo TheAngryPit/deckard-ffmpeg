@@ -24,7 +24,9 @@
  */
 
 #include <float.h>
+#include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "libavutil/csp.h"
 #include "libavutil/imgutils.h"
@@ -37,6 +39,7 @@
 #include "avfilter.h"
 #include "colorspace.h"
 #include "filters.h"
+#include "tonemapdsp.h"
 #include "video.h"
 
 enum TonemapAlgorithm {
@@ -60,6 +63,7 @@ typedef struct TonemapContext {
     double peak;
 
     const AVLumaCoefficients *coeffs;
+    ToneMapDSPContext dsp;
 } TonemapContext;
 
 static av_cold int init(AVFilterContext *ctx)
@@ -84,98 +88,57 @@ static av_cold int init(AVFilterContext *ctx)
     if (isnan(s->param))
         s->param = 1.0f;
 
+    ff_tonemapdsp_init(&s->dsp);
+
     return 0;
 }
 
-static float hable(float in)
+static void tonemap_gamma_row(float *dst_r, float *dst_g, float *dst_b,
+                              const float *src_r, const float *src_g, const float *src_b,
+                              ptrdiff_t width, const ToneMapParams *p,
+                              double inv_peak, double inv_param, float low_scale)
 {
-    float a = 0.15f, b = 0.50f, c = 0.10f, d = 0.20f, e = 0.02f, f = 0.30f;
-    return (in * (in * a + b * c) + d * e) / (in * (in * a + b) + d * f) - e / f;
-}
+    const float desat = p->desat;
 
-static float mobius(float in, float j, double peak)
-{
-    float a, b;
+    if (desat > 0.0f) {
+        const float cr = p->cr, cg = p->cg, cb = p->cb;
+        for (ptrdiff_t x = 0; x < width; x++) {
+            float r = src_r[x], g = src_g[x], b = src_b[x];
+            float luma = cr * r + cg * g + cb * b;
+            float overbright = FFMAX(luma - desat, 1e-6f) / FFMAX(luma, 1e-6f);
+            float one_minus_ob = 1.0f - overbright;
+            float luma_ob = luma * overbright;
+            float sig, scale;
 
-    if (in <= j)
-        return in;
-
-    a = -j * j * (peak - 1.0f) / (j * j - 2.0f * j + peak);
-    b = (j * j - 2.0f * j * peak + peak) / FFMAX(peak - 1.0f, 1e-6);
-
-    return (b * b + 2.0f * b * j + j * j) / (b - a) * (in + a) / (in + b);
-}
-
-#define MIX(x,y,a) (x) * (1 - (a)) + (y) * (a)
-static void tonemap(TonemapContext *s, AVFrame *out, const AVFrame *in,
-                    const AVPixFmtDescriptor *desc, int x, int y, double peak)
-{
-    int map[3] = { desc->comp[0].plane, desc->comp[1].plane, desc->comp[2].plane };
-    const float *r_in = (const float *)(in->data[map[0]] + x * desc->comp[map[0]].step + y * in->linesize[map[0]]);
-    const float *g_in = (const float *)(in->data[map[1]] + x * desc->comp[map[1]].step + y * in->linesize[map[1]]);
-    const float *b_in = (const float *)(in->data[map[2]] + x * desc->comp[map[2]].step + y * in->linesize[map[2]]);
-    float *r_out = (float *)(out->data[map[0]] + x * desc->comp[map[0]].step + y * out->linesize[map[0]]);
-    float *g_out = (float *)(out->data[map[1]] + x * desc->comp[map[1]].step + y * out->linesize[map[1]]);
-    float *b_out = (float *)(out->data[map[2]] + x * desc->comp[map[2]].step + y * out->linesize[map[2]]);
-    float sig, sig_orig;
-
-    /* load values */
-    *r_out = *r_in;
-    *g_out = *g_in;
-    *b_out = *b_in;
-
-    /* desaturate to prevent unnatural colors */
-    if (s->desat > 0) {
-        float luma = av_q2d(s->coeffs->cr) * *r_in + av_q2d(s->coeffs->cg) * *g_in + av_q2d(s->coeffs->cb) * *b_in;
-        float overbright = FFMAX(luma - s->desat, 1e-6) / FFMAX(luma, 1e-6);
-        *r_out = MIX(*r_in, luma, overbright);
-        *g_out = MIX(*g_in, luma, overbright);
-        *b_out = MIX(*b_in, luma, overbright);
+            r = r * one_minus_ob + luma_ob;
+            g = g * one_minus_ob + luma_ob;
+            b = b * one_minus_ob + luma_ob;
+            sig = FFMAX(FFMAX3(r, g, b), 1e-6f);
+            scale = sig > 0.05f ? (float)pow(sig * inv_peak, inv_param) / sig : low_scale;
+            dst_r[x] = r * scale;
+            dst_g[x] = g * scale;
+            dst_b[x] = b * scale;
+        }
+    } else {
+        for (ptrdiff_t x = 0; x < width; x++) {
+            float r = src_r[x], g = src_g[x], b = src_b[x];
+            float sig = FFMAX(FFMAX3(r, g, b), 1e-6f);
+            float scale = sig > 0.05f ? (float)pow(sig * inv_peak, inv_param) / sig : low_scale;
+            dst_r[x] = r * scale;
+            dst_g[x] = g * scale;
+            dst_b[x] = b * scale;
+        }
     }
-
-    /* pick the brightest component, reducing the value range as necessary
-     * to keep the entire signal in range and preventing discoloration due to
-     * out-of-bounds clipping */
-    sig = FFMAX(FFMAX3(*r_out, *g_out, *b_out), 1e-6);
-    sig_orig = sig;
-
-    switch(s->tonemap) {
-    default:
-    case TONEMAP_NONE:
-        // do nothing
-        break;
-    case TONEMAP_LINEAR:
-        sig = sig * s->param / peak;
-        break;
-    case TONEMAP_GAMMA:
-        sig = sig > 0.05f ? pow(sig / peak, 1.0f / s->param)
-                          : sig * pow(0.05f / peak, 1.0f / s->param) / 0.05f;
-        break;
-    case TONEMAP_CLIP:
-        sig = av_clipf(sig * s->param, 0, 1.0f);
-        break;
-    case TONEMAP_HABLE:
-        sig = hable(sig) / hable(peak);
-        break;
-    case TONEMAP_REINHARD:
-        sig = sig / (sig + s->param) * (peak + s->param) / peak;
-        break;
-    case TONEMAP_MOBIUS:
-        sig = mobius(sig, s->param, peak);
-        break;
-    }
-
-    /* apply the computed scale factor to the color,
-     * linearly to prevent discoloration */
-    *r_out *= sig / sig_orig;
-    *g_out *= sig / sig_orig;
-    *b_out *= sig / sig_orig;
 }
 
 typedef struct ThreadData {
     AVFrame *in, *out;
     const AVPixFmtDescriptor *desc;
-    double peak;
+    const AVPixFmtDescriptor *odesc;
+    ToneMapParams params;
+    double gamma_inv_peak;
+    double gamma_inv_param;
+    float gamma_low_scale;
 } ThreadData;
 
 static int tonemap_slice(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs)
@@ -185,13 +148,62 @@ static int tonemap_slice(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs
     AVFrame *in = td->in;
     AVFrame *out = td->out;
     const AVPixFmtDescriptor *desc = td->desc;
+    const AVPixFmtDescriptor *odesc = td->odesc;
     const int slice_start = ff_slice_pos(in->height, jobnr, nb_jobs);
     const int slice_end = ff_slice_pos(in->height, jobnr + 1, nb_jobs);
-    double peak = td->peak;
+    const int in_map[3]  = { desc->comp[0].plane,  desc->comp[1].plane,  desc->comp[2].plane  };
+    const int out_map[3] = { odesc->comp[0].plane, odesc->comp[1].plane, odesc->comp[2].plane };
+    const ptrdiff_t width = out->width;
+    tonemap_row_fn row_fn = NULL;
 
-    for (int y = slice_start; y < slice_end; y++)
-        for (int x = 0; x < out->width; x++)
-            tonemap(s, out, in, desc, x, y, peak);
+    switch (s->tonemap) {
+    case TONEMAP_HABLE:    row_fn = s->dsp.tonemap_hable;    break;
+    case TONEMAP_MOBIUS:   row_fn = s->dsp.tonemap_mobius;   break;
+    case TONEMAP_REINHARD: row_fn = s->dsp.tonemap_reinhard; break;
+    case TONEMAP_CLIP:     row_fn = s->dsp.tonemap_clip;     break;
+    case TONEMAP_LINEAR:   row_fn = s->dsp.tonemap_linear;   break;
+    case TONEMAP_NONE:
+        if (td->params.desat > 0.0f)
+            row_fn = s->dsp.tonemap_linear;
+        break;
+    default:
+        break;
+    }
+
+    if (row_fn) {
+        for (int y = slice_start; y < slice_end; y++) {
+            const float *src_r = (const float *)(in->data[in_map[0]] + y * in->linesize[in_map[0]]);
+            const float *src_g = (const float *)(in->data[in_map[1]] + y * in->linesize[in_map[1]]);
+            const float *src_b = (const float *)(in->data[in_map[2]] + y * in->linesize[in_map[2]]);
+            float *dst_r = (float *)(out->data[out_map[0]] + y * out->linesize[out_map[0]]);
+            float *dst_g = (float *)(out->data[out_map[1]] + y * out->linesize[out_map[1]]);
+            float *dst_b = (float *)(out->data[out_map[2]] + y * out->linesize[out_map[2]]);
+
+            row_fn(dst_r, dst_g, dst_b, src_r, src_g, src_b, width, &td->params);
+        }
+    } else if (s->tonemap == TONEMAP_GAMMA) {
+        for (int y = slice_start; y < slice_end; y++) {
+            const float *src_r = (const float *)(in->data[in_map[0]] + y * in->linesize[in_map[0]]);
+            const float *src_g = (const float *)(in->data[in_map[1]] + y * in->linesize[in_map[1]]);
+            const float *src_b = (const float *)(in->data[in_map[2]] + y * in->linesize[in_map[2]]);
+            float *dst_r = (float *)(out->data[out_map[0]] + y * out->linesize[out_map[0]]);
+            float *dst_g = (float *)(out->data[out_map[1]] + y * out->linesize[out_map[1]]);
+            float *dst_b = (float *)(out->data[out_map[2]] + y * out->linesize[out_map[2]]);
+
+            tonemap_gamma_row(dst_r, dst_g, dst_b, src_r, src_g, src_b, width, &td->params,
+                              td->gamma_inv_peak, td->gamma_inv_param, td->gamma_low_scale);
+        }
+    } else {
+        const size_t row_bytes = (size_t)width * sizeof(float);
+        for (int y = slice_start; y < slice_end; y++) {
+            memcpy(out->data[out_map[0]] + y * out->linesize[out_map[0]],
+                   in->data[in_map[0]]   + y * in->linesize[in_map[0]], row_bytes);
+            memcpy(out->data[out_map[1]] + y * out->linesize[out_map[1]],
+                   in->data[in_map[1]]   + y * in->linesize[in_map[1]], row_bytes);
+            memcpy(out->data[out_map[2]] + y * out->linesize[out_map[2]],
+                   in->data[in_map[2]]   + y * in->linesize[in_map[2]], row_bytes);
+        }
+    }
 
     return 0;
 }
@@ -251,11 +263,59 @@ static int filter_frame(AVFilterLink *link, AVFrame *in)
         s->desat = 0;
     }
 
-    /* do the tone map */
+    /* hoist per-frame invariants for row DSP kernels */
+    memset(&td, 0, sizeof(td));
     td.out = out;
     td.in = in;
     td.desc = desc;
-    td.peak = peak;
+    td.odesc = odesc;
+    td.params.desat = (float)s->desat;
+    if (s->desat > 0 && s->coeffs) {
+        td.params.cr = (float)av_q2d(s->coeffs->cr);
+        td.params.cg = (float)av_q2d(s->coeffs->cg);
+        td.params.cb = (float)av_q2d(s->coeffs->cb);
+    }
+
+    switch (s->tonemap) {
+    default:
+    case TONEMAP_NONE:
+        td.params.p0 = 1.0f;
+        break;
+    case TONEMAP_LINEAR:
+        td.params.p0 = (float)(s->param / peak);
+        break;
+    case TONEMAP_GAMMA:
+        td.gamma_inv_peak  = 1.0 / peak;
+        td.gamma_inv_param = 1.0 / s->param;
+        td.gamma_low_scale = (float)(pow(0.05 / peak, 1.0 / s->param) / 0.05);
+        break;
+    case TONEMAP_CLIP:
+        td.params.p0 = (float)s->param;
+        break;
+    case TONEMAP_REINHARD:
+        td.params.p0 = (float)s->param;
+        td.params.p1 = (float)((peak + s->param) / peak);
+        break;
+    case TONEMAP_HABLE: {
+        double hp = (peak * (0.14 * peak + 1.0 / 60.0)) /
+                    (peak * (0.15 * peak + 0.50) + 0.06);
+        td.params.p0 = (float)(0.14 / hp);
+        td.params.p1 = (float)((1.0 / 60.0) / hp);
+        break;
+    }
+    case TONEMAP_MOBIUS: {
+        double j = s->param;
+        double a = -j * j * (peak - 1.0) / (j * j - 2.0 * j + peak);
+        double b = (j * j - 2.0 * j * peak + peak) / FFMAX(peak - 1.0, 1e-6);
+        double c = (b * b + 2.0 * b * j + j * j) / (b - a);
+        td.params.p0 = (float)j;
+        td.params.p1 = (float)a;
+        td.params.p2 = (float)b;
+        td.params.p3 = (float)c;
+        break;
+    }
+    }
+
     ff_filter_execute(ctx, tonemap_slice, &td, NULL,
                       FFMIN(in->height, ff_filter_get_nb_threads(ctx)));
 
