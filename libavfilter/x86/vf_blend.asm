@@ -73,7 +73,12 @@ BLEND_INIT %1, 4, %3
 %if cpuflag(avx)
     test   widthd, mmsize
     jnz .odd_row
+    ; Place .nextrow at 32 mod 64 so .loop2 + BLEND_END split 7+7 mops across
+    ; two 64B op-cache lines (<=12 mops/line on AMD Zen 5) instead of
+    ; overflowing [0..63] at 0 mod 64.
+    jmp .nextrow
 ALIGN 64
+    times 32 int3
 .nextrow:
     mov        xq, widthq
     .loop2:
@@ -246,7 +251,11 @@ BLEND_INIT %1, 5, %3
 %if cpuflag(avx)
     test   widthd, mmsize
     jnz .odd_row
+    ; Place .nextrow at 16 mod 64 so AVERAGE splits 11+9 mops across two 64B
+    ; op-cache lines (<=12 mops/line on AMD Zen 5).
+    jmp .nextrow
 ALIGN 64
+    times 16 int3
 .nextrow:
     mov        xq, widthq
     .loop2:
@@ -369,7 +378,15 @@ BLEND_INIT hardmix, 5
     pcmpeqb              m4, m4
     test widthd, mmsize
     jnz .odd_row
+%if cpuflag(avx)
+    ; Place .nextrow at 32 mod 64 so HARDMIX splits 7+7 mops across two 64B
+    ; op-cache lines (<=12 mops/line on AMD Zen 5).
+    jmp .nextrow
 ALIGN 64
+    times 32 int3
+%else
+ALIGN 32
+%endif
 .nextrow:
     mov        xq, widthq
     .loop2:

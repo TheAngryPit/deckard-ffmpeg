@@ -23,7 +23,7 @@ index 3d20193..64005d8 100644
  save_pack0:    db  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0
                 db  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1
  save_pack1:    db  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2
-@@ -595,6 +608,484 @@ cglobal load_tmvs, 6, 15, 5, -0x150, rf, tridx, xstart, xend, ystart, yend, \
+@@ -595,6 +608,499 @@ cglobal load_tmvs, 6, 15, 5, -0x150, rf, tridx, xstart, xend, ystart, yend, \
      jmp .next_y
  
  INIT_YMM avx2
@@ -410,23 +410,38 @@ index 3d20193..64005d8 100644
 +    paddd           m2, m0
 +    pslld           m3, m2, 2
 +    paddd           m2, m3                   ; pos5[0..7]
-+    pand            m2, m4                   ; invalid lanes -> pos5 = 0!
-+    movu     [rsp+0x00], m2
-+    movu     [rsp+0x20], m6
++    ; Zero-STLF scatter: exact 4-byte stores eliminate 256-bit->32-bit/8-bit
++    ; store-to-load forwarding stalls on AMD Zen 3; iterate only valid lanes.
++    vextracti128   xm3, m2, 1
++    movd    [rsp+0x00], xm2
++    pextrd  [rsp+0x04], xm2, 1
++    pextrd  [rsp+0x08], xm2, 2
++    pextrd  [rsp+0x0c], xm2, 3
++    movd    [rsp+0x10], xm3
++    pextrd  [rsp+0x14], xm3, 1
++    pextrd  [rsp+0x18], xm3, 2
++    pextrd  [rsp+0x1c], xm3, 3
++    vextracti128   xm3, m6, 1
++    movd    [rsp+0x20], xm6
++    pextrd  [rsp+0x24], xm6, 1
++    pextrd  [rsp+0x28], xm6, 2
++    pextrd  [rsp+0x2c], xm6, 3
++    movd    [rsp+0x30], xm3
++    pextrd  [rsp+0x34], xm3, 1
++    pextrd  [rsp+0x38], xm3, 2
++    pextrd  [rsp+0x3c], xm3, 3
 +    mov            r10, [rsp+0x88]           ; rp_proj_base
-+    lea            r14, [rsp+0xd8]           ; 8-byte dummy scratch slot
-+%assign k 0
-+%rep 8
-+    mov            r2d, [rsp+0x00+k*4]       ; pos5 (0 if invalid)
-+    mov             r8, r14                  ; default = dummy slot
-+    test           r7d, (1 << k)
-+    cmovnz          r8, r10                  ; valid ? rp_proj_base : dummy
-+    mov            r5d, [r0+k*5]
-+    mov            r6b, [rsp+0x20+k*4]
-+    mov       [r8+r2+0], r5d
-+    mov  byte [r8+r2+4], r6b
-+%assign k k+1
-+%endrep
++.scatter_loop:
++    bsf            r9d, r7d                  ; valid lane k in 0..7
++    mov            r2d, [rsp+0x00+r9*4]      ; pos5[k] (exact 4B->4B STLF)
++    mov            r6d, [rsp+0x20+r9*4]      ; ref2ref[k] (exact 4B->4B STLF)
++    lea             r8, [r9*5]
++    mov            r5d, [r0+r8]              ; mv.n[k]
++    mov     [r10+r2+0], r5d
++    mov byte [r10+r2+4], r6b
++    lea            r8d, [r7-1]
++    and            r7d, r8d                  ; clear lowest set bit
++    jnz .scatter_loop
 +.next_chunk8:
 +    add             r0, 40
 +    add            r1d, 8
