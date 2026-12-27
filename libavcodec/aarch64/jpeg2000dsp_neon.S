@@ -3648,3 +3648,628 @@ function ff_copy_plane_16_neon, export=1
 99:
         ret
 endfunc
+
+/* =========================================================================
+ * Decoder Dequantization & Write-Frame Kernels (AArch64 NEON)
+ * ========================================================================= */
+
+/* void ff_dequant_float_neon(float *dst, ptrdiff_t dst_stride,
+ *                            const int32_t *src, ptrdiff_t src_stride,
+ *                            int width, int height, const float *fscale);
+ */
+function ff_dequant_float_neon, export=1
+        cmp             w4, #0
+        b.le            99f
+        cmp             w5, #0
+        b.le            99f
+        lsl             x1, x1, #2                  // dst_stride bytes
+        lsl             x3, x3, #2                  // src_stride bytes
+        ld1r            {v30.4s}, [x6]              // fscale
+        mov             w8, #0x7fffffff
+        dup             v31.4s, w8                  // 0x7fffffff mask
+1:
+        mov             x9, x0                      // dst row
+        mov             x10, x2                     // src row
+        mov             w11, w4                     // rem
+        cmp             w11, #8
+        b.lt            3f
+2:
+        ldp             q0, q1, [x10], #32
+        and             v2.16b, v0.16b, v31.16b
+        and             v3.16b, v1.16b, v31.16b
+        sshr            v4.4s,  v0.4s,  #31
+        sshr            v5.4s,  v1.4s,  #31
+        eor             v2.16b, v2.16b, v4.16b
+        eor             v3.16b, v3.16b, v5.16b
+        sub             v2.4s,  v2.4s,  v4.4s
+        sub             v3.4s,  v3.4s,  v5.4s
+        scvtf           v2.4s,  v2.4s
+        scvtf           v3.4s,  v3.4s
+        fmul            v2.4s,  v2.4s,  v30.4s
+        fmul            v3.4s,  v3.4s,  v30.4s
+        stp             q2, q3, [x9], #32
+        sub             w11, w11, #8
+        cmp             w11, #8
+        b.ge            2b
+3:
+        cmp             w11, #4
+        b.lt            4f
+        ldr             q0, [x10], #16
+        and             v2.16b, v0.16b, v31.16b
+        sshr            v4.4s,  v0.4s,  #31
+        eor             v2.16b, v2.16b, v4.16b
+        sub             v2.4s,  v2.4s,  v4.4s
+        scvtf           v2.4s,  v2.4s
+        fmul            v2.4s,  v2.4s,  v30.4s
+        str             q2, [x9], #16
+        sub             w11, w11, #4
+4:
+        cbz             w11, 6f
+5:
+        ldr             w12, [x10], #4
+        and             w13, w12, #0x7fffffff
+        asr             w12, w12, #31
+        eor             w13, w13, w12
+        sub             w13, w13, w12
+        scvtf           s0,  w13
+        fmul            s0,  s0,  s30
+        str             s0,  [x9], #4
+        subs            w11, w11, #1
+        b.ne            5b
+6:
+        add             x0, x0, x1
+        add             x2, x2, x3
+        subs            w5, w5, #1
+        b.ne            1b
+99:
+        ret
+endfunc
+
+/* void ff_dequant_int_53_neon(int32_t *dst, ptrdiff_t dst_stride,
+ *                             const int32_t *src, ptrdiff_t src_stride,
+ *                             int width, int height, int downshift);
+ */
+function ff_dequant_int_53_neon, export=1
+        cmp             w4, #0
+        b.le            99f
+        cmp             w5, #0
+        b.le            99f
+        lsl             x1, x1, #2
+        lsl             x3, x3, #2
+        neg             w8, w6                      // -downshift for ushl
+        dup             v30.4s, w8
+        mov             w8, #0x7fffffff
+        dup             v31.4s, w8
+1:
+        mov             x9, x0
+        mov             x10, x2
+        mov             w11, w4
+        cmp             w11, #8
+        b.lt            3f
+2:
+        ldp             q0, q1, [x10], #32
+        and             v2.16b, v0.16b, v31.16b
+        and             v3.16b, v1.16b, v31.16b
+        sshr            v4.4s,  v0.4s,  #31
+        sshr            v5.4s,  v1.4s,  #31
+        ushl            v2.4s,  v2.4s,  v30.4s
+        ushl            v3.4s,  v3.4s,  v30.4s
+        eor             v2.16b, v2.16b, v4.16b
+        eor             v3.16b, v3.16b, v5.16b
+        sub             v2.4s,  v2.4s,  v4.4s
+        sub             v3.4s,  v3.4s,  v5.4s
+        stp             q2, q3, [x9], #32
+        sub             w11, w11, #8
+        cmp             w11, #8
+        b.ge            2b
+3:
+        cmp             w11, #4
+        b.lt            4f
+        ldr             q0, [x10], #16
+        and             v2.16b, v0.16b, v31.16b
+        sshr            v4.4s,  v0.4s,  #31
+        ushl            v2.4s,  v2.4s,  v30.4s
+        eor             v2.16b, v2.16b, v4.16b
+        sub             v2.4s,  v2.4s,  v4.4s
+        str             q2, [x9], #16
+        sub             w11, w11, #4
+4:
+        cbz             w11, 6f
+5:
+        ldr             w12, [x10], #4
+        and             w13, w12, #0x7fffffff
+        asr             w12, w12, #31
+        lsr             w13, w13, w6
+        eor             w13, w13, w12
+        sub             w13, w13, w12
+        str             w13, [x9], #4
+        subs            w11, w11, #1
+        b.ne            5b
+6:
+        add             x0, x0, x1
+        add             x2, x2, x3
+        subs            w5, w5, #1
+        b.ne            1b
+99:
+        ret
+endfunc
+
+/* void ff_dequant_int_97_neon(int32_t *dst, ptrdiff_t dst_stride,
+ *                             const int32_t *src, ptrdiff_t src_stride,
+ *                             int width, int height, int32_t scale);
+ */
+function ff_dequant_int_97_neon, export=1
+        cmp             w4, #0
+        b.le            99f
+        cmp             w5, #0
+        b.le            99f
+        lsl             x1, x1, #2
+        lsl             x3, x3, #2
+        sxtw            x6, w6                      // sign-extend scale
+        dup             v28.4s, w6                  // scale (.4s)
+        mov             w8, #16
+        dup             v29.4s, w8                  // 16 (.4s)
+        mov             x8, #32767
+        dup             v30.2d, x8                  // 32767 (.2d)
+        mov             w8, #0x7fffffff
+        dup             v31.4s, w8                  // 0x7fffffff (.4s)
+1:
+        mov             x9, x0
+        mov             x10, x2
+        mov             w11, w4
+        cmp             w11, #4
+        b.lt            4f
+2:
+        ldr             q0, [x10], #16
+        and             v1.16b, v0.16b, v31.16b
+        sshr            v2.4s,  v0.4s,  #31
+        eor             v1.16b, v1.16b, v2.16b
+        sub             v1.4s,  v1.4s,  v2.4s       // tc
+        sshr            v1.4s,  v1.4s,  #1
+        add             v1.4s,  v1.4s,  v29.4s
+        sshr            v1.4s,  v1.4s,  #5          // (tc + 32LL) >> 6
+        smull           v2.2d,  v1.2s,  v28.2s
+        smull2          v3.2d,  v1.4s,  v28.4s
+        cmgt            v4.2d,  v2.2d,  #0
+        cmgt            v5.2d,  v3.2d,  #0
+        add             v2.2d,  v2.2d,  v30.2d
+        add             v3.2d,  v3.2d,  v30.2d
+        sub             v2.2d,  v2.2d,  v4.2d
+        sub             v3.2d,  v3.2d,  v5.2d
+        shrn            v0.2s,  v2.2d,  #16
+        shrn2           v0.4s,  v3.2d,  #16
+        str             q0, [x9], #16
+        sub             w11, w11, #4
+        cmp             w11, #4
+        b.ge            2b
+4:
+        cbz             w11, 6f
+5:
+        ldr             w12, [x10], #4
+        and             w13, w12, #0x7fffffff
+        asr             w12, w12, #31
+        eor             w13, w13, w12
+        sub             w13, w13, w12
+        asr             w13, w13, #1
+        add             w13, w13, #16
+        asr             w13, w13, #5
+        smull           x14, w13, w6
+        mov             x15, #32767
+        add             x15, x14, x15
+        add             x16, x15, #1
+        cmp             x14, #0
+        csel            x14, x16, x15, gt
+        asr             x14, x14, #16
+        str             w14, [x9], #4
+        subs            w11, w11, #1
+        b.ne            5b
+6:
+        add             x0, x0, x1
+        add             x2, x2, x3
+        subs            w5, w5, #1
+        b.ne            1b
+99:
+        ret
+endfunc
+
+/* Helper macro for write_plane_{8,16}_{float,int}_neon:
+ * (uint{8,16}_t *dst, const {float,int32_t} *src, int len,
+ *  int dc_shift, int max_val, int lshift)
+ */
+.macro write_plane_neon bits, kind
+function ff_write_plane_\bits\()_\kind\()_neon, export=1
+        cmp             w2, #0
+        b.le            99f
+        dup             v28.4s, w3                  // dc_shift
+        dup             v29.4s, w4                  // max_val
+        dup             v30.4s, w5                  // lshift
+        movi            v31.4s, #0
+.if \bits == 16
+        cmp             w2, #16
+        b.lt            20f
+10:
+        ldp             q0, q1, [x1], #32
+        ldp             q2, q3, [x1], #32
+.ifc \kind,float
+        fcvtns          v0.4s, v0.4s
+        fcvtns          v1.4s, v1.4s
+        fcvtns          v2.4s, v2.4s
+        fcvtns          v3.4s, v3.4s
+.endif
+        add             v0.4s, v0.4s, v28.4s
+        add             v1.4s, v1.4s, v28.4s
+        add             v2.4s, v2.4s, v28.4s
+        add             v3.4s, v3.4s, v28.4s
+        smax            v0.4s, v0.4s, v31.4s
+        smax            v1.4s, v1.4s, v31.4s
+        smax            v2.4s, v2.4s, v31.4s
+        smax            v3.4s, v3.4s, v31.4s
+        smin            v0.4s, v0.4s, v29.4s
+        smin            v1.4s, v1.4s, v29.4s
+        smin            v2.4s, v2.4s, v29.4s
+        smin            v3.4s, v3.4s, v29.4s
+        sshl            v0.4s, v0.4s, v30.4s
+        sshl            v1.4s, v1.4s, v30.4s
+        sshl            v2.4s, v2.4s, v30.4s
+        sshl            v3.4s, v3.4s, v30.4s
+        xtn             v0.4h, v0.4s
+        xtn2            v0.8h, v1.4s
+        xtn             v2.4h, v2.4s
+        xtn2            v2.8h, v3.4s
+        stp             q0, q2, [x0], #32
+        sub             w2, w2, #16
+        cmp             w2, #16
+        b.ge            10b
+20:
+        cmp             w2, #8
+        b.lt            30f
+        ldp             q0, q1, [x1], #32
+.ifc \kind,float
+        fcvtns          v0.4s, v0.4s
+        fcvtns          v1.4s, v1.4s
+.endif
+        add             v0.4s, v0.4s, v28.4s
+        add             v1.4s, v1.4s, v28.4s
+        smax            v0.4s, v0.4s, v31.4s
+        smax            v1.4s, v1.4s, v31.4s
+        smin            v0.4s, v0.4s, v29.4s
+        smin            v1.4s, v1.4s, v29.4s
+        sshl            v0.4s, v0.4s, v30.4s
+        sshl            v1.4s, v1.4s, v30.4s
+        xtn             v0.4h, v0.4s
+        xtn2            v0.8h, v1.4s
+        str             q0, [x0], #16
+        sub             w2, w2, #8
+.else
+        cmp             w2, #16
+        b.lt            30f
+10:
+        ldp             q0, q1, [x1], #32
+        ldp             q2, q3, [x1], #32
+.ifc \kind,float
+        fcvtns          v0.4s, v0.4s
+        fcvtns          v1.4s, v1.4s
+        fcvtns          v2.4s, v2.4s
+        fcvtns          v3.4s, v3.4s
+.endif
+        add             v0.4s, v0.4s, v28.4s
+        add             v1.4s, v1.4s, v28.4s
+        add             v2.4s, v2.4s, v28.4s
+        add             v3.4s, v3.4s, v28.4s
+        smax            v0.4s, v0.4s, v31.4s
+        smax            v1.4s, v1.4s, v31.4s
+        smax            v2.4s, v2.4s, v31.4s
+        smax            v3.4s, v3.4s, v31.4s
+        smin            v0.4s, v0.4s, v29.4s
+        smin            v1.4s, v1.4s, v29.4s
+        smin            v2.4s, v2.4s, v29.4s
+        smin            v3.4s, v3.4s, v29.4s
+        sshl            v0.4s, v0.4s, v30.4s
+        sshl            v1.4s, v1.4s, v30.4s
+        sshl            v2.4s, v2.4s, v30.4s
+        sshl            v3.4s, v3.4s, v30.4s
+        xtn             v0.4h, v0.4s
+        xtn2            v0.8h, v1.4s
+        xtn             v2.4h, v2.4s
+        xtn2            v2.8h, v3.4s
+        xtn             v0.8b, v0.8h
+        xtn2            v0.16b, v2.8h
+        str             q0, [x0], #16
+        sub             w2, w2, #16
+        cmp             w2, #16
+        b.ge            10b
+.endif
+30:
+        cbz             w2, 99f
+31:
+.ifc \kind,float
+        ldr             s0, [x1], #4
+        fcvtns          w8, s0
+.else
+        ldr             w8, [x1], #4
+.endif
+        add             w8, w8, w3
+        cmp             w8, #0
+        csel            w8, wzr, w8, lt
+        cmp             w8, w4
+        csel            w8, w4, w8, gt
+        lsl             w8, w8, w5
+.if \bits == 16
+        strh            w8, [x0], #2
+.else
+        strb            w8, [x0], #1
+.endif
+        subs            w2, w2, #1
+        b.ne            31b
+99:
+        ret
+endfunc
+.endm
+
+write_plane_neon  8, float
+write_plane_neon  8, int
+write_plane_neon 16, float
+write_plane_neon 16, int
+
+/* Packed 3-channel RGB24 / RGB48 / Cinema DCP XYZ12 interleaved NEON writers.
+ * (uint{8,16}_t *dst, const T *src0, const T *src1, const T *src2,
+ *  int len, int dc_shift, int max_val, int lshift)
+ */
+.macro write_packed3_16_neon kind
+function ff_write_packed3_16_\kind\()_neon, export=1
+        cmp             w4, #0
+        b.le            99f
+        dup             v28.4s, w5                  // dc_shift
+        dup             v29.4s, w6                  // max_val
+        dup             v30.4s, w7                  // lshift
+        movi            v31.4s, #0
+        cmp             w4, #8
+        b.lt            30f
+10:
+        ldp             q0, q3, [x1], #32
+        ldp             q1, q4, [x2], #32
+        ldp             q2, q5, [x3], #32
+.ifc \kind,float
+        fcvtns          v0.4s, v0.4s
+        fcvtns          v3.4s, v3.4s
+        fcvtns          v1.4s, v1.4s
+        fcvtns          v4.4s, v4.4s
+        fcvtns          v2.4s, v2.4s
+        fcvtns          v5.4s, v5.4s
+.endif
+        add             v0.4s, v0.4s, v28.4s
+        add             v3.4s, v3.4s, v28.4s
+        add             v1.4s, v1.4s, v28.4s
+        add             v4.4s, v4.4s, v28.4s
+        add             v2.4s, v2.4s, v28.4s
+        add             v5.4s, v5.4s, v28.4s
+        smax            v0.4s, v0.4s, v31.4s
+        smax            v3.4s, v3.4s, v31.4s
+        smax            v1.4s, v1.4s, v31.4s
+        smax            v4.4s, v4.4s, v31.4s
+        smax            v2.4s, v2.4s, v31.4s
+        smax            v5.4s, v5.4s, v31.4s
+        smin            v0.4s, v0.4s, v29.4s
+        smin            v3.4s, v3.4s, v29.4s
+        smin            v1.4s, v1.4s, v29.4s
+        smin            v4.4s, v4.4s, v29.4s
+        smin            v2.4s, v2.4s, v29.4s
+        smin            v5.4s, v5.4s, v29.4s
+        sshl            v0.4s, v0.4s, v30.4s
+        sshl            v3.4s, v3.4s, v30.4s
+        sshl            v1.4s, v1.4s, v30.4s
+        sshl            v4.4s, v4.4s, v30.4s
+        sshl            v2.4s, v2.4s, v30.4s
+        sshl            v5.4s, v5.4s, v30.4s
+        xtn             v0.4h, v0.4s
+        xtn2            v0.8h, v3.4s
+        xtn             v1.4h, v1.4s
+        xtn2            v1.8h, v4.4s
+        xtn             v2.4h, v2.4s
+        xtn2            v2.8h, v5.4s
+        st3             {v0.8h, v1.8h, v2.8h}, [x0], #48
+        sub             w4, w4, #8
+        cmp             w4, #8
+        b.ge            10b
+30:
+        cbz             w4, 99f
+31:
+.ifc \kind,float
+        ldr             s0, [x1], #4
+        ldr             s1, [x2], #4
+        ldr             s2, [x3], #4
+        fcvtns          w8,  s0
+        fcvtns          w9,  s1
+        fcvtns          w10, s2
+.else
+        ldr             w8,  [x1], #4
+        ldr             w9,  [x2], #4
+        ldr             w10, [x3], #4
+.endif
+        add             w8,  w8,  w5
+        add             w9,  w9,  w5
+        add             w10, w10, w5
+        cmp             w8,  #0
+        csel            w8,  wzr, w8,  lt
+        cmp             w9,  #0
+        csel            w9,  wzr, w9,  lt
+        cmp             w10, #0
+        csel            w10, wzr, w10, lt
+        cmp             w8,  w6
+        csel            w8,  w6,  w8,  gt
+        cmp             w9,  w6
+        csel            w9,  w6,  w9,  gt
+        cmp             w10, w6
+        csel            w10, w6,  w10, gt
+        lsl             w8,  w8,  w7
+        lsl             w9,  w9,  w7
+        lsl             w10, w10, w7
+        strh            w8,  [x0], #2
+        strh            w9,  [x0], #2
+        strh            w10, [x0], #2
+        subs            w4, w4, #1
+        b.ne            31b
+99:
+        ret
+endfunc
+.endm
+
+write_packed3_16_neon float
+write_packed3_16_neon int
+
+.macro write_packed3_8_neon kind
+function ff_write_packed3_8_\kind\()_neon, export=1
+        cmp             w4, #0
+        b.le            99f
+        dup             v28.4s, w5                  // dc_shift
+        dup             v29.4s, w6                  // max_val
+        dup             v30.4s, w7                  // lshift
+        movi            v31.4s, #0
+        cmp             w4, #16
+        b.lt            30f
+10:
+        // Channel 0 -> v0.16b
+        ldp             q3, q4, [x1], #32
+        ldp             q5, q6, [x1], #32
+.ifc \kind,float
+        fcvtns          v3.4s, v3.4s
+        fcvtns          v4.4s, v4.4s
+        fcvtns          v5.4s, v5.4s
+        fcvtns          v6.4s, v6.4s
+.endif
+        add             v3.4s, v3.4s, v28.4s
+        add             v4.4s, v4.4s, v28.4s
+        add             v5.4s, v5.4s, v28.4s
+        add             v6.4s, v6.4s, v28.4s
+        smax            v3.4s, v3.4s, v31.4s
+        smax            v4.4s, v4.4s, v31.4s
+        smax            v5.4s, v5.4s, v31.4s
+        smax            v6.4s, v6.4s, v31.4s
+        smin            v3.4s, v3.4s, v29.4s
+        smin            v4.4s, v4.4s, v29.4s
+        smin            v5.4s, v5.4s, v29.4s
+        smin            v6.4s, v6.4s, v29.4s
+        sshl            v3.4s, v3.4s, v30.4s
+        sshl            v4.4s, v4.4s, v30.4s
+        sshl            v5.4s, v5.4s, v30.4s
+        sshl            v6.4s, v6.4s, v30.4s
+        xtn             v3.4h, v3.4s
+        xtn2            v3.8h, v4.4s
+        xtn             v5.4h, v5.4s
+        xtn2            v5.8h, v6.4s
+        xtn             v0.8b, v3.8h
+        xtn2            v0.16b, v5.8h
+
+        // Channel 1 -> v1.16b
+        ldp             q3, q4, [x2], #32
+        ldp             q5, q6, [x2], #32
+.ifc \kind,float
+        fcvtns          v3.4s, v3.4s
+        fcvtns          v4.4s, v4.4s
+        fcvtns          v5.4s, v5.4s
+        fcvtns          v6.4s, v6.4s
+.endif
+        add             v3.4s, v3.4s, v28.4s
+        add             v4.4s, v4.4s, v28.4s
+        add             v5.4s, v5.4s, v28.4s
+        add             v6.4s, v6.4s, v28.4s
+        smax            v3.4s, v3.4s, v31.4s
+        smax            v4.4s, v4.4s, v31.4s
+        smax            v5.4s, v5.4s, v31.4s
+        smax            v6.4s, v6.4s, v31.4s
+        smin            v3.4s, v3.4s, v29.4s
+        smin            v4.4s, v4.4s, v29.4s
+        smin            v5.4s, v5.4s, v29.4s
+        smin            v6.4s, v6.4s, v29.4s
+        sshl            v3.4s, v3.4s, v30.4s
+        sshl            v4.4s, v4.4s, v30.4s
+        sshl            v5.4s, v5.4s, v30.4s
+        sshl            v6.4s, v6.4s, v30.4s
+        xtn             v3.4h, v3.4s
+        xtn2            v3.8h, v4.4s
+        xtn             v5.4h, v5.4s
+        xtn2            v5.8h, v6.4s
+        xtn             v1.8b, v3.8h
+        xtn2            v1.16b, v5.8h
+
+        // Channel 2 -> v2.16b
+        ldp             q3, q4, [x3], #32
+        ldp             q5, q6, [x3], #32
+.ifc \kind,float
+        fcvtns          v3.4s, v3.4s
+        fcvtns          v4.4s, v4.4s
+        fcvtns          v5.4s, v5.4s
+        fcvtns          v6.4s, v6.4s
+.endif
+        add             v3.4s, v3.4s, v28.4s
+        add             v4.4s, v4.4s, v28.4s
+        add             v5.4s, v5.4s, v28.4s
+        add             v6.4s, v6.4s, v28.4s
+        smax            v3.4s, v3.4s, v31.4s
+        smax            v4.4s, v4.4s, v31.4s
+        smax            v5.4s, v5.4s, v31.4s
+        smax            v6.4s, v6.4s, v31.4s
+        smin            v3.4s, v3.4s, v29.4s
+        smin            v4.4s, v4.4s, v29.4s
+        smin            v5.4s, v5.4s, v29.4s
+        smin            v6.4s, v6.4s, v29.4s
+        sshl            v3.4s, v3.4s, v30.4s
+        sshl            v4.4s, v4.4s, v30.4s
+        sshl            v5.4s, v5.4s, v30.4s
+        sshl            v6.4s, v6.4s, v30.4s
+        xtn             v3.4h, v3.4s
+        xtn2            v3.8h, v4.4s
+        xtn             v5.4h, v5.4s
+        xtn2            v5.8h, v6.4s
+        xtn             v2.8b, v3.8h
+        xtn2            v2.16b, v5.8h
+
+        st3             {v0.16b, v1.16b, v2.16b}, [x0], #48
+        sub             w4, w4, #16
+        cmp             w4, #16
+        b.ge            10b
+30:
+        cbz             w4, 99f
+31:
+.ifc \kind,float
+        ldr             s0, [x1], #4
+        ldr             s1, [x2], #4
+        ldr             s2, [x3], #4
+        fcvtns          w8,  s0
+        fcvtns          w9,  s1
+        fcvtns          w10, s2
+.else
+        ldr             w8,  [x1], #4
+        ldr             w9,  [x2], #4
+        ldr             w10, [x3], #4
+.endif
+        add             w8,  w8,  w5
+        add             w9,  w9,  w5
+        add             w10, w10, w5
+        cmp             w8,  #0
+        csel            w8,  wzr, w8,  lt
+        cmp             w9,  #0
+        csel            w9,  wzr, w9,  lt
+        cmp             w10, #0
+        csel            w10, wzr, w10, lt
+        cmp             w8,  w6
+        csel            w8,  w6,  w8,  gt
+        cmp             w9,  w6
+        csel            w9,  w6,  w9,  gt
+        cmp             w10, w6
+        csel            w10, w6,  w10, gt
+        lsl             w8,  w8,  w7
+        lsl             w9,  w9,  w7
+        lsl             w10, w10, w7
+        strb            w8,  [x0], #1
+        strb            w9,  [x0], #1
+        strb            w10, [x0], #1
+        subs            w4, w4, #1
+        b.ne            31b
+99:
+        ret
+endfunc
+.endm
+
+write_packed3_8_neon float
+write_packed3_8_neon int

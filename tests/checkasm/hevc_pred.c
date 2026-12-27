@@ -24,10 +24,10 @@
 #include "libavutil/intreadwrite.h"
 #include "libavutil/mem_internal.h"
 
-static const uint32_t pixel_mask[3] = { 0xffffffff, 0x01ff01ff, 0x03ff03ff };
+static const uint32_t pixel_mask[5] = { 0xffffffff, 0x01ff01ff, 0x03ff03ff, 0x07ff07ff, 0x0fff0fff };
 
 #define SIZEOF_PIXEL ((bit_depth + 7) / 8)
-#define PRED_SIZE 128           /* Increased to 4 * MAX_TB_SIZE to accommodate C code reads */
+#define PRED_SIZE 160           /* Slack for 32x32 12-bit SIMD loads */
 
 #define randomize_ref_buffers()                    \
     do {                                           \
@@ -308,7 +308,7 @@ void checkasm_check_hevc_pred(void)
     uint8_t *left = left_buf + 8;
     int bit_depth;
 
-    for (bit_depth = 8; bit_depth <= 10; bit_depth += 2) {
+    for (bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
         HEVCPredContext h;
 
         ff_hevc_pred_init(&h, bit_depth);
@@ -316,7 +316,7 @@ void checkasm_check_hevc_pred(void)
     }
     report("pred_dc");
 
-    for (bit_depth = 8; bit_depth <= 10; bit_depth += 2) {
+    for (bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
         HEVCPredContext h;
 
         ff_hevc_pred_init(&h, bit_depth);
@@ -324,7 +324,7 @@ void checkasm_check_hevc_pred(void)
     }
     report("pred_planar");
 
-    for (bit_depth = 8; bit_depth <= 10; bit_depth += 2) {
+    for (bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
         HEVCPredContext h;
 
         ff_hevc_pred_init(&h, bit_depth);
@@ -332,7 +332,7 @@ void checkasm_check_hevc_pred(void)
     }
     report("pred_angular");
 
-    for (bit_depth = 8; bit_depth <= 10; bit_depth += 2) {
+    for (bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
         HEVCPredContext h;
 
         ff_hevc_pred_init(&h, bit_depth);
@@ -340,7 +340,7 @@ void checkasm_check_hevc_pred(void)
     }
     report("ref_filter_3tap");
 
-    for (bit_depth = 8; bit_depth <= 10; bit_depth += 2) {
+    for (bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
         HEVCPredContext h;
 
         ff_hevc_pred_init(&h, bit_depth);

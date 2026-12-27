@@ -36,22 +36,18 @@ void ff_vp9_##op##_##filter##sz##_##dir##_##bpp##_neon(uint8_t *dst, ptrdiff_t d
                                                        const uint8_t *src, ptrdiff_t src_stride, \
                                                        int h, int mx, int my)
 
-#define define_8tap_2d_fn(op, filter, sz, bpp)                                      \
-static void op##_##filter##sz##_hv_##bpp##_neon(uint8_t *dst, ptrdiff_t dst_stride, \
-                                                const uint8_t *src,                 \
-                                                ptrdiff_t src_stride,               \
-                                                int h, int mx, int my)              \
-{                                                                                   \
-    LOCAL_ALIGNED_16(uint8_t, temp, [((1 + (sz < 64)) * sz + 8) * sz * 2]);         \
-    /* We only need h + 7 lines, but the horizontal filter assumes an               \
-     * even number of rows, so filter h + 8 lines here. */                          \
-    ff_vp9_put_##filter##sz##_h_##bpp##_neon(temp, 2 * sz,                          \
-                                             src - 3 * src_stride, src_stride,      \
-                                             h + 8, mx, 0);                         \
-    ff_vp9_##op##_##filter##sz##_v_##bpp##_neon(dst, dst_stride,                    \
-                                                temp + 3 * 2 * sz, 2 * sz,          \
-                                                h, 0, my);                          \
-}
+#define decl_bilin_func(op, dir, sz)                                                             \
+void ff_vp9_##op##_bilin_##sz##_##dir##_16_neon(uint8_t *dst, ptrdiff_t dst_stride,              \
+                                                const uint8_t *src, ptrdiff_t src_stride,        \
+                                                int h, int mx, int my)
+
+#define decl_bilin_funcs(sz)       \
+    decl_bilin_func(put, h,  sz);  \
+    decl_bilin_func(avg, h,  sz);  \
+    decl_bilin_func(put, v,  sz);  \
+    decl_bilin_func(avg, v,  sz);  \
+    decl_bilin_func(put, hv, sz);  \
+    decl_bilin_func(avg, hv, sz)
 
 #define decl_filter_funcs(op, dir, sz, bpp)  \
     decl_mc_func(op, regular, dir, sz, bpp); \
@@ -87,19 +83,11 @@ decl_mc_funcs(16, BPP);
 decl_mc_funcs(8, BPP);
 decl_mc_funcs(4, BPP);
 
-#define define_8tap_2d_funcs(sz, bpp)        \
-    define_8tap_2d_fn(put, regular, sz, bpp) \
-    define_8tap_2d_fn(put, sharp,   sz, bpp) \
-    define_8tap_2d_fn(put, smooth,  sz, bpp) \
-    define_8tap_2d_fn(avg, regular, sz, bpp) \
-    define_8tap_2d_fn(avg, sharp,   sz, bpp) \
-    define_8tap_2d_fn(avg, smooth,  sz, bpp)
-
-define_8tap_2d_funcs(64, BPP)
-define_8tap_2d_funcs(32, BPP)
-define_8tap_2d_funcs(16, BPP)
-define_8tap_2d_funcs(8,  BPP)
-define_8tap_2d_funcs(4,  BPP)
+decl_bilin_funcs(64);
+decl_bilin_funcs(32);
+decl_bilin_funcs(16);
+decl_bilin_funcs(8);
+decl_bilin_funcs(4);
 
 static av_cold void vp9dsp_mc_init_aarch64(VP9DSPContext *dsp)
 {
@@ -139,10 +127,16 @@ static av_cold void vp9dsp_mc_init_aarch64(VP9DSPContext *dsp)
     init_mc_func(idx, 1, avg, FILTER_8TAP_SHARP,   sharp,   dir, mx, my, sz, pfx, bpp); \
     init_mc_func(idx, 1, avg, FILTER_8TAP_SMOOTH,  smooth,  dir, mx, my, sz, pfx, bpp)
 
-#define init_mc_funcs_dirs(idx, sz, bpp)            \
-    init_mc_funcs(idx, v,  0, 1, sz, ff_vp9_, bpp); \
-    init_mc_funcs(idx, h,  1, 0, sz, ff_vp9_, bpp); \
-    init_mc_funcs(idx, hv, 1, 1, sz,        , bpp)
+#define init_mc_funcs_dirs(idx, sz, bpp)                                    \
+    init_mc_funcs(idx, v,  0, 1, sz, ff_vp9_, bpp);                         \
+    init_mc_funcs(idx, h,  1, 0, sz, ff_vp9_, bpp);                         \
+    init_mc_funcs(idx, hv, 1, 1, sz, ff_vp9_, bpp);                         \
+    dsp->mc[idx][FILTER_BILINEAR][0][1][0] = ff_vp9_put_bilin_##sz##_h_16_neon;  \
+    dsp->mc[idx][FILTER_BILINEAR][1][1][0] = ff_vp9_avg_bilin_##sz##_h_16_neon;  \
+    dsp->mc[idx][FILTER_BILINEAR][0][0][1] = ff_vp9_put_bilin_##sz##_v_16_neon;  \
+    dsp->mc[idx][FILTER_BILINEAR][1][0][1] = ff_vp9_avg_bilin_##sz##_v_16_neon;  \
+    dsp->mc[idx][FILTER_BILINEAR][0][1][1] = ff_vp9_put_bilin_##sz##_hv_16_neon; \
+    dsp->mc[idx][FILTER_BILINEAR][1][1][1] = ff_vp9_avg_bilin_##sz##_hv_16_neon
 
 
         init_avg(0, 64, _16_neon);

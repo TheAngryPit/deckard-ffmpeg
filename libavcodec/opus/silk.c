@@ -403,8 +403,9 @@ static inline void silk_count_children(OpusRangeCoder *rc, int model, int32_t to
                                        int32_t child[2])
 {
     if (total != 0) {
-        child[0] = ff_opus_rc_dec_cdf(rc,
-                       ff_silk_model_pulse_location[model] + (((total - 1 + 5) * (total - 1)) >> 1));
+        const uint16_t *cdf = ff_silk_model_pulse_location[model] + (((total - 1 + 5) * (total - 1)) >> 1);
+        child[0] = (total == 1) ? opus_rc_dec_cdf_256_bin(rc, cdf)
+                                : opus_rc_dec_cdf_256(rc, cdf);
         child[1] = total - child[0];
     } else {
         child[0] = 0;
@@ -425,17 +426,17 @@ static inline void silk_decode_excitation(SilkContext *s, OpusRangeCoder *rc,
     int32_t excitation[320];    // Q23
 
     /* excitation parameters */
-    seed = ff_opus_rc_dec_cdf(rc, ff_silk_model_lcg_seed);
+    seed = opus_rc_dec_cdf_256(rc, ff_silk_model_lcg_seed);
     shellblocks = ff_silk_shell_blocks[s->bandwidth][s->subframes >> 2];
-    ratelevel = ff_opus_rc_dec_cdf(rc, ff_silk_model_exc_rate[voiced]);
+    ratelevel = opus_rc_dec_cdf_256(rc, ff_silk_model_exc_rate[voiced]);
 
     for (i = 0; i < shellblocks; i++) {
-        pulsecount[i] = ff_opus_rc_dec_cdf(rc, ff_silk_model_pulse_count[ratelevel]);
+        pulsecount[i] = opus_rc_dec_cdf_256(rc, ff_silk_model_pulse_count[ratelevel]);
         if (pulsecount[i] == 17) {
             while (pulsecount[i] == 17 && ++lsbcount[i] != 10)
-                pulsecount[i] = ff_opus_rc_dec_cdf(rc, ff_silk_model_pulse_count[9]);
+                pulsecount[i] = opus_rc_dec_cdf_256(rc, ff_silk_model_pulse_count[9]);
             if (lsbcount[i] == 10)
-                pulsecount[i] = ff_opus_rc_dec_cdf(rc, ff_silk_model_pulse_count[10]);
+                pulsecount[i] = opus_rc_dec_cdf_256(rc, ff_silk_model_pulse_count[10]);
         }
     }
 
@@ -466,37 +467,49 @@ static inline void silk_decode_excitation(SilkContext *s, OpusRangeCoder *rc,
     }
 
     /* decode least significant bits */
-    for (i = 0; i < shellblocks << 4; i++) {
-        int bit;
-        for (bit = 0; bit < lsbcount[i >> 4]; bit++)
-            excitation[i] = (excitation[i] << 1) |
-                            ff_opus_rc_dec_cdf(rc, ff_silk_model_excitation_lsb);
+    for (i = 0; i < shellblocks; i++) {
+        int nb = lsbcount[i];
+        if (nb) {
+            int32_t *exc = excitation + 16 * i;
+            for (int j = 0; j < 16; j++) {
+                int32_t v = exc[j];
+                for (int bit = 0; bit < nb; bit++)
+                    v = (v << 1) | opus_rc_dec_cdf_256_bin(rc, ff_silk_model_excitation_lsb);
+                exc[j] = v;
+            }
+        }
     }
 
     /* decode signs */
-    for (i = 0; i < shellblocks << 4; i++) {
-        if (excitation[i] != 0) {
-            int sign = ff_opus_rc_dec_cdf(rc, ff_silk_model_excitation_sign[active +
-                                         voiced][qoffset_high][FFMIN(pulsecount[i >> 4], 6)]);
-            if (sign == 0)
-                excitation[i] *= -1;
+    for (i = 0; i < shellblocks; i++) {
+        const uint16_t *sign_cdf = ff_silk_model_excitation_sign[active + voiced][qoffset_high][FFMIN(pulsecount[i], 6)];
+        int32_t *exc = excitation + 16 * i;
+        for (int j = 0; j < 16; j++) {
+            if (exc[j] != 0) {
+                if (opus_rc_dec_cdf_256_bin(rc, sign_cdf) == 0)
+                    exc[j] = -exc[j];
+            }
         }
     }
 
     /* assemble the excitation */
-    for (i = 0; i < shellblocks << 4; i++) {
-        int value = excitation[i];
-        excitation[i] = value * 256 | ff_silk_quant_offset[voiced][qoffset_high];
-        if (value < 0)      excitation[i] += 20;
-        else if (value > 0) excitation[i] -= 20;
+    {
+        const int quant_off = ff_silk_quant_offset[voiced][qoffset_high];
+        const int nexc = shellblocks << 4;
+        for (i = 0; i < nexc; i++) {
+            int value = excitation[i];
+            int exc = value * 256 | quant_off;
+            if (value < 0)      exc += 20;
+            else if (value > 0) exc -= 20;
 
-        /* invert samples pseudorandomly */
-        seed = 196314165 * seed + 907633515;
-        if (seed & 0x80000000)
-            excitation[i] *= -1;
-        seed += value;
+            /* invert samples pseudorandomly */
+            seed = 196314165 * seed + 907633515;
+            if (seed & 0x80000000)
+                exc = -exc;
+            seed += value;
 
-        excitationf[i] = excitation[i] / 8388608.0f;
+            excitationf[i] = exc * (1.0f / 8388608.0f);
+        }
     }
 }
 
@@ -679,7 +692,7 @@ static void silk_decode_frame(SilkContext *s, OpusRangeCoder *rc,
         float *resptr = residual           + SILK_MAX_LAG + i * s->sflength;
         float *lpc    = frame->lpc_history + SILK_HISTORY + i * s->sflength;
         float sum;
-        int j, k;
+        int j;
 
         if (voiced) {
             int out_end;
@@ -695,11 +708,36 @@ static void silk_decode_frame(SilkContext *s, OpusRangeCoder *rc,
 
             /* when the LPC coefficients change, a re-whitening filter is used */
             /* to produce a residual that accounts for the change */
-            for (j = - sf[i].pitchlag - LTP_ORDER/2; j < out_end; j++) {
-                sum = dst[j];
-                for (k = 0; k < order; k++)
-                    sum -= lpc_coeff[k] * dst[j - k - 1];
-                resptr[j] = av_clipf(sum, -1.0f, 1.0f) * scale / sf[i].gain;
+            {
+                const float inv_gain_scale = scale / sf[i].gain;
+                const int j_start = -sf[i].pitchlag - LTP_ORDER / 2;
+                if (order == 16) {
+                    const float c0 = lpc_coeff[ 0], c1 = lpc_coeff[ 1], c2 = lpc_coeff[ 2], c3 = lpc_coeff[ 3];
+                    const float c4 = lpc_coeff[ 4], c5 = lpc_coeff[ 5], c6 = lpc_coeff[ 6], c7 = lpc_coeff[ 7];
+                    const float c8 = lpc_coeff[ 8], c9 = lpc_coeff[ 9], c10 = lpc_coeff[10], c11 = lpc_coeff[11];
+                    const float c12 = lpc_coeff[12], c13 = lpc_coeff[13], c14 = lpc_coeff[14], c15 = lpc_coeff[15];
+                    for (j = j_start; j < out_end; j++) {
+                        const float *d = dst + j;
+                        float s0 = c0 * d[-1] + c1 * d[-2] + c2 * d[-3] + c3 * d[-4];
+                        float s1 = c4 * d[-5] + c5 * d[-6] + c6 * d[-7] + c7 * d[-8];
+                        float s2 = c8 * d[-9] + c9 * d[-10] + c10 * d[-11] + c11 * d[-12];
+                        float s3 = c12 * d[-13] + c13 * d[-14] + c14 * d[-15] + c15 * d[-16];
+                        sum = d[0] - ((s0 + s1) + (s2 + s3));
+                        resptr[j] = av_clipf(sum, -1.0f, 1.0f) * inv_gain_scale;
+                    }
+                } else {
+                    const float c0 = lpc_coeff[0], c1 = lpc_coeff[1], c2 = lpc_coeff[2], c3 = lpc_coeff[3];
+                    const float c4 = lpc_coeff[4], c5 = lpc_coeff[5], c6 = lpc_coeff[6], c7 = lpc_coeff[7];
+                    const float c8 = lpc_coeff[8], c9 = lpc_coeff[9];
+                    for (j = j_start; j < out_end; j++) {
+                        const float *d = dst + j;
+                        float s0 = c0 * d[-1] + c1 * d[-2] + c2 * d[-3] + c3 * d[-4];
+                        float s1 = c4 * d[-5] + c5 * d[-6] + c6 * d[-7] + c7 * d[-8];
+                        float s2 = c8 * d[-9] + c9 * d[-10];
+                        sum = d[0] - ((s0 + s1) + s2);
+                        resptr[j] = av_clipf(sum, -1.0f, 1.0f) * inv_gain_scale;
+                    }
+                }
             }
 
             if (out_end) {
@@ -708,23 +746,53 @@ static void silk_decode_frame(SilkContext *s, OpusRangeCoder *rc,
                     resptr[j] *= rescale;
             }
 
-            /* LTP synthesis */
-            for (j = 0; j < s->sflength; j++) {
-                sum = resptr[j];
-                for (k = 0; k < LTP_ORDER; k++)
-                    sum += sf[i].ltptaps[k] * resptr[j - sf[i].pitchlag + LTP_ORDER/2 - k];
-                resptr[j] = sum;
+            /* LTP synthesis (unrolled 5-tap) */
+            {
+                const float t0 = sf[i].ltptaps[0], t1 = sf[i].ltptaps[1],
+                            t2 = sf[i].ltptaps[2], t3 = sf[i].ltptaps[3],
+                            t4 = sf[i].ltptaps[4];
+                const float *lag = resptr - sf[i].pitchlag + LTP_ORDER / 2;
+                const int sflen = s->sflength;
+                for (j = 0; j < sflen; j++) {
+                    const float *p = lag + j;
+                    resptr[j] += (t0 * p[0] + t1 * p[-1]) + (t2 * p[-2] + t3 * p[-3]) + t4 * p[-4];
+                }
             }
         }
 
-        /* LPC synthesis */
-        for (j = 0; j < s->sflength; j++) {
-            sum = resptr[j] * sf[i].gain;
-            for (k = 1; k <= order; k++)
-                sum += lpc_coeff[k - 1] * lpc[j - k];
-
-            lpc[j] = sum;
-            dst[j] = av_clipf(sum, -1.0f, 1.0f);
+        /* LPC synthesis (unrolled order 16 / 10) */
+        {
+            const float gain = sf[i].gain;
+            const int sflen = s->sflength;
+            if (order == 16) {
+                const float c0  = lpc_coeff[ 0], c1  = lpc_coeff[ 1], c2  = lpc_coeff[ 2], c3  = lpc_coeff[ 3];
+                const float c4  = lpc_coeff[ 4], c5  = lpc_coeff[ 5], c6  = lpc_coeff[ 6], c7  = lpc_coeff[ 7];
+                const float c8  = lpc_coeff[ 8], c9  = lpc_coeff[ 9], c10 = lpc_coeff[10], c11 = lpc_coeff[11];
+                const float c12 = lpc_coeff[12], c13 = lpc_coeff[13], c14 = lpc_coeff[14], c15 = lpc_coeff[15];
+                for (j = 0; j < sflen; j++) {
+                    const float *p = lpc + j;
+                    float s0 = c0 * p[-1] + c1 * p[-2] + c2 * p[-3] + c3 * p[-4];
+                    float s1 = c4 * p[-5] + c5 * p[-6] + c6 * p[-7] + c7 * p[-8];
+                    float s2 = c8 * p[-9] + c9 * p[-10] + c10 * p[-11] + c11 * p[-12];
+                    float s3 = c12 * p[-13] + c13 * p[-14] + c14 * p[-15] + c15 * p[-16];
+                    sum = resptr[j] * gain + ((s0 + s1) + (s2 + s3));
+                    lpc[j] = sum;
+                    dst[j] = av_clipf(sum, -1.0f, 1.0f);
+                }
+            } else {
+                const float c0 = lpc_coeff[0], c1 = lpc_coeff[1], c2 = lpc_coeff[2], c3 = lpc_coeff[3];
+                const float c4 = lpc_coeff[4], c5 = lpc_coeff[5], c6 = lpc_coeff[6], c7 = lpc_coeff[7];
+                const float c8 = lpc_coeff[8], c9 = lpc_coeff[9];
+                for (j = 0; j < sflen; j++) {
+                    const float *p = lpc + j;
+                    float s0 = c0 * p[-1] + c1 * p[-2] + c2 * p[-3] + c3 * p[-4];
+                    float s1 = c4 * p[-5] + c5 * p[-6] + c6 * p[-7] + c7 * p[-8];
+                    float s2 = c8 * p[-9] + c9 * p[-10];
+                    sum = resptr[j] * gain + ((s0 + s1) + s2);
+                    lpc[j] = sum;
+                    dst[j] = av_clipf(sum, -1.0f, 1.0f);
+                }
+            }
         }
     }
 
@@ -735,31 +803,40 @@ static void silk_decode_frame(SilkContext *s, OpusRangeCoder *rc,
     frame->coded = 1;
 }
 
-static void silk_unmix_ms(SilkContext *s, float *l, float *r)
+static void silk_unmix_ms(SilkContext *s, float *restrict l, float *restrict r)
 {
-    float *mid    = s->frame[0].output + SILK_HISTORY - s->flength;
-    float *side   = s->frame[1].output + SILK_HISTORY - s->flength;
+    const float *restrict mid  = s->frame[0].output + SILK_HISTORY - s->flength;
+    const float *restrict side = s->frame[1].output + SILK_HISTORY - s->flength;
     float w0_prev = s->prev_stereo_weights[0];
     float w1_prev = s->prev_stereo_weights[1];
     float w0      = s->stereo_weights[0];
     float w1      = s->stereo_weights[1];
     int n1        = ff_silk_stereo_interp_len[s->bandwidth];
+    int flen      = s->flength;
+    float step0   = (w0 - w0_prev) / (float)n1;
+    float step1   = (w1 - w1_prev) / (float)n1;
+    float w1p     = 1.0f + w1;
+    float w1m     = 1.0f - w1;
     int i;
 
     for (i = 0; i < n1; i++) {
-        float interp0 = w0_prev + i * (w0 - w0_prev) / n1;
-        float interp1 = w1_prev + i * (w1 - w1_prev) / n1;
-        float p0      = 0.25 * (mid[i - 2] + 2 * mid[i - 1] + mid[i]);
+        float interp0 = w0_prev + i * step0;
+        float interp1 = w1_prev + i * step1;
+        float m1      = mid[i - 1];
+        float p0      = 0.25f * (mid[i - 2] + 2.0f * m1 + mid[i]);
+        float s_term  = side[i - 1] + interp0 * p0;
 
-        l[i] = av_clipf((1 + interp1) * mid[i - 1] + side[i - 1] + interp0 * p0, -1.0, 1.0);
-        r[i] = av_clipf((1 - interp1) * mid[i - 1] - side[i - 1] - interp0 * p0, -1.0, 1.0);
+        l[i] = av_clipf((1.0f + interp1) * m1 + s_term, -1.0f, 1.0f);
+        r[i] = av_clipf((1.0f - interp1) * m1 - s_term, -1.0f, 1.0f);
     }
 
-    for (; i < s->flength; i++) {
-        float p0 = 0.25 * (mid[i - 2] + 2 * mid[i - 1] + mid[i]);
+    for (; i < flen; i++) {
+        float m1     = mid[i - 1];
+        float p0     = 0.25f * (mid[i - 2] + 2.0f * m1 + mid[i]);
+        float s_term = side[i - 1] + w0 * p0;
 
-        l[i] = av_clipf((1 + w1) * mid[i - 1] + side[i - 1] + w0 * p0, -1.0, 1.0);
-        r[i] = av_clipf((1 - w1) * mid[i - 1] - side[i - 1] - w0 * p0, -1.0, 1.0);
+        l[i] = av_clipf(w1p * m1 + s_term, -1.0f, 1.0f);
+        r[i] = av_clipf(w1m * m1 - s_term, -1.0f, 1.0f);
     }
 
     memcpy(s->prev_stereo_weights, s->stereo_weights, sizeof(s->stereo_weights));

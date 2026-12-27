@@ -51,6 +51,29 @@ pf_dwt_beta:   times 8 dd 0x3d5901ae
 pf_dwt_alpha:  times 8 dd 0x3fcb0673
 pf_dwt_khalf:  dd 0x3f1d7658
 pf_dwt_x:      dd 0x3f5019c3
+ALIGN 32
+pd_7fffffff:   times 8 dd 0x7fffffff
+pd_16:         times 8 dd 16
+pq_32767:      times 4 dq 32767
+pb_p3_16_r01:  db  0, 1, -1,-1, -1,-1,  2, 3, -1,-1, -1,-1,  4, 5, -1,-1
+               db -1,-1,  6, 7, -1,-1, -1,-1,  8, 9, -1,-1, -1,-1, 10,11
+pb_p3_16_g01:  db -1,-1,  0, 1, -1,-1, -1,-1,  2, 3, -1,-1, -1,-1,  4, 5
+               db -1,-1, -1,-1,  6, 7, -1,-1, -1,-1,  8, 9, -1,-1, -1,-1
+pb_p3_16_b01:  db -1,-1, -1,-1,  0, 1, -1,-1, -1,-1,  2, 3, -1,-1, -1,-1
+               db  4, 5, -1,-1, -1,-1,  6, 7, -1,-1, -1,-1,  8, 9, -1,-1
+pb_p3_16_r2:   db -1,-1, -1,-1, 12,13, -1,-1, -1,-1, 14,15, -1,-1, -1,-1
+pb_p3_16_g2:   db 10,11, -1,-1, -1,-1, 12,13, -1,-1, -1,-1, 14,15, -1,-1
+pb_p3_16_b2:   db -1,-1, 10,11, -1,-1, -1,-1, 12,13, -1,-1, -1,-1, 14,15
+ALIGN 32
+pb_p3_8_r01:   db  0,-1,-1,  1,-1,-1,  2,-1,-1,  3,-1,-1,  4,-1,-1,  5
+               db -1,-1,  6,-1,-1,  7,-1,-1,  8,-1,-1,  9,-1,-1, 10,-1
+pb_p3_8_g01:   db -1, 0,-1, -1, 1,-1, -1, 2,-1, -1, 3,-1, -1, 4,-1, -1
+               db  5,-1, -1, 6,-1, -1, 7,-1, -1, 8,-1, -1, 9,-1, -1,10
+pb_p3_8_b01:   db -1,-1, 0, -1,-1, 1, -1,-1, 2, -1,-1, 3, -1,-1, 4, -1
+               db -1, 5, -1,-1, 6, -1,-1, 7, -1,-1, 8, -1,-1, 9, -1,-1
+pb_p3_8_r2:    db -1, 11,-1,-1, 12,-1,-1, 13,-1,-1, 14,-1,-1, 15,-1,-1
+pb_p3_8_g2:    db -1, -1,11,-1, -1,12,-1, -1,13,-1, -1,14,-1, -1,15,-1
+pb_p3_8_b2:    db 10, -1,-1,11, -1,-1,12, -1,-1,13, -1,-1,14, -1,-1,15
 %endif
 
 SECTION .text
@@ -3185,6 +3208,584 @@ align 16
     jnz      .row_loop
 .ret:
     RET
+
+;***************************************************************************
+; Decoder Dequantization & Write-Frame Kernels (AVX2)
+;***************************************************************************
+
+;***************************************************************************
+; ff_dequant_float_avx2(float *dst, ptrdiff_t dst_stride,
+;                       const int32_t *src, ptrdiff_t src_stride,
+;                       int width, int height, const float *fscale)
+;***************************************************************************
+cglobal dequant_float, 7, 10, 5, dst, dstride, src, sstride, w, h, fscale, off, rem, tmp
+    test          wd, wd
+    jle      .ret
+    test          hd, hd
+    jle      .ret
+    mov           wd, wd
+    shl     dstrideq, 2
+    shl     sstrideq, 2
+    vbroadcastss  m3, [fscaleq]
+    vmovdqa       m4, [pd_7fffffff]
+align 16
+.row_loop:
+    xor         offq, offq
+    mov         remq, wq
+    cmp         remq, 8
+    jl       .tail
+.vec8:
+    vmovdqu       m0, [srcq + offq]
+    vpand         m1, m0, m4
+    vpsrad        m2, m0, 31
+    vpxor         m1, m1, m2
+    vpsubd        m1, m1, m2
+    vcvtdq2ps     m1, m1
+    vmulps        m1, m1, m3
+    vmovups [dstq + offq], m1
+    add         offq, 32
+    sub         remq, 8
+    cmp         remq, 8
+    jge      .vec8
+.tail:
+    test        remq, remq
+    jz       .next_row
+.sc:
+    mov         tmpd, [srcq + offq]
+    mov      fscaled, tmpd
+    and         tmpd, 0x7fffffff
+    sar      fscaled, 31
+    xor         tmpd, fscaled
+    sub         tmpd, fscaled
+    vcvtsi2ss    xm0, xm3, tmpd
+    vmulss       xm0, xm0, xm3
+    vmovss [dstq + offq], xm0
+    add         offq, 4
+    dec         remq
+    jnz      .sc
+.next_row:
+    add         dstq, dstrideq
+    add         srcq, sstrideq
+    dec           hd
+    jnz      .row_loop
+.ret:
+    RET
+
+;***************************************************************************
+; ff_dequant_int_53_avx2(int32_t *dst, ptrdiff_t dst_stride,
+;                        const int32_t *src, ptrdiff_t src_stride,
+;                        int width, int height, int downshift)
+;***************************************************************************
+cglobal dequant_int_53, 7, 9, 5, dst, dstride, src, sstride, w, h, sh, off, rem
+    test          wd, wd
+    jle      .ret
+    test          hd, hd
+    jle      .ret
+    mov           wd, wd
+    shl     dstrideq, 2
+    shl     sstrideq, 2
+    vmovd        xm3, shd
+    vmovdqa       m4, [pd_7fffffff]
+align 16
+.row_loop:
+    xor         offq, offq
+    mov         remq, wq
+    cmp         remq, 8
+    jl       .tail
+.vec8:
+    vmovdqu       m0, [srcq + offq]
+    vpand         m1, m0, m4
+    vpsrad        m2, m0, 31
+    vpsrld        m1, m1, xm3
+    vpxor         m1, m1, m2
+    vpsubd        m1, m1, m2
+    vmovdqu [dstq + offq], m1
+    add         offq, 32
+    sub         remq, 8
+    cmp         remq, 8
+    jge      .vec8
+.tail:
+    test        remq, remq
+    jz       .next_row
+.sc:
+    vmovd        xm0, [srcq + offq]
+    vpand        xm1, xm0, xm4
+    vpsrad       xm2, xm0, 31
+    vpsrld       xm1, xm1, xm3
+    vpxor        xm1, xm1, xm2
+    vpsubd       xm1, xm1, xm2
+    vmovd [dstq + offq], xm1
+    add         offq, 4
+    dec         remq
+    jnz      .sc
+.next_row:
+    add         dstq, dstrideq
+    add         srcq, sstrideq
+    dec           hd
+    jnz      .row_loop
+.ret:
+    RET
+
+;***************************************************************************
+; ff_dequant_int_97_avx2(int32_t *dst, ptrdiff_t dst_stride,
+;                        const int32_t *src, ptrdiff_t src_stride,
+;                        int width, int height, int32_t scale)
+;***************************************************************************
+cglobal dequant_int_97, 7, 11, 10, dst, dstride, src, sstride, w, h, scale, off, rem, t0, t1
+    test          wd, wd
+    jle      .ret
+    test          hd, hd
+    jle      .ret
+    mov           wd, wd
+    shl     dstrideq, 2
+    shl     sstrideq, 2
+    movsxd    scaleq, scaled
+    vmovdqa       m5, [pd_7fffffff]
+    vmovdqa       m6, [pd_16]
+    vmovd        xm7, scaled
+    vpbroadcastd  m7, xm7
+    vmovdqa       m8, [pq_32767]
+    vpxor         m9, m9, m9
+align 16
+.row_loop:
+    xor         offq, offq
+    mov         remq, wq
+    cmp         remq, 8
+    jl       .tail
+.vec8:
+    vmovdqu       m0, [srcq + offq]
+    vpand         m1, m0, m5
+    vpsrad        m2, m0, 31
+    vpxor         m1, m1, m2
+    vpsubd        m1, m1, m2
+    vpsrad        m1, m1, 1
+    vpaddd        m1, m1, m6
+    vpsrad        m1, m1, 5
+    vpmuldq       m2, m1, m7
+    vpsrlq        m1, m1, 32
+    vpmuldq       m1, m1, m7
+    vpcmpgtq      m3, m2, m9
+    vpaddq        m2, m2, m8
+    vpsubq        m2, m2, m3
+    vpsrlq        m2, m2, 16
+    vpcmpgtq      m4, m1, m9
+    vpaddq        m1, m1, m8
+    vpsubq        m1, m1, m4
+    vpsrlq        m1, m1, 16
+    vpsllq        m1, m1, 32
+    vpblendd      m0, m2, m1, 0xAA
+    vmovdqu [dstq + offq], m0
+    add         offq, 32
+    sub         remq, 8
+    cmp         remq, 8
+    jge      .vec8
+.tail:
+    test        remq, remq
+    jz       .next_row
+.sc:
+    mov          t0d, [srcq + offq]
+    mov          t1d, t0d
+    and          t0d, 0x7fffffff
+    sar          t1d, 31
+    xor          t0d, t1d
+    sub          t0d, t1d
+    sar          t0d, 1
+    add          t0d, 16
+    sar          t0d, 5
+    movsxd       t0q, t0d
+    imul         t0q, scaleq
+    lea          t1q, [t0q + 32767]
+    test         t0q, t0q
+    lea          t0q, [t0q + 32768]
+    cmovle       t0q, t1q
+    sar          t0q, 16
+    mov [dstq + offq], t0d
+    add         offq, 4
+    dec         remq
+    jnz      .sc
+.next_row:
+    add         dstq, dstrideq
+    add         srcq, sstrideq
+    dec           hd
+    jnz      .row_loop
+.ret:
+    RET
+
+;***************************************************************************
+; WRITE_PLANE_AVX2 bits (8/16), kind (float/int)
+; (uint{8,16}_t *dst, const {float,int32_t} *src, int len,
+;  int dc_shift, int max_val, int lshift)
+;***************************************************************************
+%macro WRITE_PLANE_AVX2 2
+cglobal write_plane_%1_%2, 6, 7, 7, dst, src, len, dc, maxv, sh, tmp
+    test        lend, lend
+    jle      .ret
+    mov         lend, lend
+    vmovd        xm3, dcd
+    vpbroadcastd  m3, xm3
+    vmovd        xm4, maxvd
+    vpbroadcastd  m4, xm4
+    vmovd        xm5, shd
+    vpxor         m6, m6, m6
+    cmp         lenq, 16
+    jl       .chk8
+align 16
+.vec16:
+%ifidn %2, float
+    vcvtps2dq     m0, [srcq]
+    vcvtps2dq     m1, [srcq + 32]
+%else
+    vmovdqu       m0, [srcq]
+    vmovdqu       m1, [srcq + 32]
+%endif
+    vpaddd        m0, m0, m3
+    vpaddd        m1, m1, m3
+    vpmaxsd       m0, m0, m6
+    vpmaxsd       m1, m1, m6
+    vpminsd       m0, m0, m4
+    vpminsd       m1, m1, m4
+    vpslld        m0, m0, xm5
+    vpslld        m1, m1, xm5
+    vpackusdw     m0, m0, m1
+    vpermq        m0, m0, 0xD8
+%if %1 == 16
+    vmovdqu   [dstq], m0
+    add         dstq, 32
+%else
+    vextracti128 xm1, m0, 1
+    vpackuswb    xm0, xm0, xm1
+    vmovdqu   [dstq], xm0
+    add         dstq, 16
+%endif
+    add         srcq, 64
+    sub         lenq, 16
+    cmp         lenq, 16
+    jge      .vec16
+.chk8:
+    cmp         lenq, 8
+    jl       .tail
+%ifidn %2, float
+    vcvtps2dq     m0, [srcq]
+%else
+    vmovdqu       m0, [srcq]
+%endif
+    vpaddd        m0, m0, m3
+    vpmaxsd       m0, m0, m6
+    vpminsd       m0, m0, m4
+    vpslld        m0, m0, xm5
+    vextracti128 xm1, m0, 1
+    vpackusdw    xm0, xm0, xm1
+%if %1 == 16
+    vmovdqu   [dstq], xm0
+    add         dstq, 16
+%else
+    vpackuswb    xm0, xm0, xm0
+    vmovq     [dstq], xm0
+    add         dstq, 8
+%endif
+    add         srcq, 32
+    sub         lenq, 8
+.tail:
+    test        lenq, lenq
+    jz       .ret
+.sc:
+%ifidn %2, float
+    vcvtss2si   tmpd, [srcq]
+    vmovd        xm0, tmpd
+%else
+    vmovd        xm0, [srcq]
+%endif
+    vpaddd       xm0, xm0, xm3
+    vpmaxsd      xm0, xm0, xm6
+    vpminsd      xm0, xm0, xm4
+    vpslld       xm0, xm0, xm5
+    vmovd       tmpd, xm0
+%if %1 == 16
+    mov       [dstq], tmpw
+    add         dstq, 2
+%else
+    mov       [dstq], tmpb
+    add         dstq, 1
+%endif
+    add         srcq, 4
+    dec         lenq
+    jnz      .sc
+.ret:
+    RET
+%endmacro
+
+WRITE_PLANE_AVX2  8, float
+WRITE_PLANE_AVX2  8, int
+WRITE_PLANE_AVX2 16, float
+WRITE_PLANE_AVX2 16, int
+
+;***************************************************************************
+; WRITE_PACKED3_16_AVX2 kind (float/int)
+; (uint16_t *dst, const T *src0, const T *src1, const T *src2,
+;  int len, int dc_shift, int max_val, int lshift)
+; Interleaves 8 pixels (24 uint16_t = 48 bytes) per iteration (Cinema DCP XYZ12 / RGB48).
+;***************************************************************************
+%macro WRITE_PACKED3_16_AVX2 1
+cglobal write_packed3_16_%1, 8, 9, 10, dst, src0, src1, src2, len, dc, maxv, sh, tmp
+    test        lend, lend
+    jle      .ret
+    mov         lend, lend
+    vmovd        xm6, dcd
+    vpbroadcastd  m6, xm6
+    vmovd        xm7, maxvd
+    vpbroadcastd  m7, xm7
+    vmovd        xm8, shd
+    vpxor         m9, m9, m9
+    cmp         lenq, 8
+    jl       .tail
+align 16
+.vec8:
+%ifidn %1, float
+    vcvtps2dq     m0, [src0q]
+    vcvtps2dq     m1, [src1q]
+    vcvtps2dq     m2, [src2q]
+%else
+    vmovdqu       m0, [src0q]
+    vmovdqu       m1, [src1q]
+    vmovdqu       m2, [src2q]
+%endif
+    vpaddd        m0, m0, m6
+    vpaddd        m1, m1, m6
+    vpaddd        m2, m2, m6
+    vpmaxsd       m0, m0, m9
+    vpmaxsd       m1, m1, m9
+    vpmaxsd       m2, m2, m9
+    vpminsd       m0, m0, m7
+    vpminsd       m1, m1, m7
+    vpminsd       m2, m2, m7
+    vpslld        m0, m0, xm8
+    vpslld        m1, m1, xm8
+    vpslld        m2, m2, xm8
+    vextracti128 xm3, m0, 1
+    vextracti128 xm4, m1, 1
+    vextracti128 xm5, m2, 1
+    vpackusdw    xm0, xm0, xm3
+    vpackusdw    xm1, xm1, xm4
+    vpackusdw    xm2, xm2, xm5
+    vinserti128   m0, m0, xm0, 1
+    vinserti128   m1, m1, xm1, 1
+    vinserti128   m2, m2, xm2, 1
+    vpshufb       m3, m0, [pb_p3_16_r01]
+    vpshufb       m4, m1, [pb_p3_16_g01]
+    vpshufb       m5, m2, [pb_p3_16_b01]
+    vpor          m3, m3, m4
+    vpor          m3, m3, m5
+    vmovdqu   [dstq], m3
+    vpshufb      xm3, xm0, [pb_p3_16_r2]
+    vpshufb      xm4, xm1, [pb_p3_16_g2]
+    vpshufb      xm5, xm2, [pb_p3_16_b2]
+    vpor         xm3, xm3, xm4
+    vpor         xm3, xm3, xm5
+    vmovdqu [dstq + 32], xm3
+    add        src0q, 32
+    add        src1q, 32
+    add        src2q, 32
+    add         dstq, 48
+    sub         lenq, 8
+    cmp         lenq, 8
+    jge      .vec8
+.tail:
+    test        lenq, lenq
+    jz       .ret
+.sc:
+%ifidn %1, float
+    vcvtss2si   tmpd, [src0q]
+    vmovd        xm0, tmpd
+    vcvtss2si   tmpd, [src1q]
+    vmovd        xm1, tmpd
+    vcvtss2si   tmpd, [src2q]
+    vmovd        xm2, tmpd
+%else
+    vmovd        xm0, [src0q]
+    vmovd        xm1, [src1q]
+    vmovd        xm2, [src2q]
+%endif
+    vpaddd       xm0, xm0, xm6
+    vpaddd       xm1, xm1, xm6
+    vpaddd       xm2, xm2, xm6
+    vpmaxsd      xm0, xm0, xm9
+    vpmaxsd      xm1, xm1, xm9
+    vpmaxsd      xm2, xm2, xm9
+    vpminsd      xm0, xm0, xm7
+    vpminsd      xm1, xm1, xm7
+    vpminsd      xm2, xm2, xm7
+    vpslld       xm0, xm0, xm8
+    vpslld       xm1, xm1, xm8
+    vpslld       xm2, xm2, xm8
+    vmovd       tmpd, xm0
+    mov       [dstq], tmpw
+    vmovd       tmpd, xm1
+    mov   [dstq + 2], tmpw
+    vmovd       tmpd, xm2
+    mov   [dstq + 4], tmpw
+    add        src0q, 4
+    add        src1q, 4
+    add        src2q, 4
+    add         dstq, 6
+    dec         lenq
+    jnz      .sc
+.ret:
+    RET
+%endmacro
+
+WRITE_PACKED3_16_AVX2 float
+WRITE_PACKED3_16_AVX2 int
+
+;***************************************************************************
+; WRITE_PACKED3_8_AVX2 kind (float/int)
+; (uint8_t *dst, const T *src0, const T *src1, const T *src2,
+;  int len, int dc_shift, int max_val, int lshift)
+; Interleaves 16 pixels (48 uint8_t bytes) per iteration (RGB24).
+;***************************************************************************
+%macro WRITE_PACKED3_8_AVX2 1
+cglobal write_packed3_8_%1, 8, 9, 10, dst, src0, src1, src2, len, dc, maxv, sh, tmp
+    test        lend, lend
+    jle      .ret
+    mov         lend, lend
+    vmovd        xm6, dcd
+    vpbroadcastd  m6, xm6
+    vmovd        xm7, maxvd
+    vpbroadcastd  m7, xm7
+    vmovd        xm8, shd
+    vpxor         m9, m9, m9
+    cmp         lenq, 16
+    jl       .tail
+align 16
+.vec16:
+    ; Channel 0 -> xm0 (16 bytes)
+%ifidn %1, float
+    vcvtps2dq     m0, [src0q]
+    vcvtps2dq     m3, [src0q + 32]
+%else
+    vmovdqu       m0, [src0q]
+    vmovdqu       m3, [src0q + 32]
+%endif
+    vpaddd        m0, m0, m6
+    vpaddd        m3, m3, m6
+    vpmaxsd       m0, m0, m9
+    vpmaxsd       m3, m3, m9
+    vpminsd       m0, m0, m7
+    vpminsd       m3, m3, m7
+    vpslld        m0, m0, xm8
+    vpslld        m3, m3, xm8
+    vpackusdw     m0, m0, m3
+    vpermq        m0, m0, 0xD8
+    vextracti128 xm3, m0, 1
+    vpackuswb    xm0, xm0, xm3
+    ; Channel 1 -> xm1 (16 bytes)
+%ifidn %1, float
+    vcvtps2dq     m1, [src1q]
+    vcvtps2dq     m3, [src1q + 32]
+%else
+    vmovdqu       m1, [src1q]
+    vmovdqu       m3, [src1q + 32]
+%endif
+    vpaddd        m1, m1, m6
+    vpaddd        m3, m3, m6
+    vpmaxsd       m1, m1, m9
+    vpmaxsd       m3, m3, m9
+    vpminsd       m1, m1, m7
+    vpminsd       m3, m3, m7
+    vpslld        m1, m1, xm8
+    vpslld        m3, m3, xm8
+    vpackusdw     m1, m1, m3
+    vpermq        m1, m1, 0xD8
+    vextracti128 xm3, m1, 1
+    vpackuswb    xm1, xm1, xm3
+    ; Channel 2 -> xm2 (16 bytes)
+%ifidn %1, float
+    vcvtps2dq     m2, [src2q]
+    vcvtps2dq     m3, [src2q + 32]
+%else
+    vmovdqu       m2, [src2q]
+    vmovdqu       m3, [src2q + 32]
+%endif
+    vpaddd        m2, m2, m6
+    vpaddd        m3, m3, m6
+    vpmaxsd       m2, m2, m9
+    vpmaxsd       m3, m3, m9
+    vpminsd       m2, m2, m7
+    vpminsd       m3, m3, m7
+    vpslld        m2, m2, xm8
+    vpslld        m3, m3, xm8
+    vpackusdw     m2, m2, m3
+    vpermq        m2, m2, 0xD8
+    vextracti128 xm3, m2, 1
+    vpackuswb    xm2, xm2, xm3
+    ; Interleave R, G, B -> 48 bytes
+    vinserti128   m0, m0, xm0, 1
+    vinserti128   m1, m1, xm1, 1
+    vinserti128   m2, m2, xm2, 1
+    vpshufb       m3, m0, [pb_p3_8_r01]
+    vpshufb       m4, m1, [pb_p3_8_g01]
+    vpshufb       m5, m2, [pb_p3_8_b01]
+    vpor          m3, m3, m4
+    vpor          m3, m3, m5
+    vmovdqu   [dstq], m3
+    vpshufb      xm3, xm0, [pb_p3_8_r2]
+    vpshufb      xm4, xm1, [pb_p3_8_g2]
+    vpshufb      xm5, xm2, [pb_p3_8_b2]
+    vpor         xm3, xm3, xm4
+    vpor         xm3, xm3, xm5
+    vmovdqu [dstq + 32], xm3
+    add        src0q, 64
+    add        src1q, 64
+    add        src2q, 64
+    add         dstq, 48
+    sub         lenq, 16
+    cmp         lenq, 16
+    jge      .vec16
+.tail:
+    test        lenq, lenq
+    jz       .ret
+.sc:
+%ifidn %1, float
+    vcvtss2si   tmpd, [src0q]
+    vmovd        xm0, tmpd
+    vcvtss2si   tmpd, [src1q]
+    vmovd        xm1, tmpd
+    vcvtss2si   tmpd, [src2q]
+    vmovd        xm2, tmpd
+%else
+    vmovd        xm0, [src0q]
+    vmovd        xm1, [src1q]
+    vmovd        xm2, [src2q]
+%endif
+    vpaddd       xm0, xm0, xm6
+    vpaddd       xm1, xm1, xm6
+    vpaddd       xm2, xm2, xm6
+    vpmaxsd      xm0, xm0, xm9
+    vpmaxsd      xm1, xm1, xm9
+    vpmaxsd      xm2, xm2, xm9
+    vpminsd      xm0, xm0, xm7
+    vpminsd      xm1, xm1, xm7
+    vpminsd      xm2, xm2, xm7
+    vpslld       xm0, xm0, xm8
+    vpslld       xm1, xm1, xm8
+    vpslld       xm2, xm2, xm8
+    vmovd       tmpd, xm0
+    mov       [dstq], tmpb
+    vmovd       tmpd, xm1
+    mov   [dstq + 1], tmpb
+    vmovd       tmpd, xm2
+    mov   [dstq + 2], tmpb
+    add        src0q, 4
+    add        src1q, 4
+    add        src2q, 4
+    add         dstq, 3
+    dec         lenq
+    jnz      .sc
+.ret:
+    RET
+%endmacro
+
+WRITE_PACKED3_8_AVX2 float
+WRITE_PACKED3_8_AVX2 int
 
 %if HAVE_AVX512_EXTERNAL
 INIT_ZMM avx512

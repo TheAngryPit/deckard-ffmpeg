@@ -21,10 +21,15 @@
 
 %include "libavutil/x86/x86util.asm"
 
+SECTION_RODATA 32
+
+pw_4095: times 16 dw 4095
+
 SECTION .text
 
 cextern pw_1023
 %define max_pixels_10 pw_1023
+%define max_pixels_12 pw_4095
 
 ; the add_res macros and functions were largely inspired by h264_idct.asm from the x264 project
 %macro ADD_RES_4_8 1
@@ -172,15 +177,15 @@ cglobal hevc_add_residual_32_8, 3, 5, 7
     RET
 %endif ;HAVE_AVX2_EXTERNAL
 
-%macro ADD_RES_SSE_8_10 4
+%macro ADD_RES_SSE_8_HBD 4
     mova              m0, [%4]
     mova              m1, [%4+16]
     mova              m2, [%4+32]
     mova              m3, [%4+48]
-    paddw             m0, [%1+0]
-    paddw             m1, [%1+%2]
-    paddw             m2, [%1+%2*2]
-    paddw             m3, [%1+%3]
+    paddsw            m0, [%1+0]
+    paddsw            m1, [%1+%2]
+    paddsw            m2, [%1+%2*2]
+    paddsw            m3, [%1+%3]
     CLIPW             m0, m4, m5
     CLIPW             m1, m4, m5
     CLIPW             m2, m4, m5
@@ -191,28 +196,28 @@ cglobal hevc_add_residual_32_8, 3, 5, 7
     mova         [%1+%3], m3
 %endmacro
 
-%macro ADD_RES_SSE_4_10 3
+%macro ADD_RES_SSE_4_HBD 3
     movq              m0, [%1+0]
     movq              m4, [%3]
-    paddw             m0, m4
+    paddsw            m0, m4
     movq              m1, [%1+%2]
     movq              m4, [%3+8]
-    paddw             m1, m4
+    paddsw            m1, m4
     CLIPW             m0, m2, m3
     CLIPW             m1, m2, m3
     movq          [%1+0], m0
     movq         [%1+%2], m1
 %endmacro
 
-%macro ADD_RES_SSE_16_10 3
+%macro ADD_RES_SSE_16_HBD 3
     mova              m0, [%3]
     mova              m1, [%3+16]
     mova              m2, [%3+32]
     mova              m3, [%3+48]
-    paddw             m0, [%1]
-    paddw             m1, [%1+16]
-    paddw             m2, [%1+%2]
-    paddw             m3, [%1+%2+16]
+    paddsw            m0, [%1]
+    paddsw            m1, [%1+16]
+    paddsw            m2, [%1+%2]
+    paddsw            m3, [%1+%2+16]
     CLIPW             m0, m4, m5
     CLIPW             m1, m4, m5
     CLIPW             m2, m4, m5
@@ -223,16 +228,16 @@ cglobal hevc_add_residual_32_8, 3, 5, 7
     mova      [%1+%2+16], m3
 %endmacro
 
-%macro ADD_RES_SSE_32_10 2
+%macro ADD_RES_SSE_32_HBD 2
     mova              m0, [%2]
     mova              m1, [%2+16]
     mova              m2, [%2+32]
     mova              m3, [%2+48]
 
-    paddw             m0, [%1]
-    paddw             m1, [%1+16]
-    paddw             m2, [%1+32]
-    paddw             m3, [%1+48]
+    paddsw            m0, [%1]
+    paddsw            m1, [%1+16]
+    paddsw            m2, [%1+32]
+    paddsw            m3, [%1+48]
     CLIPW             m0, m4, m5
     CLIPW             m1, m4, m5
     CLIPW             m2, m4, m5
@@ -243,121 +248,130 @@ cglobal hevc_add_residual_32_8, 3, 5, 7
     mova         [%1+48], m3
 %endmacro
 
-%macro ADD_RES_AVX2_16_10 4
-    mova              m0, [%4]
-    mova              m1, [%4+32]
-    mova              m2, [%4+64]
-    mova              m3, [%4+96]
+%macro ADD_RES_AVX2_16_HBD 4
+    movu              m0, [%1+0]
+    movu              m1, [%1+%2]
+    movu              m2, [%1+%2*2]
+    movu              m3, [%1+%3]
 
-    paddw             m0, [%1+0]
-    paddw             m1, [%1+%2]
-    paddw             m2, [%1+%2*2]
-    paddw             m3, [%1+%3]
-
-    CLIPW             m0, m4, m5
-    CLIPW             m1, m4, m5
-    CLIPW             m2, m4, m5
-    CLIPW             m3, m4, m5
-    mova          [%1+0], m0
-    mova         [%1+%2], m1
-    mova       [%1+%2*2], m2
-    mova         [%1+%3], m3
-%endmacro
-
-%macro ADD_RES_AVX2_32_10 3
-    mova              m0, [%3]
-    mova              m1, [%3+32]
-    mova              m2, [%3+64]
-    mova              m3, [%3+96]
-
-    paddw             m0, [%1]
-    paddw             m1, [%1+32]
-    paddw             m2, [%1+%2]
-    paddw             m3, [%1+%2+32]
+    paddsw            m0, [%4]
+    paddsw            m1, [%4+32]
+    paddsw            m2, [%4+64]
+    paddsw            m3, [%4+96]
 
     CLIPW             m0, m4, m5
     CLIPW             m1, m4, m5
     CLIPW             m2, m4, m5
     CLIPW             m3, m4, m5
-    mova            [%1], m0
-    mova         [%1+32], m1
-    mova         [%1+%2], m2
-    mova      [%1+%2+32], m3
+    movu          [%1+0], m0
+    movu         [%1+%2], m1
+    movu       [%1+%2*2], m2
+    movu         [%1+%3], m3
 %endmacro
 
-; void ff_hevc_add_residual_<4|8|16|32>_10(pixel *dst, const int16_t *block, ptrdiff_t stride)
+%macro ADD_RES_AVX2_32_HBD 3
+    movu              m0, [%1]
+    movu              m1, [%1+32]
+    movu              m2, [%1+%2]
+    movu              m3, [%1+%2+32]
+
+    paddsw            m0, [%3]
+    paddsw            m1, [%3+32]
+    paddsw            m2, [%3+64]
+    paddsw            m3, [%3+96]
+
+    CLIPW             m0, m4, m5
+    CLIPW             m1, m4, m5
+    CLIPW             m2, m4, m5
+    CLIPW             m3, m4, m5
+    movu            [%1], m0
+    movu         [%1+32], m1
+    movu         [%1+%2], m2
+    movu      [%1+%2+32], m3
+%endmacro
+
+%macro ADD_RES_HBD_SSE2 1
+; void ff_hevc_add_residual_<4|8|16|32>_%1_sse2(uint8_t *dst, const int16_t *block, ptrdiff_t stride)
 INIT_XMM sse2
-cglobal hevc_add_residual_4_10, 3, 3, 6
+cglobal hevc_add_residual_4_%1, 3, 3, 6
     pxor              m2, m2
-    movq              m3, [max_pixels_10]
-    ADD_RES_SSE_4_10  r0, r2, r1
+    movq              m3, [max_pixels_%1]
+    ADD_RES_SSE_4_HBD r0, r2, r1
     lea               r0, [r0+2*r2]
-    ADD_RES_SSE_4_10  r0, r2, r1+16
+    ADD_RES_SSE_4_HBD r0, r2, r1+16
     RET
 
-INIT_XMM sse2
-cglobal hevc_add_residual_8_10, 3, 4, 6
+cglobal hevc_add_residual_8_%1, 3, 4, 6
     pxor              m4, m4
-    mova              m5, [max_pixels_10]
+    mova              m5, [max_pixels_%1]
     lea               r3, [r2*3]
 
-    ADD_RES_SSE_8_10  r0, r2, r3, r1
+    ADD_RES_SSE_8_HBD r0, r2, r3, r1
     lea               r0, [r0+r2*4]
-    ADD_RES_SSE_8_10  r0, r2, r3, r1+64
+    ADD_RES_SSE_8_HBD r0, r2, r3, r1+64
     RET
 
-cglobal hevc_add_residual_16_10, 3, 5, 6
+cglobal hevc_add_residual_16_%1, 3, 5, 6
     pxor              m4, m4
-    mova              m5, [max_pixels_10]
+    mova              m5, [max_pixels_%1]
 
     mov              r4d, 8
 .loop:
-    ADD_RES_SSE_16_10 r0, r2, r1
+    ADD_RES_SSE_16_HBD r0, r2, r1
     lea               r0, [r0+r2*2]
     add               r1, 64
     dec              r4d
     jg .loop
     RET
 
-cglobal hevc_add_residual_32_10, 3, 5, 6
+cglobal hevc_add_residual_32_%1, 3, 5, 6
     pxor              m4, m4
-    mova              m5, [max_pixels_10]
+    mova              m5, [max_pixels_%1]
 
     mov              r4d, 32
 .loop:
-    ADD_RES_SSE_32_10 r0, r1
+    ADD_RES_SSE_32_HBD r0, r1
     lea               r0, [r0+r2]
     add               r1, 64
     dec              r4d
     jg .loop
     RET
+%endmacro
+
+ADD_RES_HBD_SSE2 10
+ADD_RES_HBD_SSE2 12
 
 %if HAVE_AVX2_EXTERNAL
+%macro ADD_RES_HBD_AVX2 1
 INIT_YMM avx2
-cglobal hevc_add_residual_16_10, 3, 5, 6
+cglobal hevc_add_residual_16_%1, 3, 5, 6
     pxor               m4, m4
-    mova               m5, [max_pixels_10]
+    mova               m5, [max_pixels_%1]
     lea                r3, [r2*3]
 
     mov               r4d, 4
 .loop:
-    ADD_RES_AVX2_16_10 r0, r2, r3, r1
+    ADD_RES_AVX2_16_HBD r0, r2, r3, r1
     lea                r0, [r0+r2*4]
     add                r1, 128
     dec               r4d
     jg .loop
     RET
 
-cglobal hevc_add_residual_32_10, 3, 5, 6
+cglobal hevc_add_residual_32_%1, 3, 5, 6
     pxor               m4, m4
-    mova               m5, [max_pixels_10]
+    mova               m5, [max_pixels_%1]
 
     mov               r4d, 16
 .loop:
-    ADD_RES_AVX2_32_10 r0, r2, r1
+    ADD_RES_AVX2_32_HBD r0, r2, r1
     lea                r0, [r0+r2*2]
     add                r1, 128
     dec               r4d
     jg .loop
     RET
+%endmacro
+
+ADD_RES_HBD_AVX2 10
+ADD_RES_HBD_AVX2 12
 %endif ;HAVE_AVX2_EXTERNAL

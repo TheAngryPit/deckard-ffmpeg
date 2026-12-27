@@ -325,6 +325,81 @@ static void check_idct_multiple(void)
     }
 }
 
+static void check_idct_add8(void)
+{
+    LOCAL_ALIGNED_16(uint8_t, dst_cb_full, [8 * 16 * 2]);
+    LOCAL_ALIGNED_16(uint8_t, dst_cr_full, [8 * 16 * 2]);
+    LOCAL_ALIGNED_16(uint8_t, dst0_cb, [8 * 16 * 2]);
+    LOCAL_ALIGNED_16(uint8_t, dst0_cr, [8 * 16 * 2]);
+    LOCAL_ALIGNED_16(uint8_t, dst1_cb, [8 * 16 * 2]);
+    LOCAL_ALIGNED_16(uint8_t, dst1_cr, [8 * 16 * 2]);
+    LOCAL_ALIGNED_16(int16_t, coef_full, [48 * 16 * 2]);
+    LOCAL_ALIGNED_16(int16_t, coef0, [48 * 16 * 2]);
+    LOCAL_ALIGNED_16(int16_t, coef1, [48 * 16 * 2]);
+    LOCAL_ALIGNED_16(uint8_t, nnzc, [15 * 8]);
+    H264DSPContext h;
+    declare_func_emms(AV_CPU_FLAG_MMX, void, uint8_t **dest, const int *block_offset,
+                      int16_t *block, ptrdiff_t stride, const uint8_t nnzc[15 * 8]);
+
+    for (int bit_depth = 8; bit_depth <= 10; bit_depth += 2) {
+        ptrdiff_t stride = 8 * SIZEOF_PIXEL;
+        for (int fmt = 1; fmt <= 2; fmt++) {
+            int block_offset[48] = { 0 };
+            ff_h264dsp_init(&h, bit_depth, fmt);
+            memset(nnzc, 0, 15 * 8);
+            memset(coef_full, 0, 48 * 16 * SIZEOF_COEF);
+            memset(dst_cb_full, 0, 8 * 16 * 2);
+            memset(dst_cr_full, 0, 8 * 16 * 2);
+
+            for (int plane = 0; plane < 2; plane++) {
+                uint8_t *dst_plane = plane ? dst_cr_full : dst_cb_full;
+                int nblk = (fmt == 2) ? 8 : 4;
+                for (int b = 0; b < nblk; b++) {
+                    int idx_coef = (plane + 1) * 16 + b;
+                    int idx_off  = (b >= 4) ? idx_coef + 4 : idx_coef;
+                    int bx = (b & 1) * 4;
+                    int by = (b >> 1) * 4;
+                    int off = by * stride + bx * SIZEOF_PIXEL;
+                    uint8_t src[8 * 8 * 2], dst[8 * 8 * 2];
+                    int16_t coef[8 * 8 * 2];
+                    int sz = 4;
+                    int nnz = rnd() % 3;
+
+                    randomize_buffers(bit_depth - 8);
+                    dct4x4(coef, bit_depth);
+                    for (int y = 0; y < 4; y++)
+                        memcpy(&dst_plane[off + y * stride], &dst[PIXEL_STRIDE * y], 4 * SIZEOF_PIXEL);
+                    if (nnz > 1)
+                        nnz = 16;
+                    memcpy((uint8_t *)coef_full + idx_coef * 16 * SIZEOF_COEF, coef, nnz * SIZEOF_COEF);
+                    if (nnz == 1)
+                        nnz = 0;
+                    nnzc[scan8[idx_off]] = nnz;
+                    block_offset[idx_off] = off;
+                }
+            }
+
+            if (check_func(h.idct_add8, "idct_add8%s_%dbpp", fmt == 2 ? "_422" : "", bit_depth)) {
+                uint8_t *dest0[2] = { dst0_cb, dst0_cr };
+                uint8_t *dest1[2] = { dst1_cb, dst1_cr };
+                memcpy(coef0, coef_full, 48 * 16 * SIZEOF_COEF);
+                memcpy(coef1, coef_full, 48 * 16 * SIZEOF_COEF);
+                memcpy(dst0_cb, dst_cb_full, 8 * 16 * SIZEOF_PIXEL);
+                memcpy(dst0_cr, dst_cr_full, 8 * 16 * SIZEOF_PIXEL);
+                memcpy(dst1_cb, dst_cb_full, 8 * 16 * SIZEOF_PIXEL);
+                memcpy(dst1_cr, dst_cr_full, 8 * 16 * SIZEOF_PIXEL);
+                call_ref(dest0, block_offset, coef0, stride, nnzc);
+                call_new(dest1, block_offset, coef1, stride, nnzc);
+                if (memcmp(dst0_cb, dst1_cb, 8 * 16 * SIZEOF_PIXEL) ||
+                    memcmp(dst0_cr, dst1_cr, 8 * 16 * SIZEOF_PIXEL) ||
+                    memcmp(coef0, coef1, 48 * 16 * SIZEOF_COEF))
+                    fail();
+                bench_new(dest1, block_offset, coef1, stride, nnzc);
+            }
+        }
+    }
+}
+
 static void check_idct_dequant(void)
 {
     static const int depths[5] = { 8, 9, 10, 12, 14 };
@@ -367,6 +442,159 @@ static void check_idct_dequant(void)
             call_new(dst_new, src, qmul);
             checkasm_check_dctcoef(dst0, 16*SIZEOF_COEF, dst1, 16*SIZEOF_COEF, 16, 16, "dst");
             bench_new(dst_new, src, qmul);
+        }
+    }
+
+    {
+        declare_func(void, int16_t *block, int qmul);
+        for (int fmt = 1; fmt <= 2; fmt++) {
+            for (i = 0; i < FF_ARRAY_ELEMS(depths); i++) {
+                bit_depth = depths[i];
+                ff_h264dsp_init(&h, bit_depth, fmt);
+
+                void *dst_ref, *dst_new;
+                if (bit_depth == 8) {
+                    dst_ref = dst0_16;
+                    dst_new = dst1_16;
+                    memset(dst0_16, 0, 16 * 16 * sizeof(int16_t));
+                    for (int j = 0; j < 8; j++)
+                        dst0_16[j * 16] = (rnd() % 512) - 256;
+                    memcpy(dst1_16, dst0_16, 16 * 16 * sizeof(int16_t));
+                } else {
+                    dst_ref = dst0_32;
+                    dst_new = dst1_32;
+                    memset(dst0_32, 0, 16 * 16 * sizeof(int32_t));
+                    for (int j = 0; j < 8; j++)
+                        dst0_32[j * 16] = (rnd() % (1 << (bit_depth + 1))) - (1 << bit_depth);
+                    memcpy(dst1_32, dst0_32, 16 * 16 * sizeof(int32_t));
+                }
+
+                if (check_func(h.chroma_dc_dequant_idct, "chroma%s_dc_dequant_idct_%d",
+                               fmt == 2 ? "422" : "", bit_depth)) {
+                    call_ref(dst_ref, qmul);
+                    call_new(dst_new, qmul);
+                    if (memcmp(dst_ref, dst_new, 8 * 16 * SIZEOF_COEF))
+                        fail();
+                    bench_new(dst_new, qmul);
+                }
+            }
+        }
+    }
+}
+
+static void loop_filter_strength_c(int16_t bS[2][4][4], uint8_t nnz[40],
+                                   int8_t ref[2][40], int16_t mv[2][40][2],
+                                   int bidir, int edges, int step,
+                                   int mask_mv0, int mask_mv1, int field)
+{
+    int mvy_limit = field ? 2 : 4;
+    for (int dir = 1; dir >= 0; dir--) {
+        int d_idx   = dir ? -8 : -1;
+        int limit   = dir ? edges : 4;
+        int inc     = dir ? step  : 1;
+        int mask_mv = dir ? mask_mv1 : mask_mv0;
+        int16_t saved_mv_diff[4] = { 0 };
+
+        for (int y = 0; y < limit; y += inc) {
+            int b_idx = y * 8;
+            if (dir)
+                memset(saved_mv_diff, 0, sizeof(saved_mv_diff));
+            if (!(y & mask_mv)) {
+                for (int x = 0; x < 4; x++) {
+                    int b  = 12 + b_idx + x;
+                    int bn = b + d_idx;
+                    int d;
+                    if (bidir) {
+                        int d0 = (ref[0][b] != ref[0][bn]) ||
+                                 (ref[1][b] != ref[1][bn]) ||
+                                 (abs((int16_t)(mv[0][bn][0] - mv[0][b][0])) >= 4) ||
+                                 (abs((int16_t)(mv[0][bn][1] - mv[0][b][1])) >= mvy_limit) ||
+                                 (abs((int16_t)(mv[1][bn][0] - mv[1][b][0])) >= 4) ||
+                                 (abs((int16_t)(mv[1][bn][1] - mv[1][b][1])) >= mvy_limit);
+                        int d1 = (ref[0][b] != ref[1][bn]) ||
+                                 (ref[1][b] != ref[0][bn]) ||
+                                 (abs((int16_t)(mv[0][bn][0] - mv[1][b][0])) >= 4) ||
+                                 (abs((int16_t)(mv[0][bn][1] - mv[1][b][1])) >= mvy_limit) ||
+                                 (abs((int16_t)(mv[1][bn][0] - mv[0][b][0])) >= 4) ||
+                                 (abs((int16_t)(mv[1][bn][1] - mv[0][b][1])) >= mvy_limit);
+                        d = d0 && d1;
+                    } else {
+                        d = (ref[0][b] != ref[0][bn]) ||
+                            (abs((int16_t)(mv[0][b][0] - mv[0][bn][0])) >= 4) ||
+                            (abs((int16_t)(mv[0][b][1] - mv[0][bn][1])) >= mvy_limit);
+                    }
+                    saved_mv_diff[x] = d;
+                }
+            }
+            for (int x = 0; x < 4; x++) {
+                int b  = 12 + b_idx + x;
+                int bn = b + d_idx;
+                int bs = (nnz[b] | nnz[bn]) ? 2 : saved_mv_diff[x];
+                if (dir)
+                    bS[1][y][x] = bs;
+                else
+                    bS[0][x][y] = bs;
+            }
+        }
+    }
+}
+
+static void check_loop_filter_strength(void)
+{
+    LOCAL_ALIGNED_16(int16_t, bS0, [2], [4][4]);
+    LOCAL_ALIGNED_16(int16_t, bS1, [2], [4][4]);
+    LOCAL_ALIGNED_16(uint8_t, nnz, [40]);
+    LOCAL_ALIGNED_16(int8_t,  ref, [2], [40]);
+    LOCAL_ALIGNED_16(int16_t, mv,  [2], [40][2]);
+    H264DSPContext h;
+
+    declare_func_emms(AV_CPU_FLAG_MMX, void, int16_t bS[2][4][4], uint8_t nnz[40],
+                      int8_t ref[2][40], int16_t mv[2][40][2],
+                      int bidir, int edges, int step,
+                      int mask_mv0, int mask_mv1, int field);
+
+    for (int fmt = 1; fmt <= 2; fmt++) {
+        ff_h264dsp_init(&h, 8, fmt);
+        if (check_func(h.loop_filter_strength ? h.loop_filter_strength : loop_filter_strength_c,
+                       "loop_filter_strength%s", fmt == 2 ? "_422" : "")) {
+            for (int bidir = 0; bidir <= 1; bidir++) {
+                for (int field = 0; field <= 1; field++) {
+                    for (int cfg = 0; cfg < 8; cfg++) {
+                        int edges    = (cfg == 0) ? 1 : 4;
+                        int step     = (cfg & 1) ? 2 : 1;
+                        int mask_mv0 = (cfg & 2) ? 3 : 0;
+                        int mask_mv1 = (cfg & 4) ? ((cfg & 2) ? 3 : 1) : 0;
+
+                        for (int i = 0; i < 40; i++) {
+                            nnz[i] = (rnd() & 3) ? 0 : (rnd() & 15);
+                            ref[0][i] = (rnd() % 4) - 1;
+                            ref[1][i] = (rnd() % 4) - 1;
+                            for (int l = 0; l < 2; l++) {
+                                if (ref[l][i] < 0) {
+                                    mv[l][i][0] = 0;
+                                    mv[l][i][1] = 0;
+                                } else {
+                                    int base = (rnd() & 3) ? 0 : ((int)(rnd() % 1024) - 512);
+                                    mv[l][i][0] = base + (int)(rnd() % 11) - 5;
+                                    mv[l][i][1] = base + (int)(rnd() % 11) - 5;
+                                }
+                            }
+                        }
+
+                        memset(bS0, 0x55, sizeof(int16_t) * 2 * 4 * 4);
+                        memcpy(bS1, bS0,  sizeof(int16_t) * 2 * 4 * 4);
+
+                        call_ref(bS0, nnz, ref, mv, bidir, edges, step, mask_mv0, mask_mv1, field);
+                        call_new(bS1, nnz, ref, mv, bidir, edges, step, mask_mv0, mask_mv1, field);
+                        if (memcmp(bS0, bS1, sizeof(int16_t) * 2 * 4 * 4)) {
+                            fprintf(stderr, "loop_filter_strength mismatch: bidir=%d field=%d edges=%d step=%d m0=%d m1=%d\n",
+                                    bidir, field, edges, step, mask_mv0, mask_mv1);
+                            fail();
+                        }
+                    }
+                }
+            }
+            bench_new(bS1, nnz, ref, mv, 1, 4, 1, 0, 0, 0);
         }
     }
 }
@@ -617,10 +845,12 @@ void checkasm_check_h264dsp(void)
 {
     check_idct();
     check_idct_multiple();
+    check_idct_add8();
     check_idct_dequant();
     report("idct");
 
     check_loop_filter();
+    check_loop_filter_strength();
     report("loop_filter");
 
     check_loop_filter_intra();

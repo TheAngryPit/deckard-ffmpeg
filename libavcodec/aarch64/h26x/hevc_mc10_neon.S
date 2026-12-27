@@ -2150,3 +2150,1465 @@ epel_hv_family uni,   epel_uni_hv
 epel_hv_family bi,    epel_bi_hv
 epel_hv_family uni_w, epel_uni_w_hv
 epel_hv_family bi_w,  epel_bi_w_hv
+
+/* ============================================================================
+ * 12-bit HEVC Motion Compensation (NEON — zero bias, full 32-bit filters!)
+ * Bit-exact for BIT_DEPTH == 12:
+ *   MAX_PIXEL    = 4095 (0x0FFF)
+ *   FILTER_SHIFT = 4 (1D H/V), 6 (HV pass 2)
+ *   PIXEL_SHIFT  = 2 (pel << 2, uni >> 2, bi >> 3)
+ *   UNI_W shift  = denom + 2, ox << 4
+ *   BI_W  log2Wd = denom + 2, (ox*16 + 1) << log2Wd, shift log2Wd + 1
+ * ============================================================================ */
+
+.macro mc12_prolog mode
+.ifc \mode, put
+        mov             x14, x4
+        mov             x15, x5
+        mov             w5, w3
+        mov             x3, x2
+        mov             x2, x1
+        mov             x1, #MAX_PB_STRIDE
+.endif
+.ifc \mode, uni
+        mov             x14, x5
+        mov             x15, x6
+        mov             w5, w4
+        movi            v5.8h, #0
+        mvni            v6.8h, #0xf0, lsl #8            // 4095
+.endif
+.ifc \mode, bi
+        mov             x14, x6
+        mov             x15, x7
+        mov             x11, #MAX_PB_STRIDE
+        movi            v5.8h, #0
+        mvni            v6.8h, #0xf0, lsl #8            // 4095
+.endif
+.ifc \mode, uni_w
+        ldr             x14, [sp, #0]
+        ldr             x15, [sp, #8]
+        mov             v2.s[0], w6                     // wx (int32)
+        mov             v2.h[2], w6                     // wx (int16)
+        lsl             w12, w7, #4                     // ox << 4
+        dup             v3.4s, w12
+        add             w13, w5, #2                     // shift = denom + 2
+        neg             w13, w13
+        dup             v4.4s, w13
+        movi            v5.8h, #0
+        mvni            v6.8h, #0xf0, lsl #8            // 4095
+        mov             w5, w4                          // height
+.endif
+.ifc \mode, bi_w
+        ldr             w12, [sp, #0]                   // wx1
+#if defined(__APPLE__)
+        ldr             w13, [sp, #4]                   // ox
+        ldr             x14, [sp, #8]                   // mx
+        ldr             x15, [sp, #16]                  // my
+#else
+        ldr             w13, [sp, #8]                   // ox
+        ldr             x14, [sp, #16]                  // mx
+        ldr             x15, [sp, #24]                  // my
+#endif
+        mov             v2.s[0], w12                    // wx1 (int32)
+        mov             v2.h[2], w7                     // wx0 (int16)
+        mov             v2.h[3], w12                    // wx1 (int16)
+        add             w6, w6, #2                      // log2Wd = denom + 2
+        lsl             w13, w13, #4                    // ox * 16
+        add             w13, w13, #1                    // ox * 16 + 1
+        lsl             w13, w13, w6                    // (ox * 16 + 1) << log2Wd
+        dup             v3.4s, w13
+        add             w6, w6, #1                      // log2Wd + 1
+        neg             w6, w6
+        dup             v4.4s, w6
+        movi            v5.8h, #0
+        mvni            v6.8h, #0xf0, lsl #8            // 4095
+        mov             x11, #MAX_PB_STRIDE
+.endif
+.endm
+
+// 12-bit epilogue for 16-bit value in v28 (from pel<<2 or 1D filter>>4)
+.macro epilogue12_val16_8 mode, dst_ptr, dst_inc, src2_ptr, src2_inc
+.ifc \mode, uni
+        srshr           v28.8h, v28.8h, #2
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, bi
+        ld1             {v24.8h}, [\src2_ptr], \src2_inc
+        saddl           v30.4s, v28.4h, v24.4h
+        saddl2          v31.4s, v28.8h, v24.8h
+        rshrn           v28.4h, v30.4s, #3
+        rshrn2          v28.8h, v31.4s, #3
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, uni_w
+        smull           v30.4s, v28.4h, v2.h[2]
+        smull2          v31.4s, v28.8h, v2.h[2]
+        srshl           v30.4s, v30.4s, v4.4s
+        srshl           v31.4s, v31.4s, v4.4s
+        add             v30.4s, v30.4s, v3.4s
+        add             v31.4s, v31.4s, v3.4s
+        sqxtn           v28.4h, v30.4s
+        sqxtn2          v28.8h, v31.4s
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, bi_w
+        ld1             {v24.8h}, [\src2_ptr], \src2_inc
+        mov             v30.16b, v3.16b
+        mov             v31.16b, v3.16b
+        smlal           v30.4s, v28.4h, v2.h[3]
+        smlal2          v31.4s, v28.8h, v2.h[3]
+        smlal           v30.4s, v24.4h, v2.h[2]
+        smlal2          v31.4s, v24.8h, v2.h[2]
+        sshl            v30.4s, v30.4s, v4.4s
+        sshl            v31.4s, v31.4s, v4.4s
+        sqxtn           v28.4h, v30.4s
+        sqxtn2          v28.8h, v31.4s
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+        st1             {v28.8h}, [\dst_ptr], \dst_inc
+.endm
+
+.macro epilogue12_val16_6 mode, dst_ptr, dst_inc, src2_ptr, src2_inc
+.ifc \mode, uni
+        srshr           v28.8h, v28.8h, #2
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, bi
+        ld1             {v24.8h}, [\src2_ptr], \src2_inc
+        saddl           v30.4s, v28.4h, v24.4h
+        saddl2          v31.4s, v28.8h, v24.8h
+        rshrn           v28.4h, v30.4s, #3
+        rshrn2          v28.8h, v31.4s, #3
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, uni_w
+        smull           v30.4s, v28.4h, v2.h[2]
+        smull2          v31.4s, v28.8h, v2.h[2]
+        srshl           v30.4s, v30.4s, v4.4s
+        srshl           v31.4s, v31.4s, v4.4s
+        add             v30.4s, v30.4s, v3.4s
+        add             v31.4s, v31.4s, v3.4s
+        sqxtn           v28.4h, v30.4s
+        sqxtn2          v28.8h, v31.4s
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, bi_w
+        ld1             {v24.8h}, [\src2_ptr], \src2_inc
+        mov             v30.16b, v3.16b
+        mov             v31.16b, v3.16b
+        smlal           v30.4s, v28.4h, v2.h[3]
+        smlal2          v31.4s, v28.8h, v2.h[3]
+        smlal           v30.4s, v24.4h, v2.h[2]
+        smlal2          v31.4s, v24.8h, v2.h[2]
+        sshl            v30.4s, v30.4s, v4.4s
+        sshl            v31.4s, v31.4s, v4.4s
+        sqxtn           v28.4h, v30.4s
+        sqxtn2          v28.8h, v31.4s
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+        ext             v30.16b, v28.16b, v28.16b, #8
+        str             d28, [\dst_ptr]
+        str             s30, [\dst_ptr, #8]
+        add             \dst_ptr, \dst_ptr, \dst_inc
+.endm
+
+.macro epilogue12_val16_4 mode, dst_ptr, dst_inc, src2_ptr, src2_inc
+.ifc \mode, uni
+        srshr           v28.4h, v28.4h, #2
+        smax            v28.4h, v28.4h, v5.4h
+        smin            v28.4h, v28.4h, v6.4h
+.endif
+.ifc \mode, bi
+        ld1             {v24.4h}, [\src2_ptr], \src2_inc
+        saddl           v30.4s, v28.4h, v24.4h
+        rshrn           v28.4h, v30.4s, #3
+        smax            v28.4h, v28.4h, v5.4h
+        smin            v28.4h, v28.4h, v6.4h
+.endif
+.ifc \mode, uni_w
+        smull           v30.4s, v28.4h, v2.h[2]
+        srshl           v30.4s, v30.4s, v4.4s
+        add             v30.4s, v30.4s, v3.4s
+        sqxtn           v28.4h, v30.4s
+        smax            v28.4h, v28.4h, v5.4h
+        smin            v28.4h, v28.4h, v6.4h
+.endif
+.ifc \mode, bi_w
+        ld1             {v24.4h}, [\src2_ptr], \src2_inc
+        mov             v30.16b, v3.16b
+        smlal           v30.4s, v28.4h, v2.h[3]
+        smlal           v30.4s, v24.4h, v2.h[2]
+        sshl            v30.4s, v30.4s, v4.4s
+        sqxtn           v28.4h, v30.4s
+        smax            v28.4h, v28.4h, v5.4h
+        smin            v28.4h, v28.4h, v6.4h
+.endif
+        st1             {v28.4h}, [\dst_ptr], \dst_inc
+.endm
+
+// 12-bit epilogue for UNBIASED 32-bit HV vertical sum in v28.4s, v29.4s
+.macro epilogue12_hv_8 mode, dst_ptr, dst_inc, src2_ptr, src2_inc
+.ifc \mode, put
+        shrn            v28.4h, v28.4s, #6
+        shrn2           v28.8h, v29.4s, #6
+.endif
+.ifc \mode, uni
+        rshrn           v28.4h, v28.4s, #8
+        rshrn2          v28.8h, v29.4s, #8
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, bi
+        ld1             {v24.8h}, [\src2_ptr], \src2_inc
+        sshr            v28.4s, v28.4s, #6
+        sshr            v29.4s, v29.4s, #6
+        saddw           v28.4s, v28.4s, v24.4h
+        saddw2          v29.4s, v29.4s, v24.8h
+        rshrn           v28.4h, v28.4s, #3
+        rshrn2          v28.8h, v29.4s, #3
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, uni_w
+        sshr            v28.4s, v28.4s, #6
+        sshr            v29.4s, v29.4s, #6
+        mul             v28.4s, v28.4s, v2.s[0]
+        mul             v29.4s, v29.4s, v2.s[0]
+        srshl           v28.4s, v28.4s, v4.4s
+        srshl           v29.4s, v29.4s, v4.4s
+        add             v28.4s, v28.4s, v3.4s
+        add             v29.4s, v29.4s, v3.4s
+        sqxtn           v28.4h, v28.4s
+        sqxtn2          v28.8h, v29.4s
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, bi_w
+        ld1             {v24.8h}, [\src2_ptr], \src2_inc
+        sshr            v28.4s, v28.4s, #6
+        sshr            v29.4s, v29.4s, #6
+        mov             v30.16b, v3.16b
+        mov             v31.16b, v3.16b
+        mla             v30.4s, v28.4s, v2.s[0]
+        mla             v31.4s, v29.4s, v2.s[0]
+        smlal           v30.4s, v24.4h, v2.h[2]
+        smlal2          v31.4s, v24.8h, v2.h[2]
+        sshl            v30.4s, v30.4s, v4.4s
+        sshl            v31.4s, v31.4s, v4.4s
+        sqxtn           v28.4h, v30.4s
+        sqxtn2          v28.8h, v31.4s
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+        st1             {v28.8h}, [\dst_ptr], \dst_inc
+.endm
+
+.macro epilogue12_hv_6 mode, dst_ptr, dst_inc, src2_ptr, src2_inc
+.ifc \mode, put
+        shrn            v28.4h, v28.4s, #6
+        shrn2           v28.8h, v29.4s, #6
+.endif
+.ifc \mode, uni
+        rshrn           v28.4h, v28.4s, #8
+        rshrn2          v28.8h, v29.4s, #8
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, bi
+        ld1             {v24.8h}, [\src2_ptr], \src2_inc
+        sshr            v28.4s, v28.4s, #6
+        sshr            v29.4s, v29.4s, #6
+        saddw           v28.4s, v28.4s, v24.4h
+        saddw2          v29.4s, v29.4s, v24.8h
+        rshrn           v28.4h, v28.4s, #3
+        rshrn2          v28.8h, v29.4s, #3
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, uni_w
+        sshr            v28.4s, v28.4s, #6
+        sshr            v29.4s, v29.4s, #6
+        mul             v28.4s, v28.4s, v2.s[0]
+        mul             v29.4s, v29.4s, v2.s[0]
+        srshl           v28.4s, v28.4s, v4.4s
+        srshl           v29.4s, v29.4s, v4.4s
+        add             v28.4s, v28.4s, v3.4s
+        add             v29.4s, v29.4s, v3.4s
+        sqxtn           v28.4h, v28.4s
+        sqxtn2          v28.8h, v29.4s
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+.ifc \mode, bi_w
+        ld1             {v24.8h}, [\src2_ptr], \src2_inc
+        sshr            v28.4s, v28.4s, #6
+        sshr            v29.4s, v29.4s, #6
+        mov             v30.16b, v3.16b
+        mov             v31.16b, v3.16b
+        mla             v30.4s, v28.4s, v2.s[0]
+        mla             v31.4s, v29.4s, v2.s[0]
+        smlal           v30.4s, v24.4h, v2.h[2]
+        smlal2          v31.4s, v24.8h, v2.h[2]
+        sshl            v30.4s, v30.4s, v4.4s
+        sshl            v31.4s, v31.4s, v4.4s
+        sqxtn           v28.4h, v30.4s
+        sqxtn2          v28.8h, v31.4s
+        smax            v28.8h, v28.8h, v5.8h
+        smin            v28.8h, v28.8h, v6.8h
+.endif
+        ext             v29.16b, v28.16b, v28.16b, #8
+        str             d28, [\dst_ptr]
+        str             s29, [\dst_ptr, #8]
+        add             \dst_ptr, \dst_ptr, \dst_inc
+.endm
+
+.macro epilogue12_hv_4 mode, dst_ptr, dst_inc, src2_ptr, src2_inc
+.ifc \mode, put
+        shrn            v28.4h, v28.4s, #6
+.endif
+.ifc \mode, uni
+        rshrn           v28.4h, v28.4s, #8
+        smax            v28.4h, v28.4h, v5.4h
+        smin            v28.4h, v28.4h, v6.4h
+.endif
+.ifc \mode, bi
+        ld1             {v24.4h}, [\src2_ptr], \src2_inc
+        sshr            v28.4s, v28.4s, #6
+        saddw           v28.4s, v28.4s, v24.4h
+        rshrn           v28.4h, v28.4s, #3
+        smax            v28.4h, v28.4h, v5.4h
+        smin            v28.4h, v28.4h, v6.4h
+.endif
+.ifc \mode, uni_w
+        sshr            v28.4s, v28.4s, #6
+        mul             v28.4s, v28.4s, v2.s[0]
+        srshl           v28.4s, v28.4s, v4.4s
+        add             v28.4s, v28.4s, v3.4s
+        sqxtn           v28.4h, v28.4s
+        smax            v28.4h, v28.4h, v5.4h
+        smin            v28.4h, v28.4h, v6.4h
+.endif
+.ifc \mode, bi_w
+        ld1             {v24.4h}, [\src2_ptr], \src2_inc
+        sshr            v28.4s, v28.4s, #6
+        mov             v30.16b, v3.16b
+        mla             v30.4s, v28.4s, v2.s[0]
+        smlal           v30.4s, v24.4h, v2.h[2]
+        sshl            v30.4s, v30.4s, v4.4s
+        sqxtn           v28.4h, v30.4s
+        smax            v28.4h, v28.4h, v5.4h
+        smin            v28.4h, v28.4h, v6.4h
+.endif
+        st1             {v28.4h}, [\dst_ptr], \dst_inc
+.endm
+
+// 12-bit H filter cores (full 32-bit, zero bias, output = sum >> 4 in \dst_r)
+.macro qpel12_h_core8 dst_r
+        ext             v26.16b, v24.16b, v25.16b, #2
+        smull           v28.4s, v24.4h, v0.h[0]
+        smull2          v29.4s, v24.8h, v0.h[0]
+        smull           v30.4s, v26.4h, v0.h[1]
+        smull2          v31.4s, v26.8h, v0.h[1]
+        ext             v26.16b, v24.16b, v25.16b, #4
+        ext             v27.16b, v24.16b, v25.16b, #6
+        smlal           v28.4s, v26.4h, v0.h[2]
+        smlal2          v29.4s, v26.8h, v0.h[2]
+        smlal           v30.4s, v27.4h, v0.h[3]
+        smlal2          v31.4s, v27.8h, v0.h[3]
+        ext             v26.16b, v24.16b, v25.16b, #8
+        ext             v27.16b, v24.16b, v25.16b, #10
+        smlal           v28.4s, v26.4h, v0.h[4]
+        smlal2          v29.4s, v26.8h, v0.h[4]
+        smlal           v30.4s, v27.4h, v0.h[5]
+        smlal2          v31.4s, v27.8h, v0.h[5]
+        ext             v26.16b, v24.16b, v25.16b, #12
+        ext             v27.16b, v24.16b, v25.16b, #14
+        smlal           v28.4s, v26.4h, v0.h[6]
+        smlal2          v29.4s, v26.8h, v0.h[6]
+        smlal           v30.4s, v27.4h, v0.h[7]
+        smlal2          v31.4s, v27.8h, v0.h[7]
+        add             v28.4s, v28.4s, v30.4s
+        add             v29.4s, v29.4s, v31.4s
+        shrn            \dst_r\().4h, v28.4s, #4
+        shrn2           \dst_r\().8h, v29.4s, #4
+.endm
+
+.macro qpel12_h_core4 dst_r
+        ext             v26.16b, v24.16b, v25.16b, #2
+        smull           v28.4s, v24.4h, v0.h[0]
+        smull           v30.4s, v26.4h, v0.h[1]
+        ext             v26.16b, v24.16b, v25.16b, #4
+        ext             v27.16b, v24.16b, v25.16b, #6
+        smlal           v28.4s, v26.4h, v0.h[2]
+        smlal           v30.4s, v27.4h, v0.h[3]
+        ext             v26.16b, v24.16b, v25.16b, #8
+        ext             v27.16b, v24.16b, v25.16b, #10
+        smlal           v28.4s, v26.4h, v0.h[4]
+        smlal           v30.4s, v27.4h, v0.h[5]
+        ext             v26.16b, v24.16b, v25.16b, #12
+        ext             v27.16b, v24.16b, v25.16b, #14
+        smlal           v28.4s, v26.4h, v0.h[6]
+        smlal           v30.4s, v27.4h, v0.h[7]
+        add             v28.4s, v28.4s, v30.4s
+        shrn            \dst_r\().4h, v28.4s, #4
+.endm
+
+.macro epel12_h_core8 dst_r
+        ext             v26.16b, v24.16b, v25.16b, #2
+        ext             v27.16b, v24.16b, v25.16b, #4
+        smull           v28.4s, v24.4h, v0.h[0]
+        smull2          v29.4s, v24.8h, v0.h[0]
+        smull           v30.4s, v26.4h, v0.h[1]
+        smull2          v31.4s, v26.8h, v0.h[1]
+        ext             v26.16b, v24.16b, v25.16b, #6
+        smlal           v28.4s, v27.4h, v0.h[2]
+        smlal2          v29.4s, v27.8h, v0.h[2]
+        smlal           v30.4s, v26.4h, v0.h[3]
+        smlal2          v31.4s, v26.8h, v0.h[3]
+        add             v28.4s, v28.4s, v30.4s
+        add             v29.4s, v29.4s, v31.4s
+        shrn            \dst_r\().4h, v28.4s, #4
+        shrn2           \dst_r\().8h, v29.4s, #4
+.endm
+
+.macro epel12_h_core4 dst_r
+        ext             v26.8b, v24.8b, v25.8b, #2
+        ext             v27.8b, v24.8b, v25.8b, #4
+        smull           v28.4s, v24.4h, v0.h[0]
+        smull           v30.4s, v26.4h, v0.h[1]
+        ext             v26.8b, v24.8b, v25.8b, #6
+        smlal           v28.4s, v27.4h, v0.h[2]
+        smlal           v30.4s, v26.4h, v0.h[3]
+        add             v28.4s, v28.4s, v30.4s
+        shrn            \dst_r\().4h, v28.4s, #4
+.endm
+
+.macro load_row6_raw r
+        ldr             d\r, [x2]
+        ldr             s27, [x2, #8]
+        add             x2, x2, x3
+        ins             v\r\().s[2], v27.s[0]
+.endm
+
+.macro define_width_entry_12 prefix, body_prefix, w
+function ff_hevc_put_hevc_\prefix\()\w\()_12_neon, export=1
+        mov             w16, #\w
+        b               .L12_\body_prefix\()_x8
+endfunc
+.endm
+
+.macro define_width_entries_12 prefix, body_prefix
+function ff_hevc_put_hevc_\prefix\()4_12_neon, export=1
+        b               .L12_\body_prefix\()_w4
+endfunc
+function ff_hevc_put_hevc_\prefix\()6_12_neon, export=1
+        b               .L12_\body_prefix\()_w6
+endfunc
+        define_width_entry_12 \prefix, \body_prefix, 8
+        define_width_entry_12 \prefix, \body_prefix, 12
+        define_width_entry_12 \prefix, \body_prefix, 16
+        define_width_entry_12 \prefix, \body_prefix, 24
+        define_width_entry_12 \prefix, \body_prefix, 32
+        define_width_entry_12 \prefix, \body_prefix, 48
+        define_width_entry_12 \prefix, \body_prefix, 64
+.endm
+
+.macro define_width_entries_w8_12 prefix, body_prefix
+function ff_hevc_put_hevc_\prefix\()4_12_neon, export=1
+        b               .L12_\body_prefix\()_w4
+endfunc
+function ff_hevc_put_hevc_\prefix\()6_12_neon, export=1
+        b               .L12_\body_prefix\()_w6
+endfunc
+function ff_hevc_put_hevc_\prefix\()8_12_neon, export=1
+        b               .L12_\body_prefix\()_w8
+endfunc
+        define_width_entry_12 \prefix, \body_prefix, 12
+        define_width_entry_12 \prefix, \body_prefix, 16
+        define_width_entry_12 \prefix, \body_prefix, 24
+        define_width_entry_12 \prefix, \body_prefix, 32
+        define_width_entry_12 \prefix, \body_prefix, 48
+        define_width_entry_12 \prefix, \body_prefix, 64
+.endm
+
+/* 12-bit pel_pixels (dst[x] = src[x] << 2) */
+.macro pel12_put_family
+define_width_entries_w8_12 pel_pixels, pel_put
+
+.L12_pel_put_w4:
+        mc12_prolog     put
+1:
+        ldr             d28, [x2]
+        add             x2, x2, x3
+        shl             v28.4h, v28.4h, #2
+        st1             {v28.4h}, [x0], x1
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_pel_put_w6:
+        mc12_prolog     put
+1:
+        ldr             d28, [x2]
+        ldr             s29, [x2, #8]
+        add             x2, x2, x3
+        ins             v28.s[2], v29.s[0]
+        shl             v28.8h, v28.8h, #2
+        ext             v29.16b, v28.16b, v28.16b, #8
+        str             d28, [x0]
+        str             s29, [x0, #8]
+        add             x0, x0, x1
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_pel_put_w8:
+        mc12_prolog     put
+1:
+        ldr             q28, [x2]
+        add             x2, x2, x3
+        shl             v28.8h, v28.8h, #2
+        st1             {v28.8h}, [x0], x1
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_pel_put_x8:
+        mc12_prolog     put
+        lsl             w17, w16, #1
+        sub             x1, x1, x17
+1:
+        mov             x9, x2
+        add             x2, x2, x3
+        mov             w8, w16
+2:
+        ldr             q28, [x9], #16
+        shl             v28.8h, v28.8h, #2
+        st1             {v28.8h}, [x0], #16
+        subs            w8, w8, #8
+        cmp             w8, #8
+        b.ge            2b
+        cbz             w8, 3f
+        ldr             d28, [x9]
+        shl             v28.4h, v28.4h, #2
+        st1             {v28.4h}, [x0], #8
+3:
+        add             x0, x0, x1
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+.endm
+
+pel12_put_family
+
+/* 12-bit pel_{bi, uni_w, bi_w}_pixels */
+.macro pel12_blend_family mode, prefix
+define_width_entries_w8_12 \prefix, pel_\mode
+
+.L12_pel_\mode\()_w4:
+        mc12_prolog     \mode
+1:
+        ldr             d28, [x2]
+        add             x2, x2, x3
+        shl             v28.4h, v28.4h, #2
+        epilogue12_val16_4 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_pel_\mode\()_w6:
+        mc12_prolog     \mode
+1:
+        ldr             d28, [x2]
+        ldr             s29, [x2, #8]
+        add             x2, x2, x3
+        ins             v28.s[2], v29.s[0]
+        shl             v28.8h, v28.8h, #2
+        epilogue12_val16_6 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_pel_\mode\()_w8:
+        mc12_prolog     \mode
+1:
+        ldr             q28, [x2]
+        add             x2, x2, x3
+        shl             v28.8h, v28.8h, #2
+        epilogue12_val16_8 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_pel_\mode\()_x8:
+        mc12_prolog     \mode
+        lsl             w17, w16, #1
+        sub             x1, x1, x17
+        mov             x12, #MAX_PB_STRIDE
+        sub             x12, x12, x17
+1:
+        mov             x9, x2
+        add             x2, x2, x3
+        mov             w8, w16
+2:
+        ldr             q28, [x9], #16
+        shl             v28.8h, v28.8h, #2
+        epilogue12_val16_8 \mode, x0, #16, x4, #16
+        subs            w8, w8, #8
+        cmp             w8, #8
+        b.ge            2b
+        cbz             w8, 3f
+        ldr             d28, [x9]
+        shl             v28.4h, v28.4h, #2
+        epilogue12_val16_4 \mode, x0, #8, x4, #8
+3:
+        add             x0, x0, x1
+.ifc \mode, bi
+        add             x4, x4, x12
+.endif
+.ifc \mode, bi_w
+        add             x4, x4, x12
+.endif
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+.endm
+
+pel12_blend_family bi,    pel_bi_pixels
+pel12_blend_family uni_w, pel_uni_w_pixels
+pel12_blend_family bi_w,  pel_bi_w_pixels
+
+/* 12-bit 8-tap QPEL Horizontal */
+.macro qpel12_h_family mode, prefix
+define_width_entries_w8_12 \prefix, qpel_h_\mode
+
+.L12_qpel_h_\mode\()_w4:
+        mc12_prolog     \mode
+        load_qpel_f     0, x14, x12
+        sub             x2, x2, #6
+1:
+        ldr             q24, [x2]
+        ldr             d25, [x2, #14]
+        add             x2, x2, x3
+        ext             v25.8b, v25.8b, v25.8b, #2
+        qpel12_h_core4  v28
+        epilogue12_val16_4 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_qpel_h_\mode\()_w6:
+        mc12_prolog     \mode
+        load_qpel_f     0, x14, x12
+        sub             x2, x2, #6
+1:
+        ldr             q24, [x2]
+        ldr             d25, [x2, #16]
+        ldrh            w12, [x2, #24]
+        add             x2, x2, x3
+        ins             v25.h[4], w12
+        qpel12_h_core8  v28
+        epilogue12_val16_6 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_qpel_h_\mode\()_w8:
+        mc12_prolog     \mode
+        load_qpel_f     0, x14, x12
+        sub             x2, x2, #6
+1:
+        ldr             q24, [x2]
+        ldr             q25, [x2, #14]
+        add             x2, x2, x3
+        ext             v25.16b, v25.16b, v25.16b, #2
+        qpel12_h_core8  v28
+        epilogue12_val16_8 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_qpel_h_\mode\()_x8:
+        mc12_prolog     \mode
+        load_qpel_f     0, x14, x12
+        sub             x2, x2, #6
+        lsl             w17, w16, #1
+        sub             x1, x1, x17
+        mov             x12, #MAX_PB_STRIDE
+        sub             x12, x12, x17
+1:
+        mov             x9, x2
+        add             x2, x2, x3
+        mov             w8, w16
+        ldr             q24, [x9]
+        cmp             w8, #16
+        b.lt            3f
+2:
+        ldr             q25, [x9, #16]
+        add             x9, x9, #16
+        subs            w8, w8, #8
+        qpel12_h_core8  v28
+        epilogue12_val16_8 \mode, x0, #16, x4, #16
+        mov             v24.16b, v25.16b
+        cmp             w8, #16
+        b.ge            2b
+3:
+        cmp             w8, #8
+        b.eq            35f
+        // w8 == 12
+        ldr             q25, [x9, #16]
+        qpel12_h_core8  v28
+        epilogue12_val16_8 \mode, x0, #16, x4, #16
+        mov             v24.16b, v25.16b
+        ldr             d25, [x9, #30]
+        ext             v25.8b, v25.8b, v25.8b, #2
+        qpel12_h_core4  v28
+        epilogue12_val16_4 \mode, x0, #8, x4, #8
+        b               5f
+35:
+        ldr             q25, [x9, #14]
+        ext             v25.16b, v25.16b, v25.16b, #2
+        qpel12_h_core8  v28
+        epilogue12_val16_8 \mode, x0, #16, x4, #16
+5:
+        subs            w5, w5, #1
+        add             x0, x0, x1
+.ifc \mode, bi
+        add             x4, x4, x12
+.endif
+.ifc \mode, bi_w
+        add             x4, x4, x12
+.endif
+        b.ne            1b
+        ret
+.endm
+
+qpel12_h_family put,   qpel_h
+qpel12_h_family uni,   qpel_uni_h
+qpel12_h_family bi,    qpel_bi_h
+qpel12_h_family uni_w, qpel_uni_w_h
+qpel12_h_family bi_w,  qpel_bi_w_h
+
+/* 12-bit 8-tap QPEL Vertical */
+.macro qpel12_v_step8 mode, r_new, r0, r1, r2, r3, r4, r5, r6, r7
+        ldr             q\r_new, [x2]
+        add             x2, x2, x3
+        filter8_8px     v1, v\r0, v\r1, v\r2, v\r3, v\r4, v\r5, v\r6, v\r7
+        shrn            v28.4h, v28.4s, #4
+        shrn2           v28.8h, v29.4s, #4
+        epilogue12_val16_8 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro qpel12_v_step6 mode, r_new, r0, r1, r2, r3, r4, r5, r6, r7
+        load_row6_raw   \r_new
+        filter8_8px     v1, v\r0, v\r1, v\r2, v\r3, v\r4, v\r5, v\r6, v\r7
+        shrn            v28.4h, v28.4s, #4
+        shrn2           v28.8h, v29.4s, #4
+        epilogue12_val16_6 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro qpel12_v_step4 mode, r_new, r0, r1, r2, r3, r4, r5, r6, r7
+        ldr             d\r_new, [x2]
+        add             x2, x2, x3
+        filter8_4px     v1, v\r0, v\r1, v\r2, v\r3, v\r4, v\r5, v\r6, v\r7
+        shrn            v28.4h, v28.4s, #4
+        epilogue12_val16_4 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro qpel12_v_family mode, prefix
+define_width_entries_12 \prefix, qpel_v_\mode
+
+.L12_qpel_v_\mode\()_w6:
+        mc12_prolog     \mode
+        load_qpel_f     1, x15, x12
+        sub             x2, x2, x3, lsl #1
+        sub             x2, x2, x3
+        load_row6_raw   16
+        load_row6_raw   17
+        load_row6_raw   18
+        load_row6_raw   19
+        load_row6_raw   20
+        load_row6_raw   21
+        load_row6_raw   22
+1:
+        qpel12_v_step6  \mode, 23, 16, 17, 18, 19, 20, 21, 22, 23
+        b.eq            2f
+        qpel12_v_step6  \mode, 16, 17, 18, 19, 20, 21, 22, 23, 16
+        b.eq            2f
+        qpel12_v_step6  \mode, 17, 18, 19, 20, 21, 22, 23, 16, 17
+        b.eq            2f
+        qpel12_v_step6  \mode, 18, 19, 20, 21, 22, 23, 16, 17, 18
+        b.eq            2f
+        qpel12_v_step6  \mode, 19, 20, 21, 22, 23, 16, 17, 18, 19
+        b.eq            2f
+        qpel12_v_step6  \mode, 20, 21, 22, 23, 16, 17, 18, 19, 20
+        b.eq            2f
+        qpel12_v_step6  \mode, 21, 22, 23, 16, 17, 18, 19, 20, 21
+        b.eq            2f
+        qpel12_v_step6  \mode, 22, 23, 16, 17, 18, 19, 20, 21, 22
+        b.ne            1b
+2:
+        ret
+
+.L12_qpel_v_\mode\()_x8:
+        mc12_prolog     \mode
+        load_qpel_f     1, x15, x12
+        sub             x2, x2, x3, lsl #1
+        sub             x2, x2, x3
+        mov             w6, w5
+        mov             x8, x0
+        mov             x9, x2
+        mov             x10, x4
+10:
+        ldr             q16, [x2]
+        add             x2, x2, x3
+        ldr             q17, [x2]
+        add             x2, x2, x3
+        ldr             q18, [x2]
+        add             x2, x2, x3
+        ldr             q19, [x2]
+        add             x2, x2, x3
+        ldr             q20, [x2]
+        add             x2, x2, x3
+        ldr             q21, [x2]
+        add             x2, x2, x3
+        ldr             q22, [x2]
+        add             x2, x2, x3
+11:
+        qpel12_v_step8  \mode, 23, 16, 17, 18, 19, 20, 21, 22, 23
+        b.eq            12f
+        qpel12_v_step8  \mode, 16, 17, 18, 19, 20, 21, 22, 23, 16
+        b.eq            12f
+        qpel12_v_step8  \mode, 17, 18, 19, 20, 21, 22, 23, 16, 17
+        b.eq            12f
+        qpel12_v_step8  \mode, 18, 19, 20, 21, 22, 23, 16, 17, 18
+        b.eq            12f
+        qpel12_v_step8  \mode, 19, 20, 21, 22, 23, 16, 17, 18, 19
+        b.eq            12f
+        qpel12_v_step8  \mode, 20, 21, 22, 23, 16, 17, 18, 19, 20
+        b.eq            12f
+        qpel12_v_step8  \mode, 21, 22, 23, 16, 17, 18, 19, 20, 21
+        b.eq            12f
+        qpel12_v_step8  \mode, 22, 23, 16, 17, 18, 19, 20, 21, 22
+        b.ne            11b
+12:
+        subs            w16, w16, #8
+        b.eq            19f
+        add             x8, x8, #16
+        add             x9, x9, #16
+        add             x10, x10, #16
+        mov             x0, x8
+        mov             x2, x9
+        mov             x4, x10
+        mov             w5, w6
+        cmp             w16, #8
+        b.ge            10b
+        b               20f
+19:
+        ret
+
+.L12_qpel_v_\mode\()_w4:
+        mc12_prolog     \mode
+        load_qpel_f     1, x15, x12
+        sub             x2, x2, x3, lsl #1
+        sub             x2, x2, x3
+20:
+        ldr             d16, [x2]
+        add             x2, x2, x3
+        ldr             d17, [x2]
+        add             x2, x2, x3
+        ldr             d18, [x2]
+        add             x2, x2, x3
+        ldr             d19, [x2]
+        add             x2, x2, x3
+        ldr             d20, [x2]
+        add             x2, x2, x3
+        ldr             d21, [x2]
+        add             x2, x2, x3
+        ldr             d22, [x2]
+        add             x2, x2, x3
+21:
+        qpel12_v_step4  \mode, 23, 16, 17, 18, 19, 20, 21, 22, 23
+        b.eq            22f
+        qpel12_v_step4  \mode, 16, 17, 18, 19, 20, 21, 22, 23, 16
+        b.eq            22f
+        qpel12_v_step4  \mode, 17, 18, 19, 20, 21, 22, 23, 16, 17
+        b.eq            22f
+        qpel12_v_step4  \mode, 18, 19, 20, 21, 22, 23, 16, 17, 18
+        b.eq            22f
+        qpel12_v_step4  \mode, 19, 20, 21, 22, 23, 16, 17, 18, 19
+        b.eq            22f
+        qpel12_v_step4  \mode, 20, 21, 22, 23, 16, 17, 18, 19, 20
+        b.eq            22f
+        qpel12_v_step4  \mode, 21, 22, 23, 16, 17, 18, 19, 20, 21
+        b.eq            22f
+        qpel12_v_step4  \mode, 22, 23, 16, 17, 18, 19, 20, 21, 22
+        b.ne            21b
+22:
+        ret
+.endm
+
+qpel12_v_family put,   qpel_v
+qpel12_v_family uni,   qpel_uni_v
+qpel12_v_family bi,    qpel_bi_v
+qpel12_v_family uni_w, qpel_uni_w_v
+qpel12_v_family bi_w,  qpel_bi_w_v
+
+/* 12-bit 8-tap QPEL 2D HV */
+.macro qpel12_hv_hrow8 dst_r
+        ldr             q24, [x2]
+        ldr             q25, [x2, #14]
+        add             x2, x2, x3
+        ext             v25.16b, v25.16b, v25.16b, #2
+        qpel12_h_core8  v\dst_r
+.endm
+
+.macro qpel12_hv_hrow6 dst_r
+        ldr             q24, [x2]
+        ldr             d25, [x2, #16]
+        ldrh            w12, [x2, #24]
+        add             x2, x2, x3
+        ins             v25.h[4], w12
+        qpel12_h_core8  v\dst_r
+.endm
+
+.macro qpel12_hv_hrow4 dst_r
+        ldr             q24, [x2]
+        ldr             d25, [x2, #14]
+        add             x2, x2, x3
+        ext             v25.8b, v25.8b, v25.8b, #2
+        qpel12_h_core4  v\dst_r
+.endm
+
+.macro qpel12_hv_step8 mode, r_new, r0, r1, r2, r3, r4, r5, r6, r7
+        qpel12_hv_hrow8 \r_new
+        filter8_8px     v1, v\r0, v\r1, v\r2, v\r3, v\r4, v\r5, v\r6, v\r7
+        epilogue12_hv_8 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro qpel12_hv_step6 mode, r_new, r0, r1, r2, r3, r4, r5, r6, r7
+        qpel12_hv_hrow6 \r_new
+        filter8_8px     v1, v\r0, v\r1, v\r2, v\r3, v\r4, v\r5, v\r6, v\r7
+        epilogue12_hv_6 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro qpel12_hv_step4 mode, r_new, r0, r1, r2, r3, r4, r5, r6, r7
+        qpel12_hv_hrow4 \r_new
+        filter8_4px     v1, v\r0, v\r1, v\r2, v\r3, v\r4, v\r5, v\r6, v\r7
+        epilogue12_hv_4 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro qpel12_hv_family mode, prefix
+define_width_entries_12 \prefix, qpel_hv_\mode
+
+.L12_qpel_hv_\mode\()_w6:
+        mc12_prolog     \mode
+        load_qpel_f     0, x14, x12
+        load_qpel_f     1, x15, x12
+        sub             x2, x2, x3, lsl #1
+        sub             x2, x2, x3
+        sub             x2, x2, #6
+        qpel12_hv_hrow6 16
+        qpel12_hv_hrow6 17
+        qpel12_hv_hrow6 18
+        qpel12_hv_hrow6 19
+        qpel12_hv_hrow6 20
+        qpel12_hv_hrow6 21
+        qpel12_hv_hrow6 22
+1:
+        qpel12_hv_step6 \mode, 23, 16, 17, 18, 19, 20, 21, 22, 23
+        b.eq            2f
+        qpel12_hv_step6 \mode, 16, 17, 18, 19, 20, 21, 22, 23, 16
+        b.eq            2f
+        qpel12_hv_step6 \mode, 17, 18, 19, 20, 21, 22, 23, 16, 17
+        b.eq            2f
+        qpel12_hv_step6 \mode, 18, 19, 20, 21, 22, 23, 16, 17, 18
+        b.eq            2f
+        qpel12_hv_step6 \mode, 19, 20, 21, 22, 23, 16, 17, 18, 19
+        b.eq            2f
+        qpel12_hv_step6 \mode, 20, 21, 22, 23, 16, 17, 18, 19, 20
+        b.eq            2f
+        qpel12_hv_step6 \mode, 21, 22, 23, 16, 17, 18, 19, 20, 21
+        b.eq            2f
+        qpel12_hv_step6 \mode, 22, 23, 16, 17, 18, 19, 20, 21, 22
+        b.ne            1b
+2:
+        ret
+
+.L12_qpel_hv_\mode\()_x8:
+        mc12_prolog     \mode
+        load_qpel_f     0, x14, x12
+        load_qpel_f     1, x15, x12
+        sub             x2, x2, x3, lsl #1
+        sub             x2, x2, x3
+        sub             x2, x2, #6
+        mov             w6, w5
+        mov             x8, x0
+        mov             x9, x2
+        mov             x10, x4
+10:
+        qpel12_hv_hrow8 16
+        qpel12_hv_hrow8 17
+        qpel12_hv_hrow8 18
+        qpel12_hv_hrow8 19
+        qpel12_hv_hrow8 20
+        qpel12_hv_hrow8 21
+        qpel12_hv_hrow8 22
+11:
+        qpel12_hv_step8 \mode, 23, 16, 17, 18, 19, 20, 21, 22, 23
+        b.eq            12f
+        qpel12_hv_step8 \mode, 16, 17, 18, 19, 20, 21, 22, 23, 16
+        b.eq            12f
+        qpel12_hv_step8 \mode, 17, 18, 19, 20, 21, 22, 23, 16, 17
+        b.eq            12f
+        qpel12_hv_step8 \mode, 18, 19, 20, 21, 22, 23, 16, 17, 18
+        b.eq            12f
+        qpel12_hv_step8 \mode, 19, 20, 21, 22, 23, 16, 17, 18, 19
+        b.eq            12f
+        qpel12_hv_step8 \mode, 20, 21, 22, 23, 16, 17, 18, 19, 20
+        b.eq            12f
+        qpel12_hv_step8 \mode, 21, 22, 23, 16, 17, 18, 19, 20, 21
+        b.eq            12f
+        qpel12_hv_step8 \mode, 22, 23, 16, 17, 18, 19, 20, 21, 22
+        b.ne            11b
+12:
+        subs            w16, w16, #8
+        b.eq            19f
+        add             x8, x8, #16
+        add             x9, x9, #16
+        add             x10, x10, #16
+        mov             x0, x8
+        mov             x2, x9
+        mov             x4, x10
+        mov             w5, w6
+        cmp             w16, #8
+        b.ge            10b
+        b               20f
+19:
+        ret
+
+.L12_qpel_hv_\mode\()_w4:
+        mc12_prolog     \mode
+        load_qpel_f     0, x14, x12
+        load_qpel_f     1, x15, x12
+        sub             x2, x2, x3, lsl #1
+        sub             x2, x2, x3
+        sub             x2, x2, #6
+20:
+        qpel12_hv_hrow4 16
+        qpel12_hv_hrow4 17
+        qpel12_hv_hrow4 18
+        qpel12_hv_hrow4 19
+        qpel12_hv_hrow4 20
+        qpel12_hv_hrow4 21
+        qpel12_hv_hrow4 22
+21:
+        qpel12_hv_step4 \mode, 23, 16, 17, 18, 19, 20, 21, 22, 23
+        b.eq            22f
+        qpel12_hv_step4 \mode, 16, 17, 18, 19, 20, 21, 22, 23, 16
+        b.eq            22f
+        qpel12_hv_step4 \mode, 17, 18, 19, 20, 21, 22, 23, 16, 17
+        b.eq            22f
+        qpel12_hv_step4 \mode, 18, 19, 20, 21, 22, 23, 16, 17, 18
+        b.eq            22f
+        qpel12_hv_step4 \mode, 19, 20, 21, 22, 23, 16, 17, 18, 19
+        b.eq            22f
+        qpel12_hv_step4 \mode, 20, 21, 22, 23, 16, 17, 18, 19, 20
+        b.eq            22f
+        qpel12_hv_step4 \mode, 21, 22, 23, 16, 17, 18, 19, 20, 21
+        b.eq            22f
+        qpel12_hv_step4 \mode, 22, 23, 16, 17, 18, 19, 20, 21, 22
+        b.ne            21b
+22:
+        ret
+.endm
+
+qpel12_hv_family put,   qpel_hv
+qpel12_hv_family uni,   qpel_uni_hv
+qpel12_hv_family bi,    qpel_bi_hv
+qpel12_hv_family uni_w, qpel_uni_w_hv
+qpel12_hv_family bi_w,  qpel_bi_w_hv
+
+/* 12-bit 4-tap EPEL Horizontal */
+.macro epel12_h_family mode, prefix
+define_width_entries_w8_12 \prefix, epel_h_\mode
+
+.L12_epel_h_\mode\()_w4:
+        mc12_prolog     \mode
+        load_epel_f     0, x14, x12
+        sub             x2, x2, #2
+1:
+        ldr             d24, [x2]
+        ldr             d25, [x2, #6]
+        add             x2, x2, x3
+        ext             v25.8b, v25.8b, v25.8b, #2
+        epel12_h_core4  v28
+        epilogue12_val16_4 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_epel_h_\mode\()_w6:
+        mc12_prolog     \mode
+        load_epel_f     0, x14, x12
+        sub             x2, x2, #2
+1:
+        ldr             q24, [x2]
+        ldrh            w12, [x2, #16]
+        add             x2, x2, x3
+        ins             v25.h[0], w12
+        epel12_h_core8  v28
+        epilogue12_val16_6 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_epel_h_\mode\()_w8:
+        mc12_prolog     \mode
+        load_epel_f     0, x14, x12
+        sub             x2, x2, #2
+1:
+        ldr             q24, [x2]
+        ldr             d25, [x2, #14]
+        add             x2, x2, x3
+        ext             v25.8b, v25.8b, v25.8b, #2
+        epel12_h_core8  v28
+        epilogue12_val16_8 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+        b.ne            1b
+        ret
+
+.L12_epel_h_\mode\()_x8:
+        mc12_prolog     \mode
+        load_epel_f     0, x14, x12
+        sub             x2, x2, #2
+        lsl             w17, w16, #1
+        sub             x1, x1, x17
+        mov             x12, #MAX_PB_STRIDE
+        sub             x12, x12, x17
+1:
+        mov             x9, x2
+        add             x2, x2, x3
+        mov             w8, w16
+        ldr             q24, [x9]
+        cmp             w8, #16
+        b.lt            3f
+2:
+        ldr             q25, [x9, #16]
+        add             x9, x9, #16
+        subs            w8, w8, #8
+        epel12_h_core8  v28
+        epilogue12_val16_8 \mode, x0, #16, x4, #16
+        mov             v24.16b, v25.16b
+        cmp             w8, #16
+        b.ge            2b
+3:
+        cmp             w8, #8
+        b.eq            35f
+        // w8 == 12
+        ldr             d25, [x9, #14]
+        ext             v25.8b, v25.8b, v25.8b, #2
+        epel12_h_core8  v28
+        epilogue12_val16_8 \mode, x0, #16, x4, #16
+        ldr             d24, [x9, #16]
+        ldr             d25, [x9, #22]
+        ext             v25.8b, v25.8b, v25.8b, #2
+        epel12_h_core4  v28
+        epilogue12_val16_4 \mode, x0, #8, x4, #8
+        b               5f
+35:
+        ldr             d25, [x9, #14]
+        ext             v25.8b, v25.8b, v25.8b, #2
+        epel12_h_core8  v28
+        epilogue12_val16_8 \mode, x0, #16, x4, #16
+5:
+        subs            w5, w5, #1
+        add             x0, x0, x1
+.ifc \mode, bi
+        add             x4, x4, x12
+.endif
+.ifc \mode, bi_w
+        add             x4, x4, x12
+.endif
+        b.ne            1b
+        ret
+.endm
+
+epel12_h_family put,   epel_h
+epel12_h_family uni,   epel_uni_h
+epel12_h_family bi,    epel_bi_h
+epel12_h_family uni_w, epel_uni_w_h
+epel12_h_family bi_w,  epel_bi_w_h
+
+/* 12-bit 4-tap EPEL Vertical */
+.macro epel12_v_step8 mode, r_new, r0, r1, r2, r3
+        ldr             q\r_new, [x2]
+        add             x2, x2, x3
+        filter4_8px     v1, v\r0, v\r1, v\r2, v\r3
+        shrn            v28.4h, v28.4s, #4
+        shrn2           v28.8h, v29.4s, #4
+        epilogue12_val16_8 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro epel12_v_step6 mode, r_new, r0, r1, r2, r3
+        load_row6_raw   \r_new
+        filter4_8px     v1, v\r0, v\r1, v\r2, v\r3
+        shrn            v28.4h, v28.4s, #4
+        shrn2           v28.8h, v29.4s, #4
+        epilogue12_val16_6 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro epel12_v_step4 mode, r_new, r0, r1, r2, r3
+        ldr             d\r_new, [x2]
+        add             x2, x2, x3
+        filter4_4px     v1, v\r0, v\r1, v\r2, v\r3
+        shrn            v28.4h, v28.4s, #4
+        epilogue12_val16_4 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro epel12_v_family mode, prefix
+define_width_entries_12 \prefix, epel_v_\mode
+
+.L12_epel_v_\mode\()_w6:
+        mc12_prolog     \mode
+        load_epel_f     1, x15, x12
+        sub             x2, x2, x3
+        load_row6_raw   16
+        load_row6_raw   17
+        load_row6_raw   18
+1:
+        epel12_v_step6  \mode, 19, 16, 17, 18, 19
+        b.eq            2f
+        epel12_v_step6  \mode, 16, 17, 18, 19, 16
+        b.eq            2f
+        epel12_v_step6  \mode, 17, 18, 19, 16, 17
+        b.eq            2f
+        epel12_v_step6  \mode, 18, 19, 16, 17, 18
+        b.ne            1b
+2:
+        ret
+
+.L12_epel_v_\mode\()_x8:
+        mc12_prolog     \mode
+        load_epel_f     1, x15, x12
+        sub             x2, x2, x3
+        mov             w6, w5
+        mov             x8, x0
+        mov             x9, x2
+        mov             x10, x4
+10:
+        ldr             q16, [x2]
+        add             x2, x2, x3
+        ldr             q17, [x2]
+        add             x2, x2, x3
+        ldr             q18, [x2]
+        add             x2, x2, x3
+11:
+        epel12_v_step8  \mode, 19, 16, 17, 18, 19
+        b.eq            12f
+        epel12_v_step8  \mode, 16, 17, 18, 19, 16
+        b.eq            12f
+        epel12_v_step8  \mode, 17, 18, 19, 16, 17
+        b.eq            12f
+        epel12_v_step8  \mode, 18, 19, 16, 17, 18
+        b.ne            11b
+12:
+        subs            w16, w16, #8
+        b.eq            19f
+        add             x8, x8, #16
+        add             x9, x9, #16
+        add             x10, x10, #16
+        mov             x0, x8
+        mov             x2, x9
+        mov             x4, x10
+        mov             w5, w6
+        cmp             w16, #8
+        b.ge            10b
+        b               20f
+19:
+        ret
+
+.L12_epel_v_\mode\()_w4:
+        mc12_prolog     \mode
+        load_epel_f     1, x15, x12
+        sub             x2, x2, x3
+20:
+        ldr             d16, [x2]
+        add             x2, x2, x3
+        ldr             d17, [x2]
+        add             x2, x2, x3
+        ldr             d18, [x2]
+        add             x2, x2, x3
+21:
+        epel12_v_step4  \mode, 19, 16, 17, 18, 19
+        b.eq            22f
+        epel12_v_step4  \mode, 16, 17, 18, 19, 16
+        b.eq            22f
+        epel12_v_step4  \mode, 17, 18, 19, 16, 17
+        b.eq            22f
+        epel12_v_step4  \mode, 18, 19, 16, 17, 18
+        b.ne            21b
+22:
+        ret
+.endm
+
+epel12_v_family put,   epel_v
+epel12_v_family uni,   epel_uni_v
+epel12_v_family bi,    epel_bi_v
+epel12_v_family uni_w, epel_uni_w_v
+epel12_v_family bi_w,  epel_bi_w_v
+
+/* 12-bit 4-tap EPEL 2D HV */
+.macro epel12_hv_hrow8 dst_r
+        ldr             q24, [x2]
+        ldr             d25, [x2, #14]
+        add             x2, x2, x3
+        ext             v25.8b, v25.8b, v25.8b, #2
+        epel12_h_core8  v\dst_r
+.endm
+
+.macro epel12_hv_hrow6 dst_r
+        ldr             q24, [x2]
+        ldrh            w12, [x2, #16]
+        add             x2, x2, x3
+        ins             v25.h[0], w12
+        epel12_h_core8  v\dst_r
+.endm
+
+.macro epel12_hv_hrow4 dst_r
+        ldr             d24, [x2]
+        ldr             d25, [x2, #6]
+        add             x2, x2, x3
+        ext             v25.8b, v25.8b, v25.8b, #2
+        epel12_h_core4  v\dst_r
+.endm
+
+.macro epel12_hv_step8 mode, r_new, r0, r1, r2, r3
+        epel12_hv_hrow8 \r_new
+        filter4_8px     v1, v\r0, v\r1, v\r2, v\r3
+        epilogue12_hv_8 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro epel12_hv_step6 mode, r_new, r0, r1, r2, r3
+        epel12_hv_hrow6 \r_new
+        filter4_8px     v1, v\r0, v\r1, v\r2, v\r3
+        epilogue12_hv_6 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro epel12_hv_step4 mode, r_new, r0, r1, r2, r3
+        epel12_hv_hrow4 \r_new
+        filter4_4px     v1, v\r0, v\r1, v\r2, v\r3
+        epilogue12_hv_4 \mode, x0, x1, x4, x11
+        subs            w5, w5, #1
+.endm
+
+.macro epel12_hv_family mode, prefix
+define_width_entries_12 \prefix, epel_hv_\mode
+
+.L12_epel_hv_\mode\()_w6:
+        mc12_prolog     \mode
+        load_epel_f     0, x14, x12
+        load_epel_f     1, x15, x12
+        sub             x2, x2, x3
+        sub             x2, x2, #2
+        epel12_hv_hrow6 16
+        epel12_hv_hrow6 17
+        epel12_hv_hrow6 18
+1:
+        epel12_hv_step6 \mode, 19, 16, 17, 18, 19
+        b.eq            2f
+        epel12_hv_step6 \mode, 16, 17, 18, 19, 16
+        b.eq            2f
+        epel12_hv_step6 \mode, 17, 18, 19, 16, 17
+        b.eq            2f
+        epel12_hv_step6 \mode, 18, 19, 16, 17, 18
+        b.ne            1b
+2:
+        ret
+
+.L12_epel_hv_\mode\()_x8:
+        mc12_prolog     \mode
+        load_epel_f     0, x14, x12
+        load_epel_f     1, x15, x12
+        sub             x2, x2, x3
+        sub             x2, x2, #2
+        mov             w6, w5
+        mov             x8, x0
+        mov             x9, x2
+        mov             x10, x4
+10:
+        epel12_hv_hrow8 16
+        epel12_hv_hrow8 17
+        epel12_hv_hrow8 18
+11:
+        epel12_hv_step8 \mode, 19, 16, 17, 18, 19
+        b.eq            12f
+        epel12_hv_step8 \mode, 16, 17, 18, 19, 16
+        b.eq            12f
+        epel12_hv_step8 \mode, 17, 18, 19, 16, 17
+        b.eq            12f
+        epel12_hv_step8 \mode, 18, 19, 16, 17, 18
+        b.ne            11b
+12:
+        subs            w16, w16, #8
+        b.eq            19f
+        add             x8, x8, #16
+        add             x9, x9, #16
+        add             x10, x10, #16
+        mov             x0, x8
+        mov             x2, x9
+        mov             x4, x10
+        mov             w5, w6
+        cmp             w16, #8
+        b.ge            10b
+        b               20f
+19:
+        ret
+
+.L12_epel_hv_\mode\()_w4:
+        mc12_prolog     \mode
+        load_epel_f     0, x14, x12
+        load_epel_f     1, x15, x12
+        sub             x2, x2, x3
+        sub             x2, x2, #2
+20:
+        epel12_hv_hrow4 16
+        epel12_hv_hrow4 17
+        epel12_hv_hrow4 18
+21:
+        epel12_hv_step4 \mode, 19, 16, 17, 18, 19
+        b.eq            22f
+        epel12_hv_step4 \mode, 16, 17, 18, 19, 16
+        b.eq            22f
+        epel12_hv_step4 \mode, 17, 18, 19, 16, 17
+        b.eq            22f
+        epel12_hv_step4 \mode, 18, 19, 16, 17, 18
+        b.ne            21b
+22:
+        ret
+.endm
+
+epel12_hv_family put,   epel_hv
+epel12_hv_family uni,   epel_uni_hv
+epel12_hv_family bi,    epel_bi_hv
+epel12_hv_family uni_w, epel_uni_w_hv
+epel12_hv_family bi_w,  epel_bi_w_hv

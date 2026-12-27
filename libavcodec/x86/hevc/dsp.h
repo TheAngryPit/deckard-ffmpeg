@@ -28,10 +28,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef void put_pel_func(int16_t *dst, const uint8_t *_src, ptrdiff_t _srcstride,
+                          int height, intptr_t mx, intptr_t my, int width);
+typedef void uni_pel_func(uint8_t *_dst, ptrdiff_t _dststride,
+                          const uint8_t *_src, ptrdiff_t _srcstride,
+                          int height, intptr_t mx, intptr_t my, int width);
 typedef void bi_pel_func(uint8_t *_dst, ptrdiff_t _dststride,
                          const uint8_t *_src, ptrdiff_t _srcstride, const int16_t *src2,
                          int height, intptr_t mx, intptr_t my, int width);
 
+#define PUT_PEL_PROTOTYPE(name, W, D, opt) \
+put_pel_func ff_hevc_put_ ## name ## W ## _ ## D ## _##opt
+#define UNI_PEL_PROTOTYPE(name, W, D, opt) \
+uni_pel_func ff_hevc_put_uni_ ## name ## W ## _ ## D ## _##opt
 #define BI_PEL_PROTOTYPE(name, W, D, opt) \
 bi_pel_func ff_hevc_put_bi_ ## name ## W ## _ ## D ## _##opt
 
@@ -156,6 +165,35 @@ WEIGHTING_PROTOTYPES(8, sse4);
 WEIGHTING_PROTOTYPES(10, sse4);
 WEIGHTING_PROTOTYPES(12, sse4);
 
+WEIGHTING_PROTOTYPE(16, 10, avx2);
+WEIGHTING_PROTOTYPE(16, 12, avx2);
+
+#define PEL8_HBD_AVX2_PROTOTYPES(D)            \
+PUT_PEL_PROTOTYPE(pel_pixels, 8, D, avx2);     \
+UNI_PEL_PROTOTYPE(pel_pixels, 8, D, avx2);     \
+BI_PEL_PROTOTYPE (pel_pixels, 8, D, avx2);     \
+PUT_PEL_PROTOTYPE(epel_h,     8, D, avx2);     \
+UNI_PEL_PROTOTYPE(epel_h,     8, D, avx2);     \
+BI_PEL_PROTOTYPE (epel_h,     8, D, avx2);     \
+PUT_PEL_PROTOTYPE(epel_v,     8, D, avx2);     \
+UNI_PEL_PROTOTYPE(epel_v,     8, D, avx2);     \
+BI_PEL_PROTOTYPE (epel_v,     8, D, avx2);     \
+PUT_PEL_PROTOTYPE(epel_hv,    8, D, avx2);     \
+UNI_PEL_PROTOTYPE(epel_hv,    8, D, avx2);     \
+BI_PEL_PROTOTYPE (epel_hv,    8, D, avx2);     \
+PUT_PEL_PROTOTYPE(qpel_h,     8, D, avx2);     \
+UNI_PEL_PROTOTYPE(qpel_h,     8, D, avx2);     \
+BI_PEL_PROTOTYPE (qpel_h,     8, D, avx2);     \
+PUT_PEL_PROTOTYPE(qpel_v,     8, D, avx2);     \
+UNI_PEL_PROTOTYPE(qpel_v,     8, D, avx2);     \
+BI_PEL_PROTOTYPE (qpel_v,     8, D, avx2);     \
+PUT_PEL_PROTOTYPE(qpel_hv,    8, D, avx2);     \
+UNI_PEL_PROTOTYPE(qpel_hv,    8, D, avx2);     \
+BI_PEL_PROTOTYPE (qpel_hv,    8, D, avx2)
+
+PEL8_HBD_AVX2_PROTOTYPES(10);
+PEL8_HBD_AVX2_PROTOTYPES(12);
+
 void ff_hevc_put_qpel_h4_8_avx512icl(int16_t *dst, const uint8_t *_src, ptrdiff_t _srcstride, int height, intptr_t mx, intptr_t my, int width);
 void ff_hevc_put_qpel_h8_8_avx512icl(int16_t *dst, const uint8_t *_src, ptrdiff_t _srcstride, int height, intptr_t mx, intptr_t my, int width);
 void ff_hevc_put_qpel_h16_8_avx512icl(int16_t *dst, const uint8_t *_src, ptrdiff_t _srcstride, int height, intptr_t mx, intptr_t my, int width);
@@ -181,5 +219,13 @@ void ff_hevc_add_residual_32_10_sse2(uint8_t *dst, const int16_t *res, ptrdiff_t
 
 void ff_hevc_add_residual_16_10_avx2(uint8_t *dst, const int16_t *res, ptrdiff_t stride);
 void ff_hevc_add_residual_32_10_avx2(uint8_t *dst, const int16_t *res, ptrdiff_t stride);
+
+void ff_hevc_add_residual_4_12_sse2(uint8_t *dst, const int16_t *res, ptrdiff_t stride);
+void ff_hevc_add_residual_8_12_sse2(uint8_t *dst, const int16_t *res, ptrdiff_t stride);
+void ff_hevc_add_residual_16_12_sse2(uint8_t *dst, const int16_t *res, ptrdiff_t stride);
+void ff_hevc_add_residual_32_12_sse2(uint8_t *dst, const int16_t *res, ptrdiff_t stride);
+
+void ff_hevc_add_residual_16_12_avx2(uint8_t *dst, const int16_t *res, ptrdiff_t stride);
+void ff_hevc_add_residual_32_12_avx2(uint8_t *dst, const int16_t *res, ptrdiff_t stride);
 
 #endif // AVCODEC_X86_HEVC_DSP_H

@@ -39,6 +39,11 @@ ps_cos_vec: dd   0.500603,  0.505471,  0.515447,  0.531043
             dd   1.000000,  0.707107,  1.000000, -0.707107
             dd   0.707107,  0.707107,  0.707107,  0.707107
 
+ALIGN 32
+perm_rev8:    dd 7, 6, 5, 4, 3, 2, 1, 0
+perm_odd_shl: dd 0, 3, 2, 5, 4, 7, 6, 1
+perm_shl1:    dd 1, 2, 3, 4, 5, 6, 7, 0
+
 %macro BUTTERFLY 4
     subps  %4, %1, %2
     addps  %2, %2, %1
@@ -262,6 +267,126 @@ cglobal dct32_float, 2,3,8, out, in, tmp
     ;    pass 6, no SIMD...
 INIT_XMM avx
     PASS6_AND_PERMUTE
+    RET
+%endif
+
+%if HAVE_AVX2_EXTERNAL
+INIT_YMM avx2
+; void ff_dct32_float_avx2(FFTSample *out, const FFTSample *in)
+cglobal dct32_float, 2, 2, 8, out, in
+    ; pass 1
+    vmovaps     m0, [perm_rev8]
+    vmovups     m4, [inq +  0]
+    vpermps     m5, m0, [inq + 96]
+    BUTTERFLY   m4, m5, [ps_cos_vec], m6
+
+    vmovups     m2, [inq + 64]
+    vpermps     m6, m0, [inq + 32]
+    BUTTERFLY   m2, m6, [ps_cos_vec + 32], m0
+
+    ; pass 2
+    BUTTERFLY   m5, m6, [ps_cos_vec + 64], m0
+    BUTTERFLY   m4, m2, [ps_cos_vec + 64], m7
+
+    ; pass 3
+    vperm2f128  m3, m6, m4, 0x31
+    vperm2f128  m1, m6, m4, 0x20
+    vshufps     m3, m3, m3, 0x1b
+    BUTTERFLY   m1, m3, [ps_cos_vec + 96], m6
+
+    vperm2f128  m4, m5, m2, 0x20
+    vperm2f128  m5, m5, m2, 0x31
+    vshufps     m5, m5, m5, 0x1b
+    BUTTERFLY   m4, m5, [ps_cos_vec + 96], m6
+
+    ; pass 4
+    vmovaps     m6, [ps_p1p1m1m1]
+    vmovaps     m2, [ps_cos_vec + 128]
+    BUTTERFLY2  m5, m6, m2, m7
+    BUTTERFLY2  m4, m6, m2, m7
+    BUTTERFLY2  m1, m6, m2, m7
+    BUTTERFLY2  m3, m6, m2, m7
+
+    ; pass 5
+    vshufps     m6, m6, m6, 0xcc
+    vmovaps     m2, [ps_cos_vec + 160]
+    BUTTERFLY3  m5, m6, m2, m7
+    BUTTERFLY3  m4, m6, m2, m7
+    BUTTERFLY3  m1, m6, m2, m7
+    BUTTERFLY3  m3, m6, m2, m7
+
+    ; Group quads: m0=[Q0|Q4], m2=[Q2|Q6], m6=[Q1|Q5], m7=[Q3|Q7]
+    vperm2f128  m0, m3, m5, 0x30
+    vperm2f128  m2, m5, m3, 0x30
+    vperm2f128  m6, m1, m4, 0x30
+    vperm2f128  m7, m4, m1, 0x30
+
+    ; In-lane 4x4 transpose -> A=m0, B=m1, C=m2, D=m3
+    vunpcklps   m4, m0, m2
+    vunpckhps   m5, m0, m2
+    vunpcklps   m1, m6, m7
+    vunpckhps   m3, m6, m7
+    vshufps     m0, m4, m1, 0x44
+    vshufps     m1, m4, m1, 0xee
+    vshufps     m2, m5, m3, 0x44
+    vshufps     m3, m5, m3, 0xee
+
+    ; BF1 + BF2 post-adds (BF2 quads occupy lanes 2, 3, 6, 7 -> mask 0xCC)
+    vaddps      m2, m2, m3
+    vaddps      m4, m0, m2
+    vblendps    m0, m0, m4, 0xcc
+    vaddps      m5, m2, m1
+    vblendps    m2, m2, m5, 0xcc
+    vaddps      m6, m1, m3
+    vblendps    m1, m1, m6, 0xcc
+
+    ; Split even (m4=E0, m5=E1) and odd (m6=O0, m7=O1) sequences
+    vperm2f128  m4, m0, m2, 0x20
+    vperm2f128  m5, m1, m3, 0x20
+    vperm2f128  m6, m0, m2, 0x31
+    vperm2f128  m7, m1, m3, 0x31
+
+    ; Pass 6 stage 1: odd-lane neighbor add on E0..E1 and O0..O1
+    vmovaps     m0, [perm_odd_shl]
+    vpermps     m1, m0, m5
+    vpermps     m2, m0, m4
+    vblendps    m2, m2, m1, 0x80
+    vaddps      m2, m4, m2
+    vblendps    m4, m4, m2, 0xaa
+    vaddps      m1, m5, m1
+    vblendps    m5, m5, m1, 0x2a
+
+    vpermps     m1, m0, m7
+    vpermps     m2, m0, m6
+    vblendps    m2, m2, m1, 0x80
+    vaddps      m2, m6, m2
+    vblendps    m6, m6, m2, 0xaa
+    vaddps      m1, m7, m1
+    vblendps    m7, m7, m1, 0x2a
+
+    ; Pass 6 stage 2: O[i] += O[i+1] for i = 0..14
+    vmovaps     m0, [perm_shl1]
+    vpermps     m1, m0, m7
+    vpermps     m2, m0, m6
+    vblendps    m2, m2, m1, 0x80
+    vaddps      m6, m6, m2
+    vaddps      m1, m7, m1
+    vblendps    m7, m7, m1, 0x7f
+
+    ; Interleave even + odd and store out[0..31]
+    vunpcklps   m0, m4, m6
+    vunpckhps   m1, m4, m6
+    vperm2f128  m2, m0, m1, 0x20
+    vperm2f128  m3, m0, m1, 0x31
+    vmovups [outq +  0], m2
+    vmovups [outq + 32], m3
+
+    vunpcklps   m0, m5, m7
+    vunpckhps   m1, m5, m7
+    vperm2f128  m2, m0, m1, 0x20
+    vperm2f128  m3, m0, m1, 0x31
+    vmovups [outq + 64], m2
+    vmovups [outq + 96], m3
     RET
 %endif
 

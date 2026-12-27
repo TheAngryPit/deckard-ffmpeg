@@ -48,6 +48,20 @@ void ff_ps_hybrid_synthesis_deint_sse4(float out[2][38][64], float (*restrict in
                                        int i, int len);
 void ff_ps_hybrid_analysis_ileave_sse(float (*restrict out)[32][2], float L[2][38][64],
                                       int i, int len);
+#if ARCH_X86_64
+void ff_ps_add_squares_avx2(float *restrict dst, const float (*src)[2], int n);
+void ff_ps_mul_pair_single_avx2(float (*restrict dst)[2], float (*src0)[2],
+                                float *src1, int n);
+void ff_ps_hybrid_analysis_avx2(float (*restrict out)[2], float (*in)[2],
+                                const float (*filter)[8][2],
+                                ptrdiff_t stride, int n);
+void ff_ps_stereo_interpolate_fma3(float (*l)[2], float (*r)[2],
+                                   float h[2][4], float h_step[2][4],
+                                   int len);
+void ff_ps_stereo_interpolate_ipdopd_fma3(float (*l)[2], float (*r)[2],
+                                          float h[2][4], float h_step[2][4],
+                                          int len);
+#endif
 
 av_cold void ff_psdsp_init_x86(PSDSPContext *s)
 {
@@ -71,4 +85,16 @@ av_cold void ff_psdsp_init_x86(PSDSPContext *s)
     if (EXTERNAL_FMA3(cpu_flags)) {
         s->hybrid_analysis        = ff_ps_hybrid_analysis_fma3;
     }
+#if ARCH_X86_64
+    if (EXTERNAL_FMA3_FAST(cpu_flags)) {
+        s->stereo_interpolate[0]  = ff_ps_stereo_interpolate_fma3;
+        s->stereo_interpolate[1]  = ff_ps_stereo_interpolate_ipdopd_fma3;
+    }
+    if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+        s->add_squares            = ff_ps_add_squares_avx2;
+        s->mul_pair_single        = ff_ps_mul_pair_single_avx2;
+        if (EXTERNAL_FMA3_FAST(cpu_flags))
+            s->hybrid_analysis    = ff_ps_hybrid_analysis_avx2;
+    }
+#endif
 }

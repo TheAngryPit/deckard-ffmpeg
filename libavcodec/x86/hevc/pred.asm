@@ -310,6 +310,7 @@ pw_desc8_dup_y: dw 7, 6, 5, 4, 3, 2, 1, 0, 7, 6, 5, 4, 3, 2, 1, 0
 pw_asc8_dup_y:  dw 1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8
 
 pw_1_y:         times 16 dw 1
+pw_8_y:         times 16 dw 8
 pw_31_y:        times 16 dw 31
 pw_32_y:        times 16 dw 32
 pw_255_y:       times 16 dw 255
@@ -317,7 +318,23 @@ pw_512_y:       times 16 dw 512
 pw_1023_y:      times 16 dw 1023
 pw_1024_y:      times 16 dw 1024
 pw_2048_y:      times 16 dw 2048
+pw_4095_y:      times 16 dw 4095
 pw_4096_y:      times 16 dw 4096
+
+%define pw_max_10_y pw_1023_y
+%define pw_max_12_y pw_4095_y
+
+align 32
+pd_16_y:        times 8 dd 16
+pd_32_y:        times 8 dd 32
+pd_asc_y:       dd  1,  2,  3,  4,  5,  6,  7,  8
+                dd  9, 10, 11, 12, 13, 14, 15, 16
+                dd 17, 18, 19, 20, 21, 22, 23, 24
+                dd 25, 26, 27, 28, 29, 30, 31, 32
+pd_desc_y:      dd 31, 30, 29, 28, 27, 26, 25, 24
+                dd 23, 22, 21, 20, 19, 18, 17, 16
+                dd 15, 14, 13, 12, 11, 10,  9,  8
+                dd  7,  6,  5,  4,  3,  2,  1,  0
 
 pb_trans4x4:    db 0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15
 
@@ -347,6 +364,23 @@ pw_ang_fact:
 %rep 32
     dw _f
 %assign _f _f + 1
+%endrep
+
+; 12-bit angular weights: [32 - fact, fact] word pairs for vpmaddwd
+align 32
+pw_ang_w12:
+%assign _f 0
+%rep 32
+    dw (32 - _f), _f
+%assign _f _f + 1
+%endrep
+
+align 32
+pw_strong_ab_12:
+%assign _s 0
+%rep 64
+    dw (63 - _s), (_s + 1)
+%assign _s _s + 1
 %endrep
 
 align 32
@@ -1580,6 +1614,165 @@ cglobal hevc_pred_planar_3_10, 4, 5, 6, src, top, left, stride, y
     RET
 
 ;-----------------------------------------------------------------------------
+; AVX2 12-bit pred_planar 8x8, 16x16, 32x32 (4x4 reuses pred_planar_0_10_avx2)
+;-----------------------------------------------------------------------------
+; 12-bit 8x8 planar: max sum = 2*8*4095 + 8 = 65528 <= 65535 (exact unsigned 16-bit!)
+cglobal hevc_pred_planar_1_12, 4, 5, 6, src, top, left, stride, y
+    add             strideq, strideq
+    vpbroadcastw    xm0, [topq + 16]            ; top[8]
+    vpmullw         xm0, xm0, [pw_asc8_dup_y]   ; (x+1)*top[8]
+    vpbroadcastw    xm1, [leftq + 16]           ; left[8]
+    vpaddw          xm0, xm0, xm1
+    vpaddw          xm0, xm0, [pw_8_y]          ; + 8 rounding
+    vmovdqu         xm3, [topq]                 ; top[0..7]
+    vpsubw          xm1, xm1, xm3               ; delta = left[8] - top[x]
+    vpsubw          xm0, xm0, xm3
+    vpsllw          xm3, xm3, 3
+    vpaddw          xm0, xm0, xm3               ; acc(0)
+    vpaddw          xm4, xm0, xm1               ; acc(1)
+    vinserti128     m0,  m0, xm4, 1             ; [acc(0) | acc(1)]
+    vpaddw          xm1, xm1, xm1               ; 2*delta
+    vinserti128     m1,  m1, xm1, 1             ; [2*delta | 2*delta]
+    vmovdqa         m2,  [pw_desc8_dup_y]
+    xor             yd, yd
+.loop8:
+    vpbroadcastw    xm3, [leftq + yq * 2]
+    vpbroadcastw    xm4, [leftq + yq * 2 + 2]
+    vinserti128     m3,  m3, xm4, 1
+    vpmullw         m3,  m3, m2
+    vpaddw          m3,  m3, m0
+    vpsrlw          m3,  m3, 4
+    vmovdqu         [srcq],           xm3
+    vextracti128    [srcq + strideq], m3, 1
+    vpaddw          m0,  m0, m1
+    lea             srcq, [srcq + strideq * 2]
+    add             yd, 2
+    cmp             yd, 8
+    jl              .loop8
+    RET
+
+; 12-bit 16x16 planar: exact 32-bit accumulators with 1-uop vpmaddwd!
+cglobal hevc_pred_planar_2_12, 4, 6, 8, src, top, left, stride, y, tmp
+    add             strideq, strideq
+    movzx           tmpd, word [topq + 32]
+    vmovd           xm4, tmpd
+    vpbroadcastd    m4, xm4                     ; top[16] (high word 0)
+    vpmaddwd        m0, m4, [pd_asc_y +  0]     ; (1..8) * top[16]
+    vpmaddwd        m2, m4, [pd_asc_y + 32]     ; (9..16) * top[16]
+    movzx           tmpd, word [leftq + 32]
+    vmovd           xm1, tmpd
+    vpbroadcastd    m1, xm1                     ; left[16]
+    vpaddd          m0, m0, m1
+    vpaddd          m2, m2, m1
+    vmovdqa         m4, [pd_16_y]
+    vpaddd          m0, m0, m4
+    vpaddd          m2, m2, m4
+    vpmovzxwd       m4, [topq +  0]             ; top[0..7]
+    vpmovzxwd       m5, [topq + 16]             ; top[8..15]
+    vpsubd          m3, m1, m5                  ; delta1
+    vpsubd          m1, m1, m4                  ; delta0
+    vpsubd          m0, m0, m4
+    vpslld          m4, m4, 4
+    vpaddd          m0, m0, m4                  ; acc0(0)
+    vpsubd          m2, m2, m5
+    vpslld          m5, m5, 4
+    vpaddd          m2, m2, m5                  ; acc1(0)
+    vmovdqa         m6, [pd_desc_y + 64]        ; 15..8
+    vmovdqa         m7, [pd_desc_y + 96]        ; 7..0
+    xor             yd, yd
+.loop16:
+    movzx           tmpd, word [leftq + yq * 2]
+    vmovd           xm4, tmpd
+    vpbroadcastd    m4, xm4
+    vpmaddwd        m5, m4, m6
+    vpmaddwd        m4, m4, m7
+    vpaddd          m5, m5, m0
+    vpaddd          m4, m4, m2
+    vpsrld          m5, m5, 5
+    vpsrld          m4, m4, 5
+    vpackusdw       m5, m5, m4
+    vpermq          m5, m5, 0xD8
+    vmovdqu         [srcq], m5
+    vpaddd          m0, m0, m1
+    vpaddd          m2, m2, m3
+    add             srcq, strideq
+    inc             yd
+    cmp             yd, 16
+    jl              .loop16
+    RET
+
+; 12-bit 32x32 planar: single-pass 32-bit YMM accumulators (m0..m3 acc, m4..m7 delta)
+cglobal hevc_pred_planar_3_12, 4, 6, 11, src, top, left, stride, y, tmp
+    add             strideq, strideq
+    movzx           tmpd, word [topq + 64]
+    vmovd           xm8, tmpd
+    vpbroadcastd    m8, xm8                     ; top[32]
+    vpmaddwd        m0, m8, [pd_asc_y +  0]
+    vpmaddwd        m1, m8, [pd_asc_y + 32]
+    vpmaddwd        m2, m8, [pd_asc_y + 64]
+    vpmaddwd        m3, m8, [pd_asc_y + 96]
+    movzx           tmpd, word [leftq + 64]
+    vmovd           xm8, tmpd
+    vpbroadcastd    m8, xm8                     ; left[32]
+    vpaddd          m9, m8, [pd_32_y]           ; left[32] + 32
+    vpaddd          m0, m0, m9
+    vpaddd          m1, m1, m9
+    vpaddd          m2, m2, m9
+    vpaddd          m3, m3, m9
+    vpmovzxwd       m9, [topq +  0]
+    vpsubd          m4, m8, m9                  ; delta0
+    vpsubd          m0, m0, m9
+    vpslld          m9, m9, 5
+    vpaddd          m0, m0, m9                  ; acc0(0)
+    vpmovzxwd       m9, [topq + 16]
+    vpsubd          m5, m8, m9                  ; delta1
+    vpsubd          m1, m1, m9
+    vpslld          m9, m9, 5
+    vpaddd          m1, m1, m9                  ; acc1(0)
+    vpmovzxwd       m9, [topq + 32]
+    vpsubd          m6, m8, m9                  ; delta2
+    vpsubd          m2, m2, m9
+    vpslld          m9, m9, 5
+    vpaddd          m2, m2, m9                  ; acc2(0)
+    vpmovzxwd       m9, [topq + 48]
+    vpsubd          m7, m8, m9                  ; delta3
+    vpsubd          m3, m3, m9
+    vpslld          m9, m9, 5
+    vpaddd          m3, m3, m9                  ; acc3(0)
+    xor             yd, yd
+.loop32:
+    movzx           tmpd, word [leftq + yq * 2]
+    vmovd           xm8, tmpd
+    vpbroadcastd    m8, xm8
+    vpmaddwd        m9,  m8, [pd_desc_y +  0]
+    vpmaddwd        m10, m8, [pd_desc_y + 32]
+    vpaddd          m9,  m9,  m0
+    vpaddd          m10, m10, m1
+    vpsrld          m9,  m9,  6
+    vpsrld          m10, m10, 6
+    vpackusdw       m9,  m9,  m10
+    vpermq          m9,  m9,  0xD8
+    vmovdqu         [srcq], m9
+    vpmaddwd        m9,  m8, [pd_desc_y + 64]
+    vpmaddwd        m10, m8, [pd_desc_y + 96]
+    vpaddd          m9,  m9,  m2
+    vpaddd          m10, m10, m3
+    vpsrld          m9,  m9,  6
+    vpsrld          m10, m10, 6
+    vpackusdw       m9,  m9,  m10
+    vpermq          m9,  m9,  0xD8
+    vmovdqu         [srcq + 32], m9
+    vpaddd          m0, m0, m4
+    vpaddd          m1, m1, m5
+    vpaddd          m2, m2, m6
+    vpaddd          m3, m3, m7
+    add             srcq, strideq
+    inc             yd
+    cmp             yd, 32
+    jl              .loop32
+    RET
+
+;-----------------------------------------------------------------------------
 ; HEVC Angular Prediction (8-bit & 10-bit, sizes 4x4, 8x8, 16x16, 32x32,
 ; ALL 33 modes 2..34)
 ;-----------------------------------------------------------------------------
@@ -1675,9 +1868,12 @@ cglobal hevc_pred_planar_3_10, 4, 5, 6, src, top, left, stride, y
 %if %2 == 8
     lea             %5, [pb_ang_w]
     vmovdqa         m4, [pw_1024_y]
-%else
+%elif %2 == 10
     lea             %5, [pw_ang_fact]
     vmovdqa         m4, [pw_1024_y]
+%else
+    lea             %5, [pw_ang_w12]
+    vmovdqa         m4, [pd_16_y]
 %endif
 %%loop:
     movsxd          idxq, posd
@@ -1726,7 +1922,7 @@ cglobal hevc_pred_planar_3_10, 4, 5, 6, src, top, left, stride, y
         vpackuswb   m2, m2, m0
         vmovdqu     [%3], m2
     %endif
-%else ; 10-bit: (32*a + fact*(b - a) + 16) >> 5 via vpmulhrsw(..., 1024)
+%elif %2 == 10 ; 10-bit: (32*a + fact*(b - a) + 16) >> 5 via vpmulhrsw(..., 1024)
     vpbroadcastw    m3, [%5 + factq * 2]
     %if %1 == 4
         vmovq       xm0, [refq + idxq * 2 + 2]
@@ -1772,6 +1968,69 @@ cglobal hevc_pred_planar_3_10, 4, 5, 6, src, top, left, stride, y
         vpaddw      m0, m0, m1
         vpmulhrsw   m0, m0, m4
         vmovdqu     [%3 + 32], m0
+    %endif
+%else ; 12-bit: ((32 - fact)*a + fact*b + 16) >> 5 via exact 32-bit vpmaddwd
+    vpbroadcastd    m3, [%5 + factq * 4]
+    %if %1 == 4
+        vmovq       xm0, [refq + idxq * 2 + 2]
+        vmovq       xm1, [refq + idxq * 2 + 4]
+        vpunpcklwd  xm0, xm0, xm1
+        vpmaddwd    xm0, xm0, xm3
+        vpaddd      xm0, xm0, xm4
+        vpsrld      xm0, xm0, 5
+        vpackusdw   xm0, xm0, xm0
+        vmovq       [%3], xm0
+    %elif %1 == 8
+        vmovdqu     xm0, [refq + idxq * 2 + 2]
+        vmovdqu     xm1, [refq + idxq * 2 + 4]
+        vpunpcklwd  xm2, xm0, xm1
+        vpunpckhwd  xm0, xm0, xm1
+        vpmaddwd    xm2, xm2, xm3
+        vpmaddwd    xm0, xm0, xm3
+        vpaddd      xm2, xm2, xm4
+        vpaddd      xm0, xm0, xm4
+        vpsrld      xm2, xm2, 5
+        vpsrld      xm0, xm0, 5
+        vpackusdw   xm2, xm2, xm0
+        vmovdqu     [%3], xm2
+    %elif %1 == 16
+        vmovdqu     m0, [refq + idxq * 2 + 2]
+        vmovdqu     m1, [refq + idxq * 2 + 4]
+        vpunpcklwd  m2, m0, m1
+        vpunpckhwd  m0, m0, m1
+        vpmaddwd    m2, m2, m3
+        vpmaddwd    m0, m0, m3
+        vpaddd      m2, m2, m4
+        vpaddd      m0, m0, m4
+        vpsrld      m2, m2, 5
+        vpsrld      m0, m0, 5
+        vpackusdw   m2, m2, m0
+        vmovdqu     [%3], m2
+    %else ; 32
+        vmovdqu     m0, [refq + idxq * 2 + 2]
+        vmovdqu     m1, [refq + idxq * 2 + 4]
+        vpunpcklwd  m2, m0, m1
+        vpunpckhwd  m0, m0, m1
+        vpmaddwd    m2, m2, m3
+        vpmaddwd    m0, m0, m3
+        vpaddd      m2, m2, m4
+        vpaddd      m0, m0, m4
+        vpsrld      m2, m2, 5
+        vpsrld      m0, m0, 5
+        vpackusdw   m2, m2, m0
+        vmovdqu     [%3], m2
+        vmovdqu     m0, [refq + idxq * 2 + 34]
+        vmovdqu     m1, [refq + idxq * 2 + 36]
+        vpunpcklwd  m2, m0, m1
+        vpunpckhwd  m0, m0, m1
+        vpmaddwd    m2, m2, m3
+        vpmaddwd    m0, m0, m3
+        vpaddd      m2, m2, m4
+        vpaddd      m0, m0, m4
+        vpsrld      m2, m2, 5
+        vpsrld      m0, m0, 5
+        vpackusdw   m2, m2, m0
+        vmovdqu     [%3 + 32], m2
     %endif
 %endif
     jmp             %%next
@@ -1896,7 +2155,7 @@ cglobal hevc_pred_planar_3_10, 4, 5, 6, src, top, left, stride, y
 cglobal hevc_pred_angular_%1_%3, 6, 11, %4, %5, src, top, left, stride, cidx, mode, ref, cnt, idx, fact, tmp
 %define angled r4d
 %define posd   r5d
-%if %3 == 10
+%if %3 >= 10
     add             strideq, strideq
 %endif
     cmp             moded, 26
@@ -2202,7 +2461,7 @@ cglobal hevc_pred_angular_%1_%3, 6, 11, %4, %5, src, top, left, stride, cidx, mo
         vpaddw      xm0, xm0, xm1
         vpxor       xm1, xm1, xm1
         vpmaxsw     xm0, xm0, xm1
-        vpminsw     xm0, xm0, [pw_1023_y]
+        vpminsw     xm0, xm0, [pw_max_%3_y]
         movq        tmpq, xm0
         mov         [srcq],               tmpw
         shr         tmpq, 16
@@ -2232,7 +2491,7 @@ cglobal hevc_pred_angular_%1_%3, 6, 11, %4, %5, src, top, left, stride, cidx, mo
         vpaddw      xm0, xm0, xm1
         vpxor       xm1, xm1, xm1
         vpmaxsw     xm0, xm0, xm1
-        vpminsw     xm0, xm0, [pw_1023_y]
+        vpminsw     xm0, xm0, [pw_max_%3_y]
         movq        tmpq, xm0
         mov         [srcq],               tmpw
         shr         tmpq, 16
@@ -2271,7 +2530,7 @@ cglobal hevc_pred_angular_%1_%3, 6, 11, %4, %5, src, top, left, stride, cidx, mo
         vpaddw      m0, m0, m1
         vpxor       m1, m1, m1
         vpmaxsw     m0, m0, m1
-        vpminsw     m0, m0, [pw_1023_y]
+        vpminsw     m0, m0, [pw_max_%3_y]
         vextracti128 xm1, m0, 1
         movq        tmpq, xm0
         mov         [srcq],               tmpw
@@ -2458,7 +2717,7 @@ cglobal hevc_pred_angular_%1_%3, 6, 11, %4, %5, src, top, left, stride, cidx, mo
         vpaddw      xm0, xm0, xm1
         vpxor       xm1, xm1, xm1
         vpmaxsw     xm0, xm0, xm1
-        vpminsw     xm0, xm0, [pw_1023_y]
+        vpminsw     xm0, xm0, [pw_max_%3_y]
         movq        [srcq], xm0
         RET
     .m10_4_nofilt:
@@ -2491,7 +2750,7 @@ cglobal hevc_pred_angular_%1_%3, 6, 11, %4, %5, src, top, left, stride, cidx, mo
         vpaddw      xm0, xm0, xm1
         vpxor       xm1, xm1, xm1
         vpmaxsw     xm0, xm0, xm1
-        vpminsw     xm0, xm0, [pw_1023_y]
+        vpminsw     xm0, xm0, [pw_max_%3_y]
         vmovdqu     [srcq], xm0
         RET
     .m10_8_nofilt:
@@ -2511,7 +2770,7 @@ cglobal hevc_pred_angular_%1_%3, 6, 11, %4, %5, src, top, left, stride, cidx, mo
         vpaddw      m0, m0, m1
         vpxor       m1, m1, m1
         vpmaxsw     m0, m0, m1
-        vpminsw     m0, m0, [pw_1023_y]
+        vpminsw     m0, m0, [pw_max_%3_y]
         vmovdqu     [srcq], m0
         add         r7q, strideq
         mov         r8d, 1
@@ -2556,6 +2815,11 @@ PRED_ANGULAR_FUNC 3, 32,  8, 8, 1184, 1088
 PRED_ANGULAR_FUNC 1,  8, 10, 9,  256,  176
 PRED_ANGULAR_FUNC 2, 16, 10, 9,  672,  576
 PRED_ANGULAR_FUNC 3, 32, 10, 9, 2272, 2144
+
+; 12-bit angular (8x8, 16x16, 32x32)
+PRED_ANGULAR_FUNC 1,  8, 12, 9,  256,  176
+PRED_ANGULAR_FUNC 2, 16, 12, 9,  672,  576
+PRED_ANGULAR_FUNC 3, 32, 12, 9, 2272, 2144
 
 ;-----------------------------------------------------------------------------
 ; Zero-loop single-vector AVX2 4x4 angular prediction (8-bit & 10-bit)
@@ -2860,6 +3124,163 @@ cglobal hevc_pred_angular_0_10, 6, 7, 5, src, top, left, stride, cidx, mode, tmp
     movq            [srcq], xm0
     RET
 
+cglobal hevc_pred_angular_0_12, 6, 7, 6, src, top, left, stride, cidx, mode, tmp
+    add             strideq, strideq
+    cmp             moded, 26
+    je              .mode26
+    cmp             moded, 10
+    je              .mode10
+    cmp             moded, 34
+    je              .mode34
+    cmp             moded, 2
+    je              .mode2
+    cmp             moded, 18
+    je              .mode18
+    mov             moded, moded
+    cmp             moded, 27
+    jge             .vpos
+    cmp             moded, 10
+    jl              .hpos
+    cmp             moded, 18
+    jg              .vneg
+.hneg:
+    vmovdqu         xm0, [leftq - 2]
+    vpslldq         xm0, xm0, 6
+    vmovdqu         xm1, [topq]
+    lea             tmpq, [pb_ang4_ext_10]
+    lea             r4q, [modeq - 11]
+    shl             r4q, 4
+    vpshufb         xm1, xm1, [tmpq + r4q]
+    vpor            xm0, xm0, xm1
+    jmp             .compute
+.vneg:
+    vmovdqu         xm0, [topq - 2]
+    vpslldq         xm0, xm0, 6
+    vmovdqu         xm1, [leftq]
+    lea             tmpq, [pb_ang4_ext_10]
+    lea             r4q, [modeq - 11]
+    shl             r4q, 4
+    vpshufb         xm1, xm1, [tmpq + r4q]
+    vpor            xm0, xm0, xm1
+    jmp             .compute
+.hpos:
+    vmovdqu         xm0, [leftq]
+    jmp             .compute
+.vpos:
+    vmovdqu         xm0, [topq]
+.compute:
+    sub             modeq, 2
+    lea             r4q, [modeq + modeq * 2]
+    shl             r4q, 5                      ; * 96
+    lea             tmpq, [pb_ang4_tab_10]
+    add             tmpq, r4q
+    vinserti128     m0,  m0, xm0, 1
+    vpshufb         m1,  m0, [tmpq +  0]        ; a[0..15]
+    vpshufb         m2,  m0, [tmpq + 32]        ; b[0..15]
+    vmovdqa         m4,  [tmpq + 64]            ; fact[0..15]
+    vmovdqa         m3,  [pw_32_y]
+    vpsubw          m3,  m3, m4                 ; (32 - fact)[0..15]
+    vpunpcklwd      m5,  m1, m2
+    vpunpckhwd      m1,  m1, m2
+    vpunpcklwd      m2,  m3, m4
+    vpunpckhwd      m3,  m3, m4
+    vpmaddwd        m5,  m5, m2
+    vpmaddwd        m1,  m1, m3
+    vmovdqa         m4,  [pd_16_y]
+    vpaddd          m5,  m5, m4
+    vpaddd          m1,  m1, m4
+    vpsrld          m5,  m5, 5
+    vpsrld          m1,  m1, 5
+    vpackusdw       m1,  m5, m1
+    vextracti128    xm2, m1, 1
+    lea             tmpq, [strideq * 3]
+    movq            [srcq],               xm1
+    movhps          [srcq + strideq],     xm1
+    movq            [srcq + strideq * 2], xm2
+    movhps          [srcq + tmpq],        xm2
+    RET
+.mode2:
+    mov             topq, leftq
+.mode34:
+    lea             r5q, [strideq * 3]
+    mov             tmpq, [topq + 2]
+    mov             [srcq],               tmpq
+    mov             tmpq, [topq + 4]
+    mov             [srcq + strideq],     tmpq
+    mov             tmpq, [topq + 6]
+    mov             [srcq + strideq * 2], tmpq
+    mov             tmpq, [topq + 8]
+    mov             [srcq + r5q],         tmpq
+    RET
+.mode18:
+    vmovdqu         xm0, [topq - 2]
+    vpslldq         xm0, xm0, 6
+    vmovdqu         xm1, [leftq]
+    vpshufb         xm1, xm1, [pb_ang4_ext_10 + 7 * 16]
+    vpor            xm0, xm0, xm1
+    lea             r5q, [strideq * 3]
+    movq            [srcq + r5q],         xm0
+    vpsrldq         xm1, xm0, 2
+    movq            [srcq + strideq * 2], xm1
+    vpsrldq         xm1, xm0, 4
+    movq            [srcq + strideq],     xm1
+    vpsrldq         xm1, xm0, 6
+    movq            [srcq],               xm1
+    RET
+.mode26:
+    lea             r5q, [strideq * 3]
+    vmovq           xm2, [topq]
+    movq            [srcq],               xm2
+    movq            [srcq + strideq],     xm2
+    movq            [srcq + strideq * 2], xm2
+    movq            [srcq + r5q],         xm2
+    test            cidxd, cidxd
+    jnz             .done
+    vmovq           xm0, [leftq]
+    vpbroadcastw    xm1, [leftq - 2]
+    vpsubw          xm0, xm0, xm1
+    vpsraw          xm0, xm0, 1
+    vpbroadcastw    xm1, [topq]
+    vpaddw          xm0, xm0, xm1
+    vpxor           xm1, xm1, xm1
+    vpmaxsw         xm0, xm0, xm1
+    vpminsw         xm0, xm0, [pw_4095_y]
+    movq            tmpq, xm0
+    mov             [srcq],               tmpw
+    shr             tmpq, 16
+    mov             [srcq + strideq],     tmpw
+    shr             tmpq, 16
+    mov             [srcq + strideq * 2], tmpw
+    shr             tmpq, 16
+    mov             [srcq + r5q],         tmpw
+.done:
+    RET
+.mode10:
+    lea             r5q, [strideq * 3]
+    vpbroadcastw    xm1, [leftq + 2]
+    vpbroadcastw    xm2, [leftq + 4]
+    vpbroadcastw    xm3, [leftq + 6]
+    movq            [srcq + strideq],     xm1
+    movq            [srcq + strideq * 2], xm2
+    movq            [srcq + r5q],         xm3
+    test            cidxd, cidxd
+    jnz             .m10_nofilt
+    vmovq           xm0, [topq]
+    vpbroadcastw    xm1, [topq - 2]
+    vpsubw          xm0, xm0, xm1
+    vpsraw          xm0, xm0, 1
+    vpbroadcastw    xm1, [leftq]
+    vpaddw          xm0, xm0, xm1
+    vpxor           xm1, xm1, xm1
+    vpmaxsw         xm0, xm0, xm1
+    vpminsw         xm0, xm0, [pw_4095_y]
+    movq            [srcq], xm0
+    RET
+.m10_nofilt:
+    vpbroadcastw    xm0, [leftq]
+    movq            [srcq], xm0
+    RET
+
 ;-----------------------------------------------------------------------------
 ; AVX2 10-bit ref_filter_3tap (8x8, 16x16, 32x32)
 ;-----------------------------------------------------------------------------
@@ -2966,6 +3387,35 @@ cglobal hevc_ref_filter_strong_10, 3, 4, 6, ftop, left, top
     vmovdqa         m5, [pw_32_y]
     STRONG_FILTER_10_64 ftopq,  topq
     STRONG_FILTER_10_64 leftq, leftq
+    RET
+
+%macro STRONG_FILTER_12_64 2 ; dst, src
+    movzx           r3d, word [%2 - 2]
+    mov             [%1 - 2], r3w
+    movzx           r4d, word [%2 + 126]
+    shl             r4d, 16
+    or              r3d, r4d
+    vmovd           xm0, r3d
+    vpbroadcastd    m0, xm0
+%assign %%i 0
+%rep 4
+    vpmaddwd        m1, m0, [pw_strong_ab_12 + %%i * 64 +  0]
+    vpmaddwd        m2, m0, [pw_strong_ab_12 + %%i * 64 + 32]
+    vpaddd          m1, m1, m5
+    vpaddd          m2, m2, m5
+    vpsrld          m1, m1, 6
+    vpsrld          m2, m2, 6
+    vpackusdw       m1, m1, m2
+    vpermq          m1, m1, 0xD8
+    vmovdqu         [%1 + %%i * 32], m1
+%assign %%i %%i + 1
+%endrep
+%endmacro
+
+cglobal hevc_ref_filter_strong_12, 3, 5, 6, ftop, left, top
+    vmovdqa         m5, [pd_32_y]
+    STRONG_FILTER_12_64 ftopq,  topq
+    STRONG_FILTER_12_64 leftq, leftq
     RET
 
 %endif ; ARCH_X86_64 && HAVE_AVX2_EXTERNAL

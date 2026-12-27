@@ -800,6 +800,25 @@ static av_always_inline int mvd_decode(HEVCLocalContext *lc)
     int ret = 2;
     int k = 1;
 
+#if defined(get_cabac_bypass_reg) && defined(get_cabac_bypass_sign_reg)
+    int cabac_low   = lc->cc.low;
+    int cabac_range = lc->cc.range;
+
+    while (k < CABAC_MAX_BIN && get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range)) {
+        ret += 1U << k;
+        k++;
+    }
+    if (k == CABAC_MAX_BIN) {
+        lc->cc.low = cabac_low;
+        av_log(lc->logctx, AV_LOG_ERROR, "CABAC_MAX_BIN : %d\n", k);
+        return 0;
+    }
+    while (k--)
+        ret += get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range) << k;
+    ret = get_cabac_bypass_sign_reg(&lc->cc, &cabac_low, cabac_range, -ret);
+    lc->cc.low = cabac_low;
+    return ret;
+#else
     while (k < CABAC_MAX_BIN && get_cabac_bypass(&lc->cc)) {
         ret += 1U << k;
         k++;
@@ -811,6 +830,7 @@ static av_always_inline int mvd_decode(HEVCLocalContext *lc)
     while (k--)
         ret += get_cabac_bypass(&lc->cc) << k;
     return get_cabac_bypass_sign(&lc->cc, -ret);
+#endif
 }
 
 static av_always_inline int mvd_sign_flag_decode(HEVCLocalContext *lc)
@@ -877,6 +897,30 @@ static av_always_inline void last_significant_coeff_xy_prefix_decode(HEVCLocalCo
         ctx_offset = 15;
         ctx_shift = log2_size - 2;
     }
+#ifdef get_cabac_inline_reg
+    {
+        int cabac_low   = lc->cc.low;
+        int cabac_range = lc->cc.range;
+        uint8_t *x_state = &lc->cabac_state[LAST_SIGNIFICANT_COEFF_X_PREFIX_OFFSET + ctx_offset];
+        uint8_t *y_state = &lc->cabac_state[LAST_SIGNIFICANT_COEFF_Y_PREFIX_OFFSET + ctx_offset];
+
+        while (i < max &&
+               get_cabac_inline_reg(&lc->cc, x_state + (i >> ctx_shift),
+                                    &cabac_low, &cabac_range))
+            i++;
+        *last_scx_prefix = i;
+
+        i = 0;
+        while (i < max &&
+               get_cabac_inline_reg(&lc->cc, y_state + (i >> ctx_shift),
+                                    &cabac_low, &cabac_range))
+            i++;
+        *last_scy_prefix = i;
+
+        lc->cc.low   = cabac_low;
+        lc->cc.range = cabac_range;
+    }
+#else
     while (i < max &&
            GET_CABAC(LAST_SIGNIFICANT_COEFF_X_PREFIX_OFFSET + (i >> ctx_shift) + ctx_offset))
         i++;
@@ -887,6 +931,7 @@ static av_always_inline void last_significant_coeff_xy_prefix_decode(HEVCLocalCo
            GET_CABAC(LAST_SIGNIFICANT_COEFF_Y_PREFIX_OFFSET + (i >> ctx_shift) + ctx_offset))
         i++;
     *last_scy_prefix = i;
+#endif
 }
 
 static av_always_inline int last_significant_coeff_suffix_decode(HEVCLocalContext *lc,
@@ -894,11 +939,22 @@ static av_always_inline int last_significant_coeff_suffix_decode(HEVCLocalContex
 {
     int i;
     int length = (last_significant_coeff_prefix >> 1) - 1;
+#ifdef get_cabac_bypass_reg
+    int cabac_low   = lc->cc.low;
+    int cabac_range = lc->cc.range;
+    int value = get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
+
+    for (i = 1; i < length; i++)
+        value = (value << 1) | get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
+    lc->cc.low = cabac_low;
+    return value;
+#else
     int value = get_cabac_bypass(&lc->cc);
 
     for (i = 1; i < length; i++)
         value = (value << 1) | get_cabac_bypass(&lc->cc);
     return value;
+#endif
 }
 
 static av_always_inline int significant_coeff_group_flag_decode(HEVCLocalContext *lc, int c_idx, int ctx_cg)
@@ -1016,9 +1072,16 @@ static av_always_inline int cabac_bypass_bits(CABACContext *c, int n)
         return q;
     } else {
         int ret = 0;
+#ifdef get_cabac_bypass_reg
+        int cabac_low = c->low;
 
         for (int i = 0; i < n; i++)
+            ret = (ret << 1) | get_cabac_bypass_reg(c, &cabac_low, range);
+        c->low = cabac_low;
+#else
+        for (int i = 0; i < n; i++)
             ret = (ret << 1) | get_cabac_bypass(c);
+#endif
         return ret;
     }
 }
@@ -1070,9 +1133,18 @@ static av_always_inline int coeff_abs_level_remaining_decode(HEVCLocalContext *l
     if (prefix < 3) {
         if (rc_rice_param > 2)
             suffix = cabac_bypass_bits(&lc->cc, rc_rice_param);
-        else
+        else if (rc_rice_param) {
+#ifdef get_cabac_bypass_reg
+            int cabac_low   = lc->cc.low;
+            int cabac_range = lc->cc.range;
+            for (i = 0; i < rc_rice_param; i++)
+                suffix = (suffix << 1) | get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
+            lc->cc.low = cabac_low;
+#else
             for (i = 0; i < rc_rice_param; i++)
                 suffix = (suffix << 1) | get_cabac_bypass(&lc->cc);
+#endif
+        }
         last_coeff_abs_level_remaining = (prefix << rc_rice_param) + suffix;
     } else {
         int prefix_minus3 = prefix - 3;
@@ -1089,9 +1161,17 @@ static av_always_inline int coeff_abs_level_remaining_decode(HEVCLocalContext *l
             suffix |= cabac_bypass_bits(&lc->cc, k - 16);
         } else if (k > 2) {
             suffix = cabac_bypass_bits(&lc->cc, k);
-        } else {
+        } else if (k) {
+#ifdef get_cabac_bypass_reg
+            int cabac_low   = lc->cc.low;
+            int cabac_range = lc->cc.range;
+            for (i = 0; i < k; i++)
+                suffix = (suffix << 1) | get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
+            lc->cc.low = cabac_low;
+#else
             for (i = 0; i < k; i++)
                 suffix = (suffix << 1) | get_cabac_bypass(&lc->cc);
+#endif
         }
         last_coeff_abs_level_remaining = (((1 << prefix_minus3) + 3 - 1)
                                               << rc_rice_param) + suffix;
@@ -1107,8 +1187,18 @@ static av_always_inline int coeff_sign_flag_decode(HEVCLocalContext *lc, uint8_t
     if (nb > 2)
         return cabac_bypass_bits(&lc->cc, nb);
 
+#ifdef get_cabac_bypass_reg
+    if (nb) {
+        int cabac_low   = lc->cc.low;
+        int cabac_range = lc->cc.range;
+        for (i = 0; i < nb; i++)
+            ret = (ret << 1) | get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
+        lc->cc.low = cabac_low;
+    }
+#else
     for (i = 0; i < nb; i++)
         ret = (ret << 1) | get_cabac_bypass(&lc->cc);
+#endif
     return ret;
 }
 

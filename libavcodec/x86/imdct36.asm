@@ -21,7 +21,7 @@
 
 %include "libavutil/x86/x86util.asm"
 
-SECTION_RODATA
+SECTION_RODATA 32
 
 ps_mask:  dd 0, ~0, ~0, ~0
 ps_mask2: dd 0, ~0,  0, ~0
@@ -69,6 +69,29 @@ costabs:  times 4 dd  0.98480773
           times 4 dd  1.18310082
           times 4 dd  1.93185163
           times 4 dd  5.73685646
+
+ALIGN 32
+perm_07654321: dd 0, 7, 6, 5, 4, 3, 2, 1
+
+ALIGN 32
+costabs_y: times 8 dd  0.98480773
+           times 8 dd  0.93969262
+           times 8 dd  0.86602539
+           times 8 dd -0.76604444
+           times 8 dd -0.64278764
+           times 8 dd  0.50000000
+           times 8 dd -0.50000000
+           times 8 dd -0.34202015
+           times 8 dd -0.17364818
+           times 8 dd  0.50190992
+           times 8 dd  0.51763808
+           times 8 dd  0.55168896
+           times 8 dd  0.61038726
+           times 8 dd  0.70710677
+           times 8 dd  0.87172341
+           times 8 dd  1.18310082
+           times 8 dd  1.93185163
+           times 8 dd  5.73685646
 
 %define SBLIMIT 32
 SECTION .text
@@ -734,3 +757,427 @@ DEFINE_FOUR_IMDCT
 INIT_XMM avx
 DEFINE_FOUR_IMDCT
 %endif
+
+%if ARCH_X86_64 && HAVE_AVX2_EXTERNAL && HAVE_FMA3_EXTERNAL
+
+;******************************************************************************
+; void ff_mpadsp_apply_window_float_avx2(float *in, float *win, int *unused,
+;                                        float *out, ptrdiff_t incr);
+;******************************************************************************
+INIT_YMM avx2
+cglobal mpadsp_apply_window_float, 5, 5, 13, 128, in, win, unused, out, incr
+    ; Copy 32 floats to avoid wrap: in[512..543] = in[0..31]
+    movu         m0, [inq +    0]
+    movu         m1, [inq +   32]
+    movu         m2, [inq +   64]
+    movu         m3, [inq +   96]
+    movu [inq + 2048 +  0], m0
+    movu [inq + 2048 + 32], m1
+    movu [inq + 2048 + 64], m2
+    movu [inq + 2048 + 96], m3
+
+    ; Pass 1: suma_pos[0..15] -> m0, m1; sumc[0..15] -> m2, m3
+    movu         m8, [inq +   64]
+    movu         m9, [inq +   96]
+    vmulps       m0, m8, [winq +    0]
+    vmulps       m1, m9, [winq +   32]
+    vxorps       m2, m2, m2
+    vxorps       m3, m3, m3
+    vfnmadd231ps m2, m8, [winq + 2048]
+    vfnmadd231ps m3, m9, [winq + 2080]
+%assign k 1
+%rep 7
+    movu         m8, [inq +   64 + k*256]
+    movu         m9, [inq +   96 + k*256]
+    vfmadd231ps  m0, m8, [winq +    0 + k*256]
+    vfmadd231ps  m1, m9, [winq +   32 + k*256]
+    vfnmadd231ps m2, m8, [winq + 2048 + k*64]
+    vfnmadd231ps m3, m9, [winq + 2080 + k*64]
+%assign k k+1
+%endrep
+
+    ; Pass 2: sumb[0..15] -> m4, m5; sumd[0..15] -> m6, m7; D16 -> xm12
+    vxorps       m4, m4, m4
+    vxorps       m5, m5, m5
+    vxorps       m6, m6, m6
+    vxorps       m7, m7, m7
+    vxorps      m12, m12, m12
+%assign k 0
+%rep 8
+    movu         m8, [inq +  128 + k*256]
+    movu         m9, [inq +  160 + k*256]
+    vmovss     xm11, [inq +  192 + k*256]
+    vfnmadd231ps m4, m8, [winq +  192 + k*256]
+    vfnmadd231ps m5, m9, [winq +  224 + k*256]
+    vfnmadd231ps m6, m8, [winq + 2560 + k*64]
+    vfnmadd231ps m7, m9, [winq + 2592 + k*64]
+    vfnmadd231ss xm12, xm11, [winq + 128 + k*256]
+%assign k k+1
+%endrep
+
+    ; Combine out[0..15] = suma_pos + rev_shift(sumd, D16)
+    ;         out[16..31] = sumb + rev_shift(sumc, 0)
+    vmovaps     m10, [perm_07654321]
+    vblendps     m8, m6, m7, 0x01
+    vpermps      m8, m10, m8
+    vblendps     m7, m7, m12, 0x01
+    vpermps      m7, m10, m7
+    vaddps       m0, m0, m7
+    vaddps       m1, m1, m8
+
+    vxorps       m9, m9, m9
+    vblendps    m11, m2, m3, 0x01
+    vpermps     m11, m10, m11
+    vblendps     m3, m3, m9, 0x01
+    vpermps      m3, m10, m3
+    vaddps       m4, m4, m3
+    vaddps       m5, m5, m11
+
+    cmp       incrq, 1
+    jne .strided
+    movu [outq +  0], m0
+    movu [outq + 32], m1
+    movu [outq + 64], m4
+    movu [outq + 96], m5
+    RET
+
+.strided:
+    mova [rsp +  0], m0
+    mova [rsp + 32], m1
+    mova [rsp + 64], m4
+    mova [rsp + 96], m5
+    shl       incrq, 2
+    xor     unusedd, unusedd
+.strided_loop:
+    mov         ind, [rsp + unusedq * 4]
+    mov      [outq], ind
+    add        outq, incrq
+    inc     unusedq
+    cmp     unusedq, 32
+    jl .strided_loop
+    RET
+
+%endif ; ARCH_X86_64 && HAVE_AVX2_EXTERNAL && HAVE_FMA3_EXTERNAL
+
+%if ARCH_X86_64 && HAVE_FMA3_EXTERNAL
+
+%macro LOAD_IN8 2
+    vmovups      xm%1, [inq + (%2)]
+    vinsertf128   m%1, m%1, [inq + (%2) + 4*72], 1
+%endmacro
+
+%macro TRANSPOSE4x4PS_YMM 5
+    vunpcklps     m%5, m%1, m%2
+    vunpckhps     m%2, m%1, m%2
+    vunpcklps     m%1, m%3, m%4
+    vunpckhps     m%4, m%3, m%4
+    vshufps       m%3, m%5, m%1, 0x44
+    vshufps       m%5, m%5, m%1, 0xee
+    vshufps       m%1, m%2, m%4, 0x44
+    vshufps       m%4, m%2, m%4, 0xee
+    SWAP          %1, %3
+    SWAP          %2, %5
+%endmacro
+
+%macro OUT_WIN8 3
+    vmovups      xm%1, [bufq + (%3)*16]
+    vinsertf128   m%1, m%1, [bufq + 288 + (%3)*16], 1
+    vfmadd231ps   m%1, %2, [winq + (%3)*32]
+    vmovups [outq + (%3)*128], m%1
+%endmacro
+
+%macro BUF_WIN8 3
+    vmulps        m%1, %2, [winq + (20 + (%3))*32]
+    vmovups      [bufq + (%3)*16], xm%1
+    vextractf128 [bufq + 288 + (%3)*16], m%1, 1
+%endmacro
+
+;******************************************************************************
+; void ff_eight_imdct36_float_fma3(float *out, float *buf, float *in,
+;                                  float *win, float *tmpbuf);
+;******************************************************************************
+INIT_YMM fma3
+cglobal eight_imdct36_float, 5, 5, 16, out, buf, in, win, tmp
+    vmovsd      xm0, [inq + 64]
+    vmovhps     xm0, xm0, [inq + 64 +   72]
+    vmovsd      xm1, [inq + 64 + 4*72]
+    vmovhps     xm1, xm1, [inq + 64 + 5*72]
+    vinsertf128  m0, m0, xm1, 1
+
+    vmovsd      xm3, [inq + 64 + 2*72]
+    vmovhps     xm3, xm3, [inq + 64 + 3*72]
+    vmovsd      xm1, [inq + 64 + 6*72]
+    vmovhps     xm1, xm1, [inq + 64 + 7*72]
+    vinsertf128  m3, m3, xm1, 1
+
+    vshufps      m5, m0, m3, 0xdd
+    vshufps      m0, m0, m3, 0x88
+
+    LOAD_IN8      1, 48
+    LOAD_IN8      6, 48 +   72
+    LOAD_IN8      7, 48 + 2*72
+    LOAD_IN8      3, 48 + 3*72
+    TRANSPOSE4x4PS_YMM 1, 6, 7, 3, 4
+
+    vaddps       m4, m6, m7
+    vmovaps [tmpq + 8*28], m4
+
+    vaddps       m7, m7, m3
+    vaddps       m6, m6, m1
+    vaddps       m3, m3, m0
+    vaddps       m0, m0, m5
+    vaddps       m0, m0, m7
+    vaddps       m7, m7, m6
+    vmovaps [tmpq + 8*12], m7
+    SWAP          3, 12
+
+    LOAD_IN8      4, 32
+    LOAD_IN8      5, 32 +   72
+    LOAD_IN8      2, 32 + 2*72
+    LOAD_IN8      7, 32 + 3*72
+    TRANSPOSE4x4PS_YMM 4, 5, 2, 7, 3
+
+    vaddps       m1, m1, m7
+    SWAP          1, 11
+
+    vaddps       m3, m5, m2
+    SWAP          3, 13
+
+    vaddps       m7, m7, m2
+    vaddps       m5, m5, m4
+    vaddps       m6, m6, m7
+    vmovaps [tmpq + 8*0], m6
+    vaddps       m7, m7, m5
+    vmovaps [tmpq + 8*16], m7
+
+    LOAD_IN8      2, 16
+    LOAD_IN8      7, 16 +   72
+    LOAD_IN8      1, 16 + 2*72
+    LOAD_IN8      6, 16 + 3*72
+    TRANSPOSE4x4PS_YMM 2, 7, 1, 6, 3
+
+    vaddps       m4, m4, m6
+    vaddps       m6, m6, m1
+    vaddps       m1, m1, m7
+    vaddps       m7, m7, m2
+    vaddps       m5, m5, m6
+    SWAP          5, 15
+    vaddps       m6, m6, m7
+    vmulps       m6, m6, [costabs_y + 32*2]
+    vmovaps [tmpq + 8*8], m6
+    SWAP          1, 10
+    SWAP          0, 14
+
+    LOAD_IN8      1, 0
+    LOAD_IN8      6, 0 +   72
+    LOAD_IN8      3, 0 + 2*72
+    LOAD_IN8      5, 0 + 3*72
+    TRANSPOSE4x4PS_YMM 1, 6, 3, 5, 0
+
+    vaddps       m2, m2, m5
+    vaddps       m5, m5, m3
+    vaddps       m7, m7, m5
+    vaddps       m3, m3, m6
+    vaddps       m6, m6, m1
+    SWAP          7, 8
+    vaddps       m5, m5, m6
+    SWAP          6, 9
+
+    vaddps       m6, m4, m12
+    vsubps       m6, m6, m2
+    SWAP          7, 11
+    SWAP          5, 11
+    vsubps       m5, m1, m7
+    vfmadd132ps  m7, m1, [costabs_y + 32*5]
+    vmovaps      m0, m5
+    vfmadd231ps  m0, m6, [costabs_y + 32*6]
+    vmovaps [tmpq + 8*24], m0
+    vaddps       m6, m6, m5
+    vmovaps [tmpq + 8*4], m6
+    vaddps       m6, m4, m2
+    vmulps       m6, m6, [costabs_y + 32*1]
+    vsubps       m4, m4, m12
+    vmulps       m4, m4, [costabs_y + 32*8]
+    vaddps       m2, m2, m12
+    vmulps       m2, m2, [costabs_y + 32*3]
+    vsubps       m5, m7, m6
+    vsubps       m5, m5, m2
+    vaddps       m6, m6, m7
+    vaddps       m6, m6, m4
+    vaddps       m7, m7, m2
+    vsubps       m7, m7, m4
+    vmovaps [tmpq + 8*20], m7
+    vmovaps      m2, [tmpq + 8*28]
+    vmovaps [tmpq + 8*28], m5
+
+    SWAP          7, 13
+    vsubps       m5, m7, m2
+    vmulps       m5, m5, [costabs_y + 32*7]
+    SWAP          1, 10
+    vmulps       m1, m1, [costabs_y + 32*2]
+    vaddps       m4, m3, m2
+    vmulps       m4, m4, [costabs_y + 32*4]
+    vaddps       m2, m2, m7
+    vaddps       m7, m7, m3
+    vmulps       m7, m7, [costabs_y + 32*0]
+    vsubps       m3, m3, m2
+    vmulps       m3, m3, [costabs_y + 32*2]
+    vaddps       m2, m7, m5
+    vaddps       m2, m2, m1
+    SWAP          2, 10
+    vaddps       m7, m7, m4
+    vsubps       m7, m7, m1
+    SWAP          7, 12
+    vsubps       m5, m5, m4
+    vsubps       m5, m5, m1
+    SWAP          0, 14
+    SWAP          5, 13
+
+    vaddps       m1, m0, m15
+    vsubps       m1, m1, m8
+    vmovaps      m4, [tmpq + 8*0]
+    SWAP          2, 9
+    vfmadd132ps  m4, m2, [costabs_y + 32*5]
+    vsubps       m2, m2, [tmpq + 8*0]
+    vmovaps      m5, m2
+    vfmadd231ps  m5, m1, [costabs_y + 32*6]
+    SWAP          5, 9
+    vaddps       m2, m2, m1
+    SWAP          2, 14
+    SWAP          5, 15
+    vsubps       m7, m5, m0
+    vaddps       m5, m5, m8
+    vmulps       m5, m5, [costabs_y + 32*1]
+    vmulps       m7, m7, [costabs_y + 32*8]
+    vaddps       m0, m0, m8
+    vmulps       m0, m0, [costabs_y + 32*3]
+    vsubps       m2, m4, m5
+    vsubps       m2, m2, m0
+    SWAP          2, 15
+    vaddps       m5, m5, m4
+    vaddps       m5, m5, m7
+    vaddps       m4, m4, m0
+    vsubps       m4, m4, m7
+    SWAP          4, 8
+
+    vmovaps      m7, [tmpq + 8*16]
+    vmovaps      m2, [tmpq + 8*12]
+    vaddps       m0, m7, m2
+    vsubps       m0, m0, m11
+    vmulps       m0, m0, [costabs_y + 32*2]
+    vaddps       m4, m7, m11
+    vmulps       m4, m4, [costabs_y + 32*0]
+    vsubps       m7, m7, m2
+    vmulps       m7, m7, [costabs_y + 32*7]
+    vaddps       m2, m2, m11
+    vmulps       m2, m2, [costabs_y + 32*4]
+    vaddps       m1, m7, [tmpq + 8*8]
+    vaddps       m1, m1, m4
+    vaddps       m4, m4, m2
+    vsubps       m4, m4, [tmpq + 8*8]
+    SWAP          4, 11
+    vsubps       m7, m7, m2
+    vsubps       m7, m7, [tmpq + 8*8]
+
+    ; Pair 0 (j = 0): rows 9, 8, 17, 0
+    vaddps       m4, m6, m10
+    vsubps       m6, m6, m10
+    vaddps       m2, m5, m1
+    vmulps       m2, m2, [costabs_y + 32*9]
+    vsubps       m5, m5, m1
+    vmulps       m5, m5, [costabs_y + 32*17]
+    vsubps       m1, m4, m2
+    vaddps       m4, m4, m2
+    OUT_WIN8      2, m1,  9
+    OUT_WIN8      2, m1,  8
+    BUF_WIN8      2, m4,  9
+    BUF_WIN8      2, m4,  8
+
+    vaddps       m2, m6, m5
+    vsubps       m6, m6, m5
+    OUT_WIN8      1, m6, 17
+    OUT_WIN8      1, m6,  0
+    BUF_WIN8      1, m2, 17
+    BUF_WIN8      1, m2,  0
+
+    ; Pair 1 (j = 1): rows 10, 7, 16, 1
+    vaddps       m5, m3, [tmpq + 8*24]
+    vmovaps      m2, [tmpq + 8*24]
+    vsubps       m2, m2, m3
+    vsubps       m1, m9, m0
+    vmulps       m1, m1, [costabs_y + 32*10]
+    vaddps       m0, m0, m9
+    vmulps       m0, m0, [costabs_y + 32*16]
+    vaddps       m6, m5, m1
+    vsubps       m5, m5, m1
+    OUT_WIN8      3, m5, 10
+    OUT_WIN8      3, m5,  7
+    BUF_WIN8      3, m6, 10
+    BUF_WIN8      3, m6,  7
+
+    vaddps       m1, m2, m0
+    vsubps       m2, m2, m0
+    OUT_WIN8      5, m2, 16
+    OUT_WIN8      5, m2,  1
+    BUF_WIN8      5, m1, 16
+    BUF_WIN8      5, m1,  1
+
+    ; Pair 2 (j = 2): rows 11, 6, 15, 2
+    vmovaps      m1, [tmpq + 8*28]
+    vsubps       m5, m1, m13
+    vaddps       m1, m1, m13
+    SWAP          3, 15
+    vaddps       m2, m7, m3
+    vmulps       m2, m2, [costabs_y + 32*11]
+    vsubps       m3, m3, m7
+    vmulps       m3, m3, [costabs_y + 32*15]
+    vaddps       m0, m2, m1
+    vsubps       m1, m1, m2
+    OUT_WIN8      6, m1, 11
+    OUT_WIN8      6, m1,  6
+    BUF_WIN8      6, m0, 11
+    BUF_WIN8      6, m0,  6
+
+    vaddps       m0, m5, m3
+    vsubps       m5, m5, m3
+    OUT_WIN8      1, m5, 15
+    OUT_WIN8      1, m5,  2
+    BUF_WIN8      1, m0, 15
+    BUF_WIN8      1, m0,  2
+
+    ; Pair 3 (j = 3): rows 12, 5, 14, 3
+    vmovaps      m1, [tmpq + 8*20]
+    vsubps       m2, m1, m12
+    vaddps       m1, m1, m12
+    SWAP          7, 8
+    vsubps       m0, m7, m11
+    vaddps       m7, m7, m11
+    vmulps       m4, m7, [costabs_y + 32*12]
+    vmulps       m0, m0, [costabs_y + 32*14]
+    vaddps       m5, m1, m4
+    vsubps       m1, m1, m4
+    OUT_WIN8      7, m1, 12
+    OUT_WIN8      7, m1,  5
+    BUF_WIN8      7, m5, 12
+    BUF_WIN8      7, m5,  5
+
+    vaddps       m6, m2, m0
+    vsubps       m2, m2, m0
+    OUT_WIN8      1, m2, 14
+    OUT_WIN8      1, m2,  3
+    BUF_WIN8      1, m6, 14
+    BUF_WIN8      1, m6,  3
+
+    ; Pair 4 (j = 4): rows 13, 4
+    SWAP          0, 14
+    vmulps       m0, m0, [costabs_y + 32*13]
+    vmovaps      m3, [tmpq + 8*4]
+    vaddps       m2, m0, m3
+    vsubps       m3, m3, m0
+    OUT_WIN8      0, m3, 13
+    OUT_WIN8      0, m3,  4
+    BUF_WIN8      0, m2, 13
+    BUF_WIN8      0, m2,  4
+    RET
+
+%endif ; ARCH_X86_64 && HAVE_FMA3_EXTERNAL

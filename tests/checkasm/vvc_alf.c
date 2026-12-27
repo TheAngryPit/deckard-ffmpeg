@@ -175,6 +175,95 @@ static void check_alf_classify(VVCDSPContext *c, const int bit_depth)
     }
 }
 
+static void check_alf_cc(VVCDSPContext *c, const int bit_depth)
+{
+    static const int widths[]  = { 2, 4, 6, 8, 12, 16, 32, 64 };
+    static const int heights[] = { 4, 8, 16, 64 };
+    LOCAL_ALIGNED_32(uint8_t, dst0, [DST_BUF_SIZE]);
+    LOCAL_ALIGNED_32(uint8_t, dst1, [DST_BUF_SIZE]);
+    LOCAL_ALIGNED_32(uint8_t, luma0, [SRC_BUF_SIZE * 2]);
+    LOCAL_ALIGNED_32(uint8_t, luma1, [SRC_BUF_SIZE * 2]);
+    int16_t filter[8];
+    const ptrdiff_t luma_stride = (MAX_CTU_SIZE * 2 + 16) * SIZEOF_PIXEL;
+    const ptrdiff_t dst_stride  = DST_PIXEL_STRIDE * SIZEOF_PIXEL;
+    const int luma_offset       = (4 * (MAX_CTU_SIZE * 2 + 16) + 4) * SIZEOF_PIXEL;
+
+    declare_func(void, uint8_t *dst, ptrdiff_t dst_stride, const uint8_t *luma, ptrdiff_t luma_stride,
+                 int width, int height, int hs, int vs, const int16_t *filter, int vb_pos);
+
+    randomize_buffers(luma0, luma1, SRC_BUF_SIZE * 2);
+
+    for (int sub = 0; sub < 3; sub++) {
+        const int hs = sub >= 1;
+        const int vs = sub == 2;
+        for (int hi = 0; hi < FF_ARRAY_ELEMS(heights); hi++) {
+            const int h = heights[hi];
+            for (int wi = 0; wi < FF_ARRAY_ELEMS(widths); wi++) {
+                const int w = widths[wi];
+                if (check_func(c->alf.filter_cc, "vvc_alf_cc_%dx%d_hs%d_vs%d_%d", w, h, hs, vs, bit_depth)) {
+                    for (int k = 0; k < 7; k++)
+                        filter[k] = (int16_t)((rnd() % 129) - 64);
+                    randomize_buffers(dst0, dst1, DST_BUF_SIZE);
+                    for (int vb_i = 0; vb_i < 2; vb_i++) {
+                        const int vb_pos = vb_i ? ((h << vs) - 4) : (MAX_CTU_SIZE - 4);
+                        call_ref(dst0, dst_stride, luma0 + luma_offset, luma_stride, w, h, hs, vs, filter, vb_pos);
+                        call_new(dst1, dst_stride, luma1 + luma_offset, luma_stride, w, h, hs, vs, filter, vb_pos);
+                        if (memcmp(dst0, dst1, DST_BUF_SIZE))
+                            fail();
+                    }
+                    if (w == 32 && h == 16)
+                        bench_new(dst1, dst_stride, luma1 + luma_offset, luma_stride, w, h, hs, vs, filter, (h << vs) - 4);
+                }
+            }
+        }
+    }
+}
+
+static void check_alf_recon(VVCDSPContext *c, const int bit_depth)
+{
+    static const int sizes[] = { 1, 4, 16, 64, 256, 1024 };
+    LOCAL_ALIGNED_32(int16_t, coeff0, [1024 * ALF_NUM_COEFF_LUMA]);
+    LOCAL_ALIGNED_32(int16_t, coeff1, [1024 * ALF_NUM_COEFF_LUMA]);
+    LOCAL_ALIGNED_32(int16_t, clip0,  [1024 * ALF_NUM_COEFF_LUMA]);
+    LOCAL_ALIGNED_32(int16_t, clip1,  [1024 * ALF_NUM_COEFF_LUMA]);
+    int class_idx[1024];
+    int transpose_idx[1024];
+    int16_t coeff_set[ALF_NUM_FILTERS_LUMA * ALF_NUM_COEFF_LUMA];
+    uint8_t clip_idx_set[ALF_NUM_FILTERS_LUMA * ALF_NUM_COEFF_LUMA];
+    uint8_t class_to_filt[ALF_NUM_FILTERS_LUMA];
+
+    declare_func(void, int16_t *coeff, int16_t *clip, const int *class_idx, const int *transpose_idx,
+                 int size, const int16_t *coeff_set, const uint8_t *clip_idx_set, const uint8_t *class_to_filt);
+
+    for (int i = 0; i < FF_ARRAY_ELEMS(coeff_set); i++)
+        coeff_set[i] = (int16_t)(rnd() & 0xffff);
+    for (int i = 0; i < FF_ARRAY_ELEMS(clip_idx_set); i++)
+        clip_idx_set[i] = rnd() & 3;
+    for (int i = 0; i < FF_ARRAY_ELEMS(class_to_filt); i++)
+        class_to_filt[i] = rnd() % ALF_NUM_FILTERS_LUMA;
+    for (int i = 0; i < 1024; i++) {
+        class_idx[i]     = rnd() % ALF_NUM_FILTERS_LUMA;
+        transpose_idx[i] = rnd() & 3;
+    }
+
+    for (int si = 0; si < FF_ARRAY_ELEMS(sizes); si++) {
+        const int sz = sizes[si];
+        const size_t buf_bytes = 1024 * ALF_NUM_COEFF_LUMA * sizeof(int16_t);
+        if (check_func(c->alf.recon_coeff_and_clip, "vvc_alf_recon_%d_%d", sz, bit_depth)) {
+            memset(coeff0, 0xaa, buf_bytes);
+            memset(coeff1, 0xaa, buf_bytes);
+            memset(clip0,  0x55, buf_bytes);
+            memset(clip1,  0x55, buf_bytes);
+            call_ref(coeff0, clip0, class_idx, transpose_idx, sz, coeff_set, clip_idx_set, class_to_filt);
+            call_new(coeff1, clip1, class_idx, transpose_idx, sz, coeff_set, clip_idx_set, class_to_filt);
+            if (memcmp(coeff0, coeff1, buf_bytes) || memcmp(clip0, clip1, buf_bytes))
+                fail();
+            if (sz == 256)
+                bench_new(coeff1, clip1, class_idx, transpose_idx, sz, coeff_set, clip_idx_set, class_to_filt);
+        }
+    }
+}
+
 void checkasm_check_vvc_alf(void)
 {
     int bit_depth;
@@ -190,4 +279,16 @@ void checkasm_check_vvc_alf(void)
         check_alf_classify(&h, bit_depth);
     }
     report("alf_classify");
+
+    for (bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
+        ff_vvc_dsp_init(&h, bit_depth);
+        check_alf_cc(&h, bit_depth);
+    }
+    report("alf_cc");
+
+    for (bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
+        ff_vvc_dsp_init(&h, bit_depth);
+        check_alf_recon(&h, bit_depth);
+    }
+    report("alf_recon");
 }

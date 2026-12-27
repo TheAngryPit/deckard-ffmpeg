@@ -261,20 +261,6 @@ static int predict_intra(VVCLocalContext *lc, const TransformUnit *tu, const int
     return 0;
 }
 
-static void scale_clip(int *coeff, const int nzw, const int w, const int h,
-    const int shift, const int log2_transform_range)
-{
-    const int add = 1 << (shift - 1);
-    for (int y = 0; y < h; y++) {
-        int *p = coeff + y * w;
-        for (int x = 0; x < nzw; x++) {
-            *p = av_clip_intp2((*p + add) >> shift, log2_transform_range);
-            p++;
-        }
-        memset(p, 0, sizeof(*p) * (w - nzw));
-    }
-}
-
 static void scale(int *out, const int *in, const int w, const int h, const int shift)
 {
     const int add = 1 << (shift - 1);
@@ -449,13 +435,8 @@ static void itx_2d(const VVCFrameContext *fc, TransformBlock *tb, const enum VVC
         return;
     }
 
-    for (int x = 0; x < nzw; x++)
-        fc->vvcdsp.itx.itx[trv][tb->log2_tb_height - 1](tb->coeffs + x, w, nzh);
-    scale_clip(tb->coeffs, nzw, w, h, shift[0], sps->log2_transform_range);
-
-    for (int y = 0; y < h; y++)
-        fc->vvcdsp.itx.itx[trh][tb->log2_tb_width - 1](tb->coeffs + y * w, 1, nzw);
-    scale(tb->coeffs, tb->coeffs, w, h, shift[1]);
+    fc->vvcdsp.itx.itx_2d(tb->coeffs, w, h, nzw, nzh, trh, trv,
+                          shift[0], shift[1], sps->log2_transform_range);
 }
 
 static void itx_1d(const VVCFrameContext *fc, TransformBlock *tb, const enum VVCTxType trh, const enum VVCTxType trv)

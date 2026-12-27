@@ -60,16 +60,19 @@ PRED_PLANAR_FUNC(1, avx2)
 PRED_PLANAR_FUNC(2, avx2)
 PRED_PLANAR_FUNC(3, avx2)
 
-#define PRED_PLANAR10_FUNC(idx, opt)                                          \
-void ff_hevc_pred_planar_ ## idx ## _10_ ## opt(uint8_t *src,                 \
-                                                const uint8_t *top,           \
-                                                const uint8_t *left,          \
-                                                ptrdiff_t stride);
+#define PRED_PLANAR_HBD_FUNC(idx, bd, opt)                                    \
+void ff_hevc_pred_planar_ ## idx ## _ ## bd ## _ ## opt(uint8_t *src,         \
+                                                        const uint8_t *top,   \
+                                                        const uint8_t *left,  \
+                                                        ptrdiff_t stride);
 
-PRED_PLANAR10_FUNC(0, avx2)
-PRED_PLANAR10_FUNC(1, avx2)
-PRED_PLANAR10_FUNC(2, avx2)
-PRED_PLANAR10_FUNC(3, avx2)
+PRED_PLANAR_HBD_FUNC(0, 10, avx2)
+PRED_PLANAR_HBD_FUNC(1, 10, avx2)
+PRED_PLANAR_HBD_FUNC(2, 10, avx2)
+PRED_PLANAR_HBD_FUNC(3, 10, avx2)
+PRED_PLANAR_HBD_FUNC(1, 12, avx2)
+PRED_PLANAR_HBD_FUNC(2, 12, avx2)
+PRED_PLANAR_HBD_FUNC(3, 12, avx2)
 
 #define PRED_ANGULAR_FUNC(idx, bd, opt)                                       \
 void ff_hevc_pred_angular_ ## idx ## _ ## bd ## _ ## opt(uint8_t *src,        \
@@ -86,6 +89,10 @@ PRED_ANGULAR_FUNC(0, 10, avx2)
 PRED_ANGULAR_FUNC(1, 10, avx2)
 PRED_ANGULAR_FUNC(2, 10, avx2)
 PRED_ANGULAR_FUNC(3, 10, avx2)
+PRED_ANGULAR_FUNC(0, 12, avx2)
+PRED_ANGULAR_FUNC(1, 12, avx2)
+PRED_ANGULAR_FUNC(2, 12, avx2)
+PRED_ANGULAR_FUNC(3, 12, avx2)
 
 #define REF_FILTER_3TAP10_FUNC(w, opt)                                        \
 void ff_hevc_ref_filter_3tap_ ## w ## x ## w ## _10_ ## opt(                  \
@@ -101,6 +108,8 @@ REF_FILTER_3TAP10_FUNC(32, avx2)
 void ff_hevc_ref_filter_strong_8_avx2(uint8_t *filtered_top, uint8_t *left,
                                       const uint8_t *top);
 void ff_hevc_ref_filter_strong_10_avx2(uint8_t *filtered_top, uint8_t *left,
+                                       const uint8_t *top);
+void ff_hevc_ref_filter_strong_12_avx2(uint8_t *filtered_top, uint8_t *left,
                                        const uint8_t *top);
 #endif
 
@@ -150,6 +159,24 @@ av_cold void ff_hevc_pred_init_x86(HEVCPredContext *hpc, int bit_depth)
             hpc->ref_filter_3tap[1] = ff_hevc_ref_filter_3tap_16x16_10_avx2;
             hpc->ref_filter_3tap[2] = ff_hevc_ref_filter_3tap_32x32_10_avx2;
             hpc->ref_filter_strong  = ff_hevc_ref_filter_strong_10_avx2;
+        }
+#endif
+    } else if (bit_depth == 12) {
+#if ARCH_X86_64
+        if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+            hpc->pred_dc            = ff_hevc_pred_dc_10_avx2;
+            hpc->pred_planar[0]     = ff_hevc_pred_planar_0_10_avx2;
+            hpc->pred_planar[1]     = ff_hevc_pred_planar_1_12_avx2;
+            hpc->pred_planar[2]     = ff_hevc_pred_planar_2_12_avx2;
+            hpc->pred_planar[3]     = ff_hevc_pred_planar_3_12_avx2;
+            hpc->pred_angular[0]    = ff_hevc_pred_angular_0_12_avx2;
+            hpc->pred_angular[1]    = ff_hevc_pred_angular_1_12_avx2;
+            hpc->pred_angular[2]    = ff_hevc_pred_angular_2_12_avx2;
+            hpc->pred_angular[3]    = ff_hevc_pred_angular_3_12_avx2;
+            hpc->ref_filter_3tap[0] = ff_hevc_ref_filter_3tap_8x8_10_avx2;
+            hpc->ref_filter_3tap[1] = ff_hevc_ref_filter_3tap_16x16_10_avx2;
+            hpc->ref_filter_3tap[2] = ff_hevc_ref_filter_3tap_32x32_10_avx2;
+            hpc->ref_filter_strong  = ff_hevc_ref_filter_strong_12_avx2;
         }
 #endif
     }

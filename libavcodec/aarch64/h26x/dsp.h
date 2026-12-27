@@ -462,6 +462,55 @@ NEON10_FNPROTO(epel_bi_w_h,      HEVC_BIW_ARGS);
 NEON10_FNPROTO(epel_bi_w_v,      HEVC_BIW_ARGS);
 NEON10_FNPROTO(epel_bi_w_hv,     HEVC_BIW_ARGS);
 
+#define NEON12_FNPROTO(fn, args)                                    \
+    void ff_hevc_put_hevc_##fn##4_12_neon args;                     \
+    void ff_hevc_put_hevc_##fn##6_12_neon args;                     \
+    void ff_hevc_put_hevc_##fn##8_12_neon args;                     \
+    void ff_hevc_put_hevc_##fn##12_12_neon args;                    \
+    void ff_hevc_put_hevc_##fn##16_12_neon args;                    \
+    void ff_hevc_put_hevc_##fn##24_12_neon args;                    \
+    void ff_hevc_put_hevc_##fn##32_12_neon args;                    \
+    void ff_hevc_put_hevc_##fn##48_12_neon args;                    \
+    void ff_hevc_put_hevc_##fn##64_12_neon args
+
+NEON12_FNPROTO(pel_pixels,       HEVC_PUT_ARGS);
+NEON12_FNPROTO(pel_bi_pixels,    HEVC_BI_ARGS);
+NEON12_FNPROTO(pel_uni_w_pixels, HEVC_UNIW_ARGS);
+NEON12_FNPROTO(pel_bi_w_pixels,  HEVC_BIW_ARGS);
+
+NEON12_FNPROTO(qpel_h,           HEVC_PUT_ARGS);
+NEON12_FNPROTO(qpel_v,           HEVC_PUT_ARGS);
+NEON12_FNPROTO(qpel_hv,          HEVC_PUT_ARGS);
+NEON12_FNPROTO(qpel_uni_h,       HEVC_UNI_ARGS);
+NEON12_FNPROTO(qpel_uni_v,       HEVC_UNI_ARGS);
+NEON12_FNPROTO(qpel_uni_hv,      HEVC_UNI_ARGS);
+NEON12_FNPROTO(qpel_bi_h,        HEVC_BI_ARGS);
+NEON12_FNPROTO(qpel_bi_v,        HEVC_BI_ARGS);
+NEON12_FNPROTO(qpel_bi_hv,       HEVC_BI_ARGS);
+NEON12_FNPROTO(qpel_uni_w_h,     HEVC_UNIW_ARGS);
+NEON12_FNPROTO(qpel_uni_w_v,     HEVC_UNIW_ARGS);
+NEON12_FNPROTO(qpel_uni_w_hv,    HEVC_UNIW_ARGS);
+NEON12_FNPROTO(qpel_bi_w_h,      HEVC_BIW_ARGS);
+NEON12_FNPROTO(qpel_bi_w_v,      HEVC_BIW_ARGS);
+NEON12_FNPROTO(qpel_bi_w_hv,     HEVC_BIW_ARGS);
+
+NEON12_FNPROTO(epel_h,           HEVC_PUT_ARGS);
+NEON12_FNPROTO(epel_v,           HEVC_PUT_ARGS);
+NEON12_FNPROTO(epel_hv,          HEVC_PUT_ARGS);
+NEON12_FNPROTO(epel_uni_h,       HEVC_UNI_ARGS);
+NEON12_FNPROTO(epel_uni_v,       HEVC_UNI_ARGS);
+NEON12_FNPROTO(epel_uni_hv,      HEVC_UNI_ARGS);
+NEON12_FNPROTO(epel_bi_h,        HEVC_BI_ARGS);
+NEON12_FNPROTO(epel_bi_v,        HEVC_BI_ARGS);
+NEON12_FNPROTO(epel_bi_hv,       HEVC_BI_ARGS);
+NEON12_FNPROTO(epel_uni_w_h,     HEVC_UNIW_ARGS);
+NEON12_FNPROTO(epel_uni_w_v,     HEVC_UNIW_ARGS);
+NEON12_FNPROTO(epel_uni_w_hv,    HEVC_UNIW_ARGS);
+NEON12_FNPROTO(epel_bi_w_h,      HEVC_BIW_ARGS);
+NEON12_FNPROTO(epel_bi_w_v,      HEVC_BIW_ARGS);
+NEON12_FNPROTO(epel_bi_w_hv,     HEVC_BIW_ARGS);
+
+#undef NEON12_FNPROTO
 #undef NEON10_FNPROTO
 #undef HEVC_PUT_ARGS
 #undef HEVC_UNI_ARGS

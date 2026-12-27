@@ -58,6 +58,19 @@ PRED8x8(plane, 10, sse2)
 PRED8x8(vertical, 10, sse2)
 PRED8x8(horizontal, 10, sse2)
 
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+#define PRED8x16(TYPE, DEPTH, OPT) \
+void ff_pred8x16_ ## TYPE ## _ ## DEPTH ## _ ## OPT (uint8_t *src, \
+                                                     ptrdiff_t stride);
+PRED8x16(vertical,   10, avx2)
+PRED8x16(horizontal, 10, avx2)
+PRED8x16(dc,         10, avx2)
+PRED8x16(top_dc,     10, avx2)
+PRED8x16(left_dc,    10, avx2)
+PRED8x16(128_dc,     10, avx2)
+PRED8x16(plane,      10, avx2)
+#endif
+
 #define PRED8x8L(TYPE, DEPTH, OPT)\
 void ff_pred8x8l_ ## TYPE ## _ ## DEPTH ## _ ## OPT (uint8_t *src, \
                                                      int has_topleft, \
@@ -306,5 +319,18 @@ av_cold void ff_h264_pred_init_x86(H264PredContext *h, int codec_id,
             h->pred8x8l[VERT_RIGHT_PRED     ] = ff_pred8x8l_vertical_right_10_avx;
             h->pred8x8l[HOR_UP_PRED         ] = ff_pred8x8l_horizontal_up_10_avx;
         }
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+        if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+            if (chroma_format_idc > 1) {
+                h->pred8x8[VERT_PRED8x8   ] = ff_pred8x16_vertical_10_avx2;
+                h->pred8x8[HOR_PRED8x8    ] = ff_pred8x16_horizontal_10_avx2;
+                h->pred8x8[DC_PRED8x8     ] = ff_pred8x16_dc_10_avx2;
+                h->pred8x8[TOP_DC_PRED8x8 ] = ff_pred8x16_top_dc_10_avx2;
+                h->pred8x8[LEFT_DC_PRED8x8] = ff_pred8x16_left_dc_10_avx2;
+                h->pred8x8[DC_128_PRED8x8 ] = ff_pred8x16_128_dc_10_avx2;
+                h->pred8x8[PLANE_PRED8x8  ] = ff_pred8x16_plane_10_avx2;
+            }
+        }
+#endif
     }
 }

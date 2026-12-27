@@ -74,6 +74,35 @@ void ff_copy_plane_8_neon(int32_t *dst, const uint8_t *src,
 void ff_copy_plane_16_neon(int32_t *dst, const uint16_t *src,
                            ptrdiff_t src_linesize, int width, int height,
                            int bias);
+void ff_dequant_float_neon(float *dst, ptrdiff_t dst_stride,
+                           const int32_t *src, ptrdiff_t src_stride,
+                           int width, int height, const float *fscale);
+void ff_dequant_int_53_neon(int32_t *dst, ptrdiff_t dst_stride,
+                            const int32_t *src, ptrdiff_t src_stride,
+                            int width, int height, int downshift);
+void ff_dequant_int_97_neon(int32_t *dst, ptrdiff_t dst_stride,
+                            const int32_t *src, ptrdiff_t src_stride,
+                            int width, int height, int32_t scale);
+void ff_write_plane_8_float_neon(uint8_t *dst, const float *src, int len,
+                                 int dc_shift, int max_val, int lshift);
+void ff_write_plane_8_int_neon(uint8_t *dst, const int32_t *src, int len,
+                               int dc_shift, int max_val, int lshift);
+void ff_write_plane_16_float_neon(uint16_t *dst, const float *src, int len,
+                                  int dc_shift, int max_val, int lshift);
+void ff_write_plane_16_int_neon(uint16_t *dst, const int32_t *src, int len,
+                                int dc_shift, int max_val, int lshift);
+void ff_write_packed3_8_float_neon(uint8_t *dst, const float *src0,
+                                   const float *src1, const float *src2,
+                                   int len, int dc_shift, int max_val, int lshift);
+void ff_write_packed3_8_int_neon(uint8_t *dst, const int32_t *src0,
+                                 const int32_t *src1, const int32_t *src2,
+                                 int len, int dc_shift, int max_val, int lshift);
+void ff_write_packed3_16_float_neon(uint16_t *dst, const float *src0,
+                                    const float *src1, const float *src2,
+                                    int len, int dc_shift, int max_val, int lshift);
+void ff_write_packed3_16_int_neon(uint16_t *dst, const int32_t *src0,
+                                  const int32_t *src1, const int32_t *src2,
+                                  int len, int dc_shift, int max_val, int lshift);
 
 av_cold void ff_jpeg2000dsp_init_aarch64(Jpeg2000DSPContext *c)
 {
@@ -101,5 +130,16 @@ av_cold void ff_jpeg2000dsp_init_aarch64(Jpeg2000DSPContext *c)
         c->cblk_quant_prep_97      = ff_cblk_quant_prep_97_neon;
         c->copy_plane_8            = ff_copy_plane_8_neon;
         c->copy_plane_16           = ff_copy_plane_16_neon;
+        c->dequant_float           = ff_dequant_float_neon;
+        c->dequant_int_53          = ff_dequant_int_53_neon;
+        c->dequant_int_97          = ff_dequant_int_97_neon;
+        c->write_plane_8_float     = ff_write_plane_8_float_neon;
+        c->write_plane_8_int       = ff_write_plane_8_int_neon;
+        c->write_plane_16_float    = ff_write_plane_16_float_neon;
+        c->write_plane_16_int      = ff_write_plane_16_int_neon;
+        c->write_packed3_8_float   = ff_write_packed3_8_float_neon;
+        c->write_packed3_8_int     = ff_write_packed3_8_int_neon;
+        c->write_packed3_16_float  = ff_write_packed3_16_float_neon;
+        c->write_packed3_16_int    = ff_write_packed3_16_int_neon;
     }
 }

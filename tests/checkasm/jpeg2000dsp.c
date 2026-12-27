@@ -576,6 +576,363 @@ static void check_copy_plane_16(void)
     bench_new(new, src, 288 * 2, 256, 16, 2048);
 }
 
+static void check_dequant_float(void)
+{
+    LOCAL_ALIGNED_32(int32_t, src, [16 * 72 + 16]);
+    LOCAL_ALIGNED_32(float,   ref, [16 * 72 + 16]);
+    LOCAL_ALIGNED_32(float,   new, [16 * 72 + 16]);
+    static const int widths[]  = { 0, 1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64 };
+    static const int heights[] = { 1, 3, 8 };
+    const float fscale = 0.000123456f;
+
+    declare_func(void, float *dst, ptrdiff_t dst_stride,
+                 const int32_t *src, ptrdiff_t src_stride,
+                 int width, int height, const float *fscale);
+
+    for (int i = 0; i < 16 * 72 + 16; i++)
+        src[i] = (int32_t)rnd();
+    /* Explicitly cover edge sign-magnitude patterns: +0, -0, +INT32_MAX, -INT32_MAX */
+    src[3] = 0;
+    src[4] = (int32_t)0x80000000U;
+    src[5] = 0x7fffffff;
+    src[6] = (int32_t)0xffffffffU;
+
+    for (int wi = 0; wi < FF_ARRAY_ELEMS(widths); wi++) {
+        int w = widths[wi];
+        for (int hi = 0; hi < FF_ARRAY_ELEMS(heights); hi++) {
+            int h = heights[hi];
+            memset(ref, 0x3C, sizeof(float) * (16 * 72 + 16));
+            memset(new, 0x3C, sizeof(float) * (16 * 72 + 16));
+            call_ref(ref + 3, 67, src + 3, 69, w, h, &fscale);
+            call_new(new + 3, 67, src + 3, 69, w, h, &fscale);
+            if (memcmp(ref, new, sizeof(float) * (16 * 72 + 16)))
+                fail();
+        }
+    }
+
+    bench_new(new, 64, src, 66, 64, 16, &fscale);
+}
+
+static void check_dequant_int_53(void)
+{
+    LOCAL_ALIGNED_32(int32_t, src, [16 * 72 + 16]);
+    LOCAL_ALIGNED_32(int32_t, ref, [16 * 72 + 16]);
+    LOCAL_ALIGNED_32(int32_t, new, [16 * 72 + 16]);
+    static const int widths[]  = { 0, 1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64 };
+    static const int shifts[]  = { 0, 1, 7, 15, 22, 31 };
+
+    declare_func(void, int32_t *dst, ptrdiff_t dst_stride,
+                 const int32_t *src, ptrdiff_t src_stride,
+                 int width, int height, int downshift);
+
+    for (int i = 0; i < 16 * 72 + 16; i++)
+        src[i] = (int32_t)rnd();
+    src[3] = 0;
+    src[4] = (int32_t)0x80000000U;
+    src[5] = 0x7fffffff;
+    src[6] = (int32_t)0xffffffffU;
+
+    for (int si = 0; si < FF_ARRAY_ELEMS(shifts); si++) {
+        int sh = shifts[si];
+        for (int wi = 0; wi < FF_ARRAY_ELEMS(widths); wi++) {
+            int w = widths[wi];
+            memset(ref, 0x3C, sizeof(int32_t) * (16 * 72 + 16));
+            memset(new, 0x3C, sizeof(int32_t) * (16 * 72 + 16));
+            call_ref(ref + 3, 67, src + 3, 69, w, 5, sh);
+            call_new(new + 3, 67, src + 3, 69, w, 5, sh);
+            if (memcmp(ref, new, sizeof(int32_t) * (16 * 72 + 16)))
+                fail();
+        }
+    }
+
+    bench_new(new, 64, src, 66, 64, 16, 18);
+}
+
+static void check_dequant_int_97(void)
+{
+    LOCAL_ALIGNED_32(int32_t, src, [16 * 72 + 16]);
+    LOCAL_ALIGNED_32(int32_t, ref, [16 * 72 + 16]);
+    LOCAL_ALIGNED_32(int32_t, new, [16 * 72 + 16]);
+    static const int widths[]  = { 0, 1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64 };
+    static const int32_t scales[] = { 1, 137, 32768, 91881, 524287 };
+
+    declare_func(void, int32_t *dst, ptrdiff_t dst_stride,
+                 const int32_t *src, ptrdiff_t src_stride,
+                 int width, int height, int32_t scale);
+
+    for (int i = 0; i < 16 * 72 + 16; i++)
+        src[i] = (int32_t)rnd();
+    src[3] = 0;
+    src[4] = (int32_t)0x80000000U;
+    src[5] = 0x7fffffff;
+    src[6] = (int32_t)0xffffffffU;
+    src[7] = 31;
+    src[8] = 32;
+    src[9] = (int32_t)0x80000020U; /* -32 */
+    src[10] = (int32_t)0x80000021U; /* -33 */
+
+    for (int si = 0; si < FF_ARRAY_ELEMS(scales); si++) {
+        int32_t scale = scales[si];
+        for (int wi = 0; wi < FF_ARRAY_ELEMS(widths); wi++) {
+            int w = widths[wi];
+            memset(ref, 0x3C, sizeof(int32_t) * (16 * 72 + 16));
+            memset(new, 0x3C, sizeof(int32_t) * (16 * 72 + 16));
+            call_ref(ref + 3, 67, src + 3, 69, w, 5, scale);
+            call_new(new + 3, 67, src + 3, 69, w, 5, scale);
+            if (memcmp(ref, new, sizeof(int32_t) * (16 * 72 + 16)))
+                fail();
+        }
+    }
+
+    bench_new(new, 64, src, 66, 64, 16, 91881);
+}
+
+static void check_write_plane_8_float(void)
+{
+    LOCAL_ALIGNED_32(float,   src, [300]);
+    LOCAL_ALIGNED_32(uint8_t, ref, [320]);
+    LOCAL_ALIGNED_32(uint8_t, new, [320]);
+    static const int lens[] = { 0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 255, 256 };
+
+    declare_func(void, uint8_t *dst, const float *src, int len,
+                 int dc_shift, int max_val, int lshift);
+
+    for (int i = 0; i < 300; i++)
+        src[i] = ((float)(int)(rnd() % 1024) - 512.0f) * 0.75f;
+
+    for (int li = 0; li < FF_ARRAY_ELEMS(lens); li++) {
+        int len = lens[li];
+        memset(ref, 0xA5, 320);
+        memset(new, 0xA5, 320);
+        call_ref(ref + 5, src + 3, len, 128, 255, 0);
+        call_new(new + 5, src + 3, len, 128, 255, 0);
+        if (memcmp(ref, new, 320))
+            fail();
+        call_ref(ref + 5, src + 3, len, 32, 63, 2);
+        call_new(new + 5, src + 3, len, 32, 63, 2);
+        if (memcmp(ref, new, 320))
+            fail();
+    }
+
+    bench_new(new, src, 256, 128, 255, 0);
+}
+
+static void check_write_plane_8_int(void)
+{
+    LOCAL_ALIGNED_32(int32_t, src, [300]);
+    LOCAL_ALIGNED_32(uint8_t, ref, [320]);
+    LOCAL_ALIGNED_32(uint8_t, new, [320]);
+    static const int lens[] = { 0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 255, 256 };
+
+    declare_func(void, uint8_t *dst, const int32_t *src, int len,
+                 int dc_shift, int max_val, int lshift);
+
+    for (int i = 0; i < 300; i++)
+        src[i] = (int32_t)(rnd() % 1024) - 512;
+
+    for (int li = 0; li < FF_ARRAY_ELEMS(lens); li++) {
+        int len = lens[li];
+        memset(ref, 0xA5, 320);
+        memset(new, 0xA5, 320);
+        call_ref(ref + 5, src + 3, len, 128, 255, 0);
+        call_new(new + 5, src + 3, len, 128, 255, 0);
+        if (memcmp(ref, new, 320))
+            fail();
+        call_ref(ref + 5, src + 3, len, 32, 63, 2);
+        call_new(new + 5, src + 3, len, 32, 63, 2);
+        if (memcmp(ref, new, 320))
+            fail();
+    }
+
+    bench_new(new, src, 256, 128, 255, 0);
+}
+
+static void check_write_plane_16_float(void)
+{
+    LOCAL_ALIGNED_32(float,    src, [300]);
+    LOCAL_ALIGNED_32(uint16_t, ref, [320]);
+    LOCAL_ALIGNED_32(uint16_t, new, [320]);
+    static const int lens[] = { 0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 255, 256 };
+
+    declare_func(void, uint16_t *dst, const float *src, int len,
+                 int dc_shift, int max_val, int lshift);
+
+    for (int i = 0; i < 300; i++)
+        src[i] = ((float)(int)(rnd() % 16384) - 8192.0f) * 0.75f;
+
+    for (int li = 0; li < FF_ARRAY_ELEMS(lens); li++) {
+        int len = lens[li];
+        memset(ref, 0xA5, sizeof(uint16_t) * 320);
+        memset(new, 0xA5, sizeof(uint16_t) * 320);
+        /* Cinema DCP XYZ12: cbps=12, precision=16 -> dc=2048, max=4095, lshift=4 */
+        call_ref(ref + 5, src + 3, len, 2048, 4095, 4);
+        call_new(new + 5, src + 3, len, 2048, 4095, 4);
+        if (memcmp(ref, new, sizeof(uint16_t) * 320))
+            fail();
+        /* 10-bit planar: dc=512, max=1023, lshift=0 */
+        call_ref(ref + 5, src + 3, len, 512, 1023, 0);
+        call_new(new + 5, src + 3, len, 512, 1023, 0);
+        if (memcmp(ref, new, sizeof(uint16_t) * 320))
+            fail();
+    }
+
+    bench_new(new, src, 256, 2048, 4095, 4);
+}
+
+static void check_write_plane_16_int(void)
+{
+    LOCAL_ALIGNED_32(int32_t,  src, [300]);
+    LOCAL_ALIGNED_32(uint16_t, ref, [320]);
+    LOCAL_ALIGNED_32(uint16_t, new, [320]);
+    static const int lens[] = { 0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 255, 256 };
+
+    declare_func(void, uint16_t *dst, const int32_t *src, int len,
+                 int dc_shift, int max_val, int lshift);
+
+    for (int i = 0; i < 300; i++)
+        src[i] = (int32_t)(rnd() % 80000) - 40000;
+
+    for (int li = 0; li < FF_ARRAY_ELEMS(lens); li++) {
+        int len = lens[li];
+        memset(ref, 0xA5, sizeof(uint16_t) * 320);
+        memset(new, 0xA5, sizeof(uint16_t) * 320);
+        call_ref(ref + 5, src + 3, len, 2048, 4095, 4);
+        call_new(new + 5, src + 3, len, 2048, 4095, 4);
+        if (memcmp(ref, new, sizeof(uint16_t) * 320))
+            fail();
+        call_ref(ref + 5, src + 3, len, 32768, 65535, 0);
+        call_new(new + 5, src + 3, len, 32768, 65535, 0);
+        if (memcmp(ref, new, sizeof(uint16_t) * 320))
+            fail();
+    }
+
+    bench_new(new, src, 256, 2048, 4095, 4);
+}
+
+static void check_write_packed3_8_float(void)
+{
+    LOCAL_ALIGNED_32(float,   s0,  [300]);
+    LOCAL_ALIGNED_32(float,   s1,  [300]);
+    LOCAL_ALIGNED_32(float,   s2,  [300]);
+    LOCAL_ALIGNED_32(uint8_t, ref, [960]);
+    LOCAL_ALIGNED_32(uint8_t, new, [960]);
+    static const int lens[] = { 0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 255, 256 };
+
+    declare_func(void, uint8_t *dst, const float *src0, const float *src1,
+                 const float *src2, int len, int dc_shift, int max_val, int lshift);
+
+    for (int i = 0; i < 300; i++) {
+        s0[i] = ((float)(int)(rnd() % 1024) - 512.0f) * 0.75f;
+        s1[i] = ((float)(int)(rnd() % 1024) - 512.0f) * 0.75f;
+        s2[i] = ((float)(int)(rnd() % 1024) - 512.0f) * 0.75f;
+    }
+
+    for (int li = 0; li < FF_ARRAY_ELEMS(lens); li++) {
+        int len = lens[li];
+        memset(ref, 0xA5, 960);
+        memset(new, 0xA5, 960);
+        call_ref(ref + 5, s0 + 3, s1 + 1, s2 + 2, len, 128, 255, 0);
+        call_new(new + 5, s0 + 3, s1 + 1, s2 + 2, len, 128, 255, 0);
+        if (memcmp(ref, new, 960))
+            fail();
+    }
+
+    bench_new(new, s0, s1, s2, 256, 128, 255, 0);
+}
+
+static void check_write_packed3_8_int(void)
+{
+    LOCAL_ALIGNED_32(int32_t, s0,  [300]);
+    LOCAL_ALIGNED_32(int32_t, s1,  [300]);
+    LOCAL_ALIGNED_32(int32_t, s2,  [300]);
+    LOCAL_ALIGNED_32(uint8_t, ref, [960]);
+    LOCAL_ALIGNED_32(uint8_t, new, [960]);
+    static const int lens[] = { 0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 255, 256 };
+
+    declare_func(void, uint8_t *dst, const int32_t *src0, const int32_t *src1,
+                 const int32_t *src2, int len, int dc_shift, int max_val, int lshift);
+
+    for (int i = 0; i < 300; i++) {
+        s0[i] = (int32_t)(rnd() % 1024) - 512;
+        s1[i] = (int32_t)(rnd() % 1024) - 512;
+        s2[i] = (int32_t)(rnd() % 1024) - 512;
+    }
+
+    for (int li = 0; li < FF_ARRAY_ELEMS(lens); li++) {
+        int len = lens[li];
+        memset(ref, 0xA5, 960);
+        memset(new, 0xA5, 960);
+        call_ref(ref + 5, s0 + 3, s1 + 1, s2 + 2, len, 128, 255, 0);
+        call_new(new + 5, s0 + 3, s1 + 1, s2 + 2, len, 128, 255, 0);
+        if (memcmp(ref, new, 960))
+            fail();
+    }
+
+    bench_new(new, s0, s1, s2, 256, 128, 255, 0);
+}
+
+static void check_write_packed3_16_float(void)
+{
+    LOCAL_ALIGNED_32(float,    s0,  [300]);
+    LOCAL_ALIGNED_32(float,    s1,  [300]);
+    LOCAL_ALIGNED_32(float,    s2,  [300]);
+    LOCAL_ALIGNED_32(uint16_t, ref, [960]);
+    LOCAL_ALIGNED_32(uint16_t, new, [960]);
+    static const int lens[] = { 0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 255, 256 };
+
+    declare_func(void, uint16_t *dst, const float *src0, const float *src1,
+                 const float *src2, int len, int dc_shift, int max_val, int lshift);
+
+    for (int i = 0; i < 300; i++) {
+        s0[i] = ((float)(int)(rnd() % 16384) - 8192.0f) * 0.75f;
+        s1[i] = ((float)(int)(rnd() % 16384) - 8192.0f) * 0.75f;
+        s2[i] = ((float)(int)(rnd() % 16384) - 8192.0f) * 0.75f;
+    }
+
+    for (int li = 0; li < FF_ARRAY_ELEMS(lens); li++) {
+        int len = lens[li];
+        memset(ref, 0xA5, sizeof(uint16_t) * 960);
+        memset(new, 0xA5, sizeof(uint16_t) * 960);
+        call_ref(ref + 5, s0 + 3, s1 + 1, s2 + 2, len, 2048, 4095, 4);
+        call_new(new + 5, s0 + 3, s1 + 1, s2 + 2, len, 2048, 4095, 4);
+        if (memcmp(ref, new, sizeof(uint16_t) * 960))
+            fail();
+    }
+
+    bench_new(new, s0, s1, s2, 256, 2048, 4095, 4);
+}
+
+static void check_write_packed3_16_int(void)
+{
+    LOCAL_ALIGNED_32(int32_t,  s0,  [300]);
+    LOCAL_ALIGNED_32(int32_t,  s1,  [300]);
+    LOCAL_ALIGNED_32(int32_t,  s2,  [300]);
+    LOCAL_ALIGNED_32(uint16_t, ref, [960]);
+    LOCAL_ALIGNED_32(uint16_t, new, [960]);
+    static const int lens[] = { 0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 255, 256 };
+
+    declare_func(void, uint16_t *dst, const int32_t *src0, const int32_t *src1,
+                 const int32_t *src2, int len, int dc_shift, int max_val, int lshift);
+
+    for (int i = 0; i < 300; i++) {
+        s0[i] = (int32_t)(rnd() % 80000) - 40000;
+        s1[i] = (int32_t)(rnd() % 80000) - 40000;
+        s2[i] = (int32_t)(rnd() % 80000) - 40000;
+    }
+
+    for (int li = 0; li < FF_ARRAY_ELEMS(lens); li++) {
+        int len = lens[li];
+        memset(ref, 0xA5, sizeof(uint16_t) * 960);
+        memset(new, 0xA5, sizeof(uint16_t) * 960);
+        call_ref(ref + 5, s0 + 3, s1 + 1, s2 + 2, len, 2048, 4095, 4);
+        call_new(new + 5, s0 + 3, s1 + 1, s2 + 2, len, 2048, 4095, 4);
+        if (memcmp(ref, new, sizeof(uint16_t) * 960))
+            fail();
+    }
+
+    bench_new(new, s0, s1, s2, 256, 2048, 4095, 4);
+}
+
 void checkasm_check_jpeg2000dsp(void)
 {
     Jpeg2000DSPContext h;
@@ -637,4 +994,32 @@ void checkasm_check_jpeg2000dsp(void)
         check_copy_plane_16();
 
     report("copy_plane");
+
+    if (check_func(h.dequant_float, "jpeg2000_dequant_float"))
+        check_dequant_float();
+    if (check_func(h.dequant_int_53, "jpeg2000_dequant_int_53"))
+        check_dequant_int_53();
+    if (check_func(h.dequant_int_97, "jpeg2000_dequant_int_97"))
+        check_dequant_int_97();
+
+    report("dequant");
+
+    if (check_func(h.write_plane_8_float, "jpeg2000_write_plane_8_float"))
+        check_write_plane_8_float();
+    if (check_func(h.write_plane_8_int, "jpeg2000_write_plane_8_int"))
+        check_write_plane_8_int();
+    if (check_func(h.write_plane_16_float, "jpeg2000_write_plane_16_float"))
+        check_write_plane_16_float();
+    if (check_func(h.write_plane_16_int, "jpeg2000_write_plane_16_int"))
+        check_write_plane_16_int();
+    if (check_func(h.write_packed3_8_float, "jpeg2000_write_packed3_8_float"))
+        check_write_packed3_8_float();
+    if (check_func(h.write_packed3_8_int, "jpeg2000_write_packed3_8_int"))
+        check_write_packed3_8_int();
+    if (check_func(h.write_packed3_16_float, "jpeg2000_write_packed3_16_float"))
+        check_write_packed3_16_float();
+    if (check_func(h.write_packed3_16_int, "jpeg2000_write_packed3_16_int"))
+        check_write_packed3_16_int();
+
+    report("write_frame");
 }

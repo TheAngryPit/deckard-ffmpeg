@@ -24,7 +24,7 @@
 
 %include "libavutil/x86/x86util.asm"
 
-SECTION_RODATA
+SECTION_RODATA 32
 
 cextern pw_1023
 %define pw_pixel_max pw_1023
@@ -36,6 +36,7 @@ cextern pw_2
 cextern pw_1
 cextern pd_16
 
+pd_01234567:  dd 0, 1, 2, 3, 4, 5, 6, 7
 pw_m32101234: dw -3, -2, -1, 0, 1, 2, 3, 4
 pw_m3:        times 8 dw -3
 pd_17:        times 4 dd 17
@@ -1121,3 +1122,259 @@ cglobal pred16x16_128_dc_10, 2,3
     dec       r2d
     jg .loop
     RET
+
+%if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+;-----------------------------------------------------------------------------
+; 4:2:2 Chroma 8x16 10-bit Intra Prediction (AVX2)
+;-----------------------------------------------------------------------------
+INIT_XMM avx2
+
+%macro STORE_8x16_CONST 1
+    lea            r2, [r1*3]
+    lea            r3, [r0+r1*4]
+    lea            r4, [r0+r1*8]
+    lea            r5, [r4+r1*4]
+    movu         [r0], %1
+    movu      [r0+r1], %1
+    movu    [r0+r1*2], %1
+    movu      [r0+r2], %1
+    movu         [r3], %1
+    movu      [r3+r1], %1
+    movu    [r3+r1*2], %1
+    movu      [r3+r2], %1
+    movu         [r4], %1
+    movu      [r4+r1], %1
+    movu    [r4+r1*2], %1
+    movu      [r4+r2], %1
+    movu         [r5], %1
+    movu      [r5+r1], %1
+    movu    [r5+r1*2], %1
+    movu      [r5+r2], %1
+%endmacro
+
+cglobal pred8x16_vertical_10, 2, 6, 1
+    sub            r0, r1
+    movu           m0, [r0]
+    add            r0, r1
+    STORE_8x16_CONST m0
+    RET
+
+cglobal pred8x16_128_dc_10, 2, 6, 1
+    vpbroadcastw   m0, [pw_512]
+    STORE_8x16_CONST m0
+    RET
+
+cglobal pred8x16_horizontal_10, 2, 4, 4
+    lea            r2, [r1*3]
+    mov           r3d, 4
+.loop:
+    vpbroadcastw   m0, [r0-2]
+    vpbroadcastw   m1, [r0+r1-2]
+    vpbroadcastw   m2, [r0+r1*2-2]
+    vpbroadcastw   m3, [r0+r2-2]
+    movu         [r0], m0
+    movu      [r0+r1], m1
+    movu    [r0+r1*2], m2
+    movu      [r0+r2], m3
+    lea            r0, [r0+r1*4]
+    dec           r3d
+    jnz .loop
+    RET
+
+cglobal pred8x16_top_dc_10, 2, 6, 2
+    sub            r0, r1
+    movu           m0, [r0]
+    add            r0, r1
+    pshuflw        m1, m0, 0x4E
+    pshufhw        m1, m1, 0x4E
+    paddw          m0, m1
+    pshuflw        m1, m0, 0xB1
+    pshufhw        m1, m1, 0xB1
+    paddw          m0, m1
+    paddw          m0, [pw_2]
+    psrlw          m0, 2
+    STORE_8x16_CONST m0
+    RET
+
+cglobal pred8x16_left_dc_10, 2, 6, 1
+    lea            r2, [r1*3]
+    mov           r3d, 4
+.loop:
+    movzx         r4d, word [r0-2]
+    movzx         r5d, word [r0+r1-2]
+    add           r4d, r5d
+    movzx         r5d, word [r0+r1*2-2]
+    add           r4d, r5d
+    movzx         r5d, word [r0+r2-2]
+    lea           r4d, [r4+r5+2]
+    shr           r4d, 2
+    movd           m0, r4d
+    vpbroadcastw   m0, m0
+    movu         [r0], m0
+    movu      [r0+r1], m0
+    movu    [r0+r1*2], m0
+    movu      [r0+r2], m0
+    lea            r0, [r0+r1*4]
+    dec           r3d
+    jnz .loop
+    RET
+
+cglobal pred8x16_dc_10, 2, 7, 3
+    sub            r0, r1
+    movu           m0, [r0]
+    add            r0, r1
+    pshuflw        m1, m0, 0x4E
+    pshufhw        m1, m1, 0x4E
+    paddw          m0, m1
+    pshuflw        m1, m0, 0xB1
+    pshufhw        m1, m1, 0xB1
+    paddw          m0, m1
+    movd          r4d, m0
+    and           r4d, 0xFFFF           ; t0
+    pextrw        r5d, m0, 4            ; t1
+    lea            r2, [r1*3]
+
+    ; Group 0: left = (t0 + l0 + 4) >> 3, right = (t1 + 2) >> 2
+    movzx         r3d, word [r0-2]
+    movzx         r6d, word [r0+r1-2]
+    add           r3d, r6d
+    movzx         r6d, word [r0+r1*2-2]
+    add           r3d, r6d
+    movzx         r6d, word [r0+r2-2]
+    add           r3d, r6d
+    lea           r3d, [r3+r4+4]
+    shr           r3d, 3
+    lea           r4d, [r5+2]
+    shr           r4d, 2
+    movd           m0, r3d
+    movd           m1, r4d
+    vpbroadcastw   m0, m0
+    vpbroadcastw   m1, m1
+    punpcklqdq     m0, m1
+    movu         [r0], m0
+    movu      [r0+r1], m0
+    movu    [r0+r1*2], m0
+    movu      [r0+r2], m0
+    lea            r0, [r0+r1*4]
+
+    ; Groups 1..3: left = (lk + 2) >> 2, right = (t1 + lk + 4) >> 3
+    mov           r4d, 3
+.loop:
+    movzx         r3d, word [r0-2]
+    movzx         r6d, word [r0+r1-2]
+    add           r3d, r6d
+    movzx         r6d, word [r0+r1*2-2]
+    add           r3d, r6d
+    movzx         r6d, word [r0+r2-2]
+    add           r3d, r6d              ; lk
+    lea           r6d, [r3+2]
+    shr           r6d, 2                ; left
+    lea           r3d, [r3+r5+4]
+    shr           r3d, 3                ; right
+    movd           m0, r6d
+    movd           m1, r3d
+    vpbroadcastw   m0, m0
+    vpbroadcastw   m1, m1
+    punpcklqdq     m0, m1
+    movu         [r0], m0
+    movu      [r0+r1], m0
+    movu    [r0+r1*2], m0
+    movu      [r0+r2], m0
+    lea            r0, [r0+r1*4]
+    dec           r4d
+    jnz .loop
+    RET
+
+INIT_YMM avx2
+cglobal pred8x16_plane_10, 2, 8, 5
+    ; H = (t4-t2) + 2*(t5-t1) + 3*(t6-t0) + 4*(t7-t[-1])
+    sub            r0, r1               ; r0 = top row (src - stride)
+    movu          xm0, [r0]             ; top[0..7]
+    pmaddwd       xm0, [pw_m32101234]
+    pshufd        xm1, xm0, 0x4E
+    paddd         xm0, xm1
+    pshufd        xm1, xm0, 0xB1
+    paddd         xm0, xm1
+    movd          r2d, xm0              ; sum(-3*t0..-1*t2 + 1*t4..4*t7)
+    movzx         r3d, word [r0-2]      ; top[-1]
+    shl           r3d, 2
+    sub           r2d, r3d              ; H_raw
+
+    ; V = sum_{k=1..8} k * (left[7+k] - left[7-k])
+    lea            r6, [r0+r1*8]        ; row 7
+    lea            r4, [r6+r1]          ; row 8 (left[8])
+    mov            r5, r6
+    sub            r5, r1               ; row 6 (left[6])
+    xor           r3d, r3d              ; V_raw = 0
+%assign k 1
+%rep 8
+    movzx         r7d, word [r4-2]
+    movzx         r6d, word [r5-2]
+    sub           r7d, r6d
+%if k == 1
+    add           r3d, r7d
+%elif k == 2
+    lea           r3d, [r3+r7*2]
+%elif k == 4
+    lea           r3d, [r3+r7*4]
+%elif k == 8
+    lea           r3d, [r3+r7*8]
+%else
+    imul          r7d, k
+    add           r3d, r7d
+%endif
+%if k < 8
+    add            r4, r1
+    sub            r5, r1
+%endif
+%assign k k+1
+%endrep
+    ; H = (17*H_raw + 16) >> 5
+    imul          r2d, 17
+    add           r2d, 16
+    sar           r2d, 5                ; H
+    ; V = (5*V_raw + 32) >> 6
+    lea           r3d, [r3+r3*4+32]
+    sar           r3d, 6                ; V
+    ; a = 16*(left[15] + top[7] + 1) - 7*V - 3*H
+    movzx         r6d, word [r4-2]      ; left[15]
+    movzx         r7d, word [r0+14]     ; top[7]
+    lea           r6d, [r6+r7+1]
+    shl           r6d, 4
+    imul          r7d, r3d, 7
+    sub           r6d, r7d
+    lea           r7d, [r2+r2*2]
+    sub           r6d, r7d              ; a
+
+    movd          xm0, r6d
+    vpbroadcastd   m0, xm0              ; a x8
+    movd          xm1, r2d
+    vpbroadcastd   m1, xm1              ; H x8
+    pmulld         m1, [pd_01234567]    ; [0, H, 2H, 3H, 4H, 5H, 6H, 7H]
+    paddd          m0, m1               ; row 0: [a+i*H]
+    movd          xm1, r3d
+    vpbroadcastd   m1, xm1              ; V x8
+    vpbroadcastw  xm4, [pw_pixel_max]
+
+    add            r0, r1               ; r0 = src (row 0)
+    mov           r2d, 8
+.loop:
+    psrad          m2, m0, 5
+    paddd          m0, m1
+    vextracti128  xm3, m2, 1
+    packusdw      xm2, xm2, xm3
+    pminuw        xm2, xm4
+    movu         [r0], xm2
+
+    psrad          m2, m0, 5
+    paddd          m0, m1
+    vextracti128  xm3, m2, 1
+    packusdw      xm2, xm2, xm3
+    pminuw        xm2, xm4
+    movu      [r0+r1], xm2
+
+    lea            r0, [r0+r1*2]
+    dec           r2d
+    jnz .loop
+    RET
+%endif ; ARCH_X86_64 && HAVE_AVX2_EXTERNAL

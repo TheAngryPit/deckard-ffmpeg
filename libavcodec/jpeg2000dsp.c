@@ -20,9 +20,11 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include <math.h>
 #include <string.h>
 #include "config.h"
 #include "libavutil/attributes.h"
+#include "libavutil/common.h"
 #include "libavutil/macros.h"
 #include "jpeg2000dsp.h"
 
@@ -680,6 +682,155 @@ static void copy_plane_16_c(int32_t *dst, const uint16_t *src,
     }
 }
 
+static void dequant_float_c(float *dst, ptrdiff_t dst_stride,
+                            const int32_t *src, ptrdiff_t src_stride,
+                            int width, int height, const float *fscale_p)
+{
+    const float fscale = *fscale_p;
+    for (int j = 0; j < height; j++) {
+        for (int i = 0; i < width; i++) {
+            int32_t val = src[i];
+            if (val < 0)
+                val = -(val & INT32_MAX);
+            dst[i] = (float)val * fscale;
+        }
+        dst += dst_stride;
+        src += src_stride;
+    }
+}
+
+static void dequant_int_53_c(int32_t *dst, ptrdiff_t dst_stride,
+                             const int32_t *src, ptrdiff_t src_stride,
+                             int width, int height, int downshift)
+{
+    for (int j = 0; j < height; j++) {
+        for (int i = 0; i < width; i++) {
+            int32_t val = src[i];
+            if (val < 0)
+                val = -((val & INT32_MAX) >> downshift);
+            else
+                val >>= downshift;
+            dst[i] = val;
+        }
+        dst += dst_stride;
+        src += src_stride;
+    }
+}
+
+static void dequant_int_97_c(int32_t *dst, ptrdiff_t dst_stride,
+                             const int32_t *src, ptrdiff_t src_stride,
+                             int width, int height, int32_t scale)
+{
+    const int PRESCALE = 6;
+    for (int j = 0; j < height; j++) {
+        for (int i = 0; i < width; i++) {
+            int32_t val = src[i];
+            if (val < 0)
+                val = -(val & INT32_MAX);
+            val = (int32_t)(((int64_t)val + (1LL << (PRESCALE - 1))) >> PRESCALE);
+            dst[i] = (int32_t)RSHIFT(val * (int64_t)scale, 16);
+        }
+        dst += dst_stride;
+        src += src_stride;
+    }
+}
+
+static void write_plane_8_float_c(uint8_t *dst, const float *src, int len,
+                                  int dc_shift, int max_val, int lshift)
+{
+    for (int i = 0; i < len; i++) {
+        int val = (int)lrintf(src[i]) + dc_shift;
+        val = av_clip(val, 0, max_val);
+        dst[i] = (uint8_t)(val << lshift);
+    }
+}
+
+static void write_plane_8_int_c(uint8_t *dst, const int32_t *src, int len,
+                                int dc_shift, int max_val, int lshift)
+{
+    for (int i = 0; i < len; i++) {
+        int val = src[i] + dc_shift;
+        val = av_clip(val, 0, max_val);
+        dst[i] = (uint8_t)(val << lshift);
+    }
+}
+
+static void write_plane_16_float_c(uint16_t *dst, const float *src, int len,
+                                   int dc_shift, int max_val, int lshift)
+{
+    for (int i = 0; i < len; i++) {
+        int val = (int)lrintf(src[i]) + dc_shift;
+        val = av_clip(val, 0, max_val);
+        dst[i] = (uint16_t)(val << lshift);
+    }
+}
+
+static void write_plane_16_int_c(uint16_t *dst, const int32_t *src, int len,
+                                 int dc_shift, int max_val, int lshift)
+{
+    for (int i = 0; i < len; i++) {
+        int val = src[i] + dc_shift;
+        val = av_clip(val, 0, max_val);
+        dst[i] = (uint16_t)(val << lshift);
+    }
+}
+
+static void write_packed3_8_float_c(uint8_t *dst, const float *src0,
+                                    const float *src1, const float *src2,
+                                    int len, int dc_shift, int max_val, int lshift)
+{
+    for (int i = 0; i < len; i++) {
+        int v0 = av_clip((int)lrintf(src0[i]) + dc_shift, 0, max_val);
+        int v1 = av_clip((int)lrintf(src1[i]) + dc_shift, 0, max_val);
+        int v2 = av_clip((int)lrintf(src2[i]) + dc_shift, 0, max_val);
+        dst[3 * i + 0] = (uint8_t)(v0 << lshift);
+        dst[3 * i + 1] = (uint8_t)(v1 << lshift);
+        dst[3 * i + 2] = (uint8_t)(v2 << lshift);
+    }
+}
+
+static void write_packed3_8_int_c(uint8_t *dst, const int32_t *src0,
+                                  const int32_t *src1, const int32_t *src2,
+                                  int len, int dc_shift, int max_val, int lshift)
+{
+    for (int i = 0; i < len; i++) {
+        int v0 = av_clip(src0[i] + dc_shift, 0, max_val);
+        int v1 = av_clip(src1[i] + dc_shift, 0, max_val);
+        int v2 = av_clip(src2[i] + dc_shift, 0, max_val);
+        dst[3 * i + 0] = (uint8_t)(v0 << lshift);
+        dst[3 * i + 1] = (uint8_t)(v1 << lshift);
+        dst[3 * i + 2] = (uint8_t)(v2 << lshift);
+    }
+}
+
+static void write_packed3_16_float_c(uint16_t *dst, const float *src0,
+                                     const float *src1, const float *src2,
+                                     int len, int dc_shift, int max_val, int lshift)
+{
+    for (int i = 0; i < len; i++) {
+        int v0 = av_clip((int)lrintf(src0[i]) + dc_shift, 0, max_val);
+        int v1 = av_clip((int)lrintf(src1[i]) + dc_shift, 0, max_val);
+        int v2 = av_clip((int)lrintf(src2[i]) + dc_shift, 0, max_val);
+        dst[3 * i + 0] = (uint16_t)(v0 << lshift);
+        dst[3 * i + 1] = (uint16_t)(v1 << lshift);
+        dst[3 * i + 2] = (uint16_t)(v2 << lshift);
+    }
+}
+
+static void write_packed3_16_int_c(uint16_t *dst, const int32_t *src0,
+                                   const int32_t *src1, const int32_t *src2,
+                                   int len, int dc_shift, int max_val, int lshift)
+{
+    for (int i = 0; i < len; i++) {
+        int v0 = av_clip(src0[i] + dc_shift, 0, max_val);
+        int v1 = av_clip(src1[i] + dc_shift, 0, max_val);
+        int v2 = av_clip(src2[i] + dc_shift, 0, max_val);
+        dst[3 * i + 0] = (uint16_t)(v0 << lshift);
+        dst[3 * i + 1] = (uint16_t)(v1 << lshift);
+        dst[3 * i + 2] = (uint16_t)(v2 << lshift);
+    }
+}
+
 av_cold void ff_jpeg2000dsp_init(Jpeg2000DSPContext *c)
 {
     c->mct_decode[FF_DWT97]     = ict_float;
@@ -703,6 +854,18 @@ av_cold void ff_jpeg2000dsp_init(Jpeg2000DSPContext *c)
     c->cblk_quant_prep_97      = cblk_quant_prep_97_c;
     c->copy_plane_8            = copy_plane_8_c;
     c->copy_plane_16           = copy_plane_16_c;
+
+    c->dequant_float           = dequant_float_c;
+    c->dequant_int_53          = dequant_int_53_c;
+    c->dequant_int_97          = dequant_int_97_c;
+    c->write_plane_8_float     = write_plane_8_float_c;
+    c->write_plane_8_int       = write_plane_8_int_c;
+    c->write_plane_16_float    = write_plane_16_float_c;
+    c->write_plane_16_int      = write_plane_16_int_c;
+    c->write_packed3_8_float   = write_packed3_8_float_c;
+    c->write_packed3_8_int     = write_packed3_8_int_c;
+    c->write_packed3_16_float  = write_packed3_16_float_c;
+    c->write_packed3_16_int    = write_packed3_16_int_c;
 
 #if ARCH_AARCH64
     ff_jpeg2000dsp_init_aarch64(c);

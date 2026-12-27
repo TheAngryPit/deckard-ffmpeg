@@ -23,6 +23,7 @@
 #include "libavcodec/opus/dsp.h"
 
 void ff_opus_postfilter_fma3(float *data, int period, float *gains, int len);
+void ff_opus_postfilter_avx512(float *data, int period, float *gains, int len);
 float ff_opus_deemphasis_fma3(float *out, float *in, float coeff, const float *weights, int len);
 float ff_opus_deemphasis_avx2(float *out, float *in, float coeff, const float *weights, int len);
 float ff_opus_deemphasis_avx512(float *out, float *in, float coeff, const float *weights, int len);
@@ -40,5 +41,7 @@ av_cold void ff_opus_dsp_init_x86(OpusDSP *ctx)
         ctx->deemphasis = ff_opus_deemphasis_avx2;
     if (EXTERNAL_AVX512(cpu_flags))
         ctx->deemphasis = ff_opus_deemphasis_avx512;
+    if (EXTERNAL_AVX512ICL(cpu_flags))
+        ctx->postfilter = ff_opus_postfilter_avx512;
 #endif
 }

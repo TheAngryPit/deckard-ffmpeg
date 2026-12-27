@@ -163,6 +163,48 @@ void ff_avg_h264_qpel8_mc13_neon_10(uint8_t *dst, const uint8_t *src, ptrdiff_t 
 void ff_avg_h264_qpel8_mc23_neon_10(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
 void ff_avg_h264_qpel8_mc33_neon_10(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
 
+#define DECL_QPEL4(op, suf) \
+void ff_##op##_h264_qpel4_mc00_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc10_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc20_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc30_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc01_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc11_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc21_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc31_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc02_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc12_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc22_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc32_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc03_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc13_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc23_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride); \
+void ff_##op##_h264_qpel4_mc33_neon##suf(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
+
+DECL_QPEL4(put, )
+DECL_QPEL4(avg, )
+DECL_QPEL4(put, _10)
+DECL_QPEL4(avg, _10)
+
+#define SET_QPEL4(tab, op, suf) do { \
+    (tab)[2][ 0] = ff_##op##_h264_qpel4_mc00_neon##suf; \
+    (tab)[2][ 1] = ff_##op##_h264_qpel4_mc10_neon##suf; \
+    (tab)[2][ 2] = ff_##op##_h264_qpel4_mc20_neon##suf; \
+    (tab)[2][ 3] = ff_##op##_h264_qpel4_mc30_neon##suf; \
+    (tab)[2][ 4] = ff_##op##_h264_qpel4_mc01_neon##suf; \
+    (tab)[2][ 5] = ff_##op##_h264_qpel4_mc11_neon##suf; \
+    (tab)[2][ 6] = ff_##op##_h264_qpel4_mc21_neon##suf; \
+    (tab)[2][ 7] = ff_##op##_h264_qpel4_mc31_neon##suf; \
+    (tab)[2][ 8] = ff_##op##_h264_qpel4_mc02_neon##suf; \
+    (tab)[2][ 9] = ff_##op##_h264_qpel4_mc12_neon##suf; \
+    (tab)[2][10] = ff_##op##_h264_qpel4_mc22_neon##suf; \
+    (tab)[2][11] = ff_##op##_h264_qpel4_mc32_neon##suf; \
+    (tab)[2][12] = ff_##op##_h264_qpel4_mc03_neon##suf; \
+    (tab)[2][13] = ff_##op##_h264_qpel4_mc13_neon##suf; \
+    (tab)[2][14] = ff_##op##_h264_qpel4_mc23_neon##suf; \
+    (tab)[2][15] = ff_##op##_h264_qpel4_mc33_neon##suf; \
+} while (0)
+
 av_cold void ff_h264qpel_init_aarch64(H264QpelContext *c, int bit_depth)
 {
     int cpu_flags = av_get_cpu_flags();
@@ -235,6 +277,9 @@ av_cold void ff_h264qpel_init_aarch64(H264QpelContext *c, int bit_depth)
         c->avg_h264_qpel_pixels_tab[1][13] = ff_avg_h264_qpel8_mc13_neon;
         c->avg_h264_qpel_pixels_tab[1][14] = ff_avg_h264_qpel8_mc23_neon;
         c->avg_h264_qpel_pixels_tab[1][15] = ff_avg_h264_qpel8_mc33_neon;
+
+        SET_QPEL4(c->put_h264_qpel_pixels_tab, put, );
+        SET_QPEL4(c->avg_h264_qpel_pixels_tab, avg, );
     } else if (have_neon(cpu_flags) && bit_depth == 10) {
         c->put_h264_qpel_pixels_tab[0][ 0] = ff_put_h264_qpel16_mc00_neon_10;
         c->put_h264_qpel_pixels_tab[0][ 1] = ff_put_h264_qpel16_mc10_neon_10;
@@ -303,5 +348,8 @@ av_cold void ff_h264qpel_init_aarch64(H264QpelContext *c, int bit_depth)
         c->avg_h264_qpel_pixels_tab[1][13] = ff_avg_h264_qpel8_mc13_neon_10;
         c->avg_h264_qpel_pixels_tab[1][14] = ff_avg_h264_qpel8_mc23_neon_10;
         c->avg_h264_qpel_pixels_tab[1][15] = ff_avg_h264_qpel8_mc33_neon_10;
+
+        SET_QPEL4(c->put_h264_qpel_pixels_tab, put, _10);
+        SET_QPEL4(c->avg_h264_qpel_pixels_tab, avg, _10);
     }
 }

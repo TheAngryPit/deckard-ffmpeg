@@ -193,6 +193,19 @@ IDCT_ADD_FUNC(8_dc, 8, avx2)
 IDCT_ADD_REP_FUNC(8, 4, 8, avx2)
 IDCT_ADD_FUNC(8, 10, avx2)
 IDCT_ADD_REP_FUNC(8, 4, 10, avx2)
+IDCT_ADD_FUNC(, 10, avx2)
+IDCT_ADD_FUNC(_dc, 10, avx2)
+IDCT_ADD_REP_FUNC(, 16, 10, avx2)
+IDCT_ADD_REP_FUNC(, 16intra, 10, avx2)
+IDCT_ADD_REP_FUNC2(, 8, 10, avx2)
+IDCT_ADD_REP_FUNC2(, 8_422, 10, avx2)
+void ff_h264_luma_dc_dequant_idct_10_avx2(int16_t *output, int16_t *input, int qmul);
+void ff_h264_chroma_dc_dequant_idct_10_avx2(int16_t *block, int qmul);
+void ff_h264_chroma422_dc_dequant_idct_10_avx2(int16_t *block, int qmul);
+H264_WEIGHT_10(16, 10, avx2)
+H264_WEIGHT_10(8,  10, avx2)
+H264_BIWEIGHT_10(16, 10, avx2)
+H264_BIWEIGHT_10(8,  10, avx2)
 LF_FUNC(v,  luma,            8, avx2)
 LF_FUNC(h,  luma,            8, avx2)
 LF_IFUNC(v, luma_intra,      8, avx2)
@@ -204,6 +217,7 @@ LF_FUNC(v,  luma,            10, avx2)
 LF_FUNC(h,  luma,            10, avx2)
 LF_IFUNC(v, luma_intra,      10, avx2)
 LF_IFUNC(h, luma_intra,      10, avx2)
+LF_IFUNC(h, chroma_intra,    10, avx2)
 LF_FUNC(h,  chroma422,       10, avx2)
 LF_IFUNC(h, chroma422_intra, 10, avx2)
 #endif
@@ -213,12 +227,12 @@ av_cold void ff_h264dsp_init_x86(H264DSPContext *c, const int bit_depth,
 {
     int cpu_flags = av_get_cpu_flags();
 
-    if (EXTERNAL_MMXEXT(cpu_flags) && chroma_format_idc <= 1)
+    if (EXTERNAL_MMXEXT(cpu_flags) && chroma_format_idc <= 2)
         c->loop_filter_strength = ff_h264_loop_filter_strength_mmxext;
-    if (EXTERNAL_SSE2(cpu_flags) && chroma_format_idc <= 1)
+    if (EXTERNAL_SSE2(cpu_flags) && chroma_format_idc <= 2)
         c->loop_filter_strength = ff_h264_loop_filter_strength_sse2;
 #if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
-    if (EXTERNAL_AVX2_FAST(cpu_flags) && chroma_format_idc <= 1)
+    if (EXTERNAL_AVX2_FAST(cpu_flags) && chroma_format_idc <= 2)
         c->loop_filter_strength = ff_h264_loop_filter_strength_avx2;
 #endif
 
@@ -346,7 +360,8 @@ av_cold void ff_h264dsp_init_x86(H264DSPContext *c, const int bit_depth,
             c->v_loop_filter_chroma       = ff_deblock_v_chroma_10_sse2;
             c->v_loop_filter_chroma_intra = ff_deblock_v_chroma_intra_10_sse2;
             if (chroma_format_idc <= 1) {
-                c->h_loop_filter_chroma = ff_deblock_h_chroma_10_sse2;
+                c->h_loop_filter_chroma       = ff_deblock_h_chroma_10_sse2;
+                c->h_loop_filter_chroma_intra = ff_deblock_h_chroma_intra_10_sse2;
             } else {
                 c->h_loop_filter_chroma = ff_deblock_h_chroma422_10_sse2;
             }
@@ -384,7 +399,8 @@ av_cold void ff_h264dsp_init_x86(H264DSPContext *c, const int bit_depth,
             c->v_loop_filter_chroma       = ff_deblock_v_chroma_10_avx;
             c->v_loop_filter_chroma_intra = ff_deblock_v_chroma_intra_10_avx;
             if (chroma_format_idc <= 1) {
-                c->h_loop_filter_chroma = ff_deblock_h_chroma_10_avx;
+                c->h_loop_filter_chroma       = ff_deblock_h_chroma_10_avx;
+                c->h_loop_filter_chroma_intra = ff_deblock_h_chroma_intra_10_avx;
             } else {
                 c->h_loop_filter_chroma = ff_deblock_h_chroma422_10_avx;
             }
@@ -395,15 +411,35 @@ av_cold void ff_h264dsp_init_x86(H264DSPContext *c, const int bit_depth,
         }
 #if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
         if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+            c->idct_add        = ff_h264_idct_add_10_avx2;
+            c->idct_dc_add     = ff_h264_idct_dc_add_10_avx2;
+            c->idct_add16      = ff_h264_idct_add16_10_avx2;
+            c->idct_add16intra = ff_h264_idct_add16intra_10_avx2;
+            if (chroma_format_idc <= 1)
+                c->idct_add8   = ff_h264_idct_add8_10_avx2;
+            else
+                c->idct_add8   = ff_h264_idct_add8_422_10_avx2;
+            c->luma_dc_dequant_idct = ff_h264_luma_dc_dequant_idct_10_avx2;
+            if (chroma_format_idc <= 1)
+                c->chroma_dc_dequant_idct = ff_h264_chroma_dc_dequant_idct_10_avx2;
+            else
+                c->chroma_dc_dequant_idct = ff_h264_chroma422_dc_dequant_idct_10_avx2;
 #if HAVE_ALIGNED_STACK
             c->idct8_add  = ff_h264_idct8_add_10_avx2;
             c->idct8_add4 = ff_h264_idct8_add4_10_avx2;
 #endif
+            c->weight_pixels_tab[0]   = ff_h264_weight_16_10_avx2;
+            c->weight_pixels_tab[1]   = ff_h264_weight_8_10_avx2;
+            c->biweight_pixels_tab[0] = ff_h264_biweight_16_10_avx2;
+            c->biweight_pixels_tab[1] = ff_h264_biweight_8_10_avx2;
+
             c->v_loop_filter_luma       = ff_deblock_v_luma_10_avx2;
             c->h_loop_filter_luma       = ff_deblock_h_luma_10_avx2;
             c->v_loop_filter_luma_intra = ff_deblock_v_luma_intra_10_avx2;
             c->h_loop_filter_luma_intra = ff_deblock_h_luma_intra_10_avx2;
-            if (chroma_format_idc > 1) {
+            if (chroma_format_idc <= 1) {
+                c->h_loop_filter_chroma_intra = ff_deblock_h_chroma_intra_10_avx2;
+            } else {
                 c->h_loop_filter_chroma       = ff_deblock_h_chroma422_10_avx2;
                 c->h_loop_filter_chroma_intra = ff_deblock_h_chroma422_intra_10_avx2;
             }

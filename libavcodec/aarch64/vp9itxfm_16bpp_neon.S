@@ -497,6 +497,108 @@ function idct8x8_dc_add_neon
         ret
 endfunc
 
+function idct8x8_sub2_add_neon
+        movrel          x4,  idct_coeffs
+        ld1             {v0.8h}, [x4]
+        sxtl2           v1.4s,  v0.8h
+        sxtl            v0.4s,  v0.4h
+
+        ldr             d2,  [x2]               // {c00, c01}
+        ldr             s3,  [x2, #32]          // {c10}
+        str             xzr, [x2]
+        str             wzr, [x2, #32]
+
+        smull           v2.2d,  v2.2s,  v0.s[0]
+        rshrn           v2.2s,  v2.2d,  #14     // {t0a, d1}
+        ins             v3.s[1], v2.s[1]        // {c10, d1}
+
+        smull           v4.2d,  v3.2s,  v1.s[0] // * 3196
+        smull           v5.2d,  v3.2s,  v1.s[1] // * 16069
+        rshrn           v4.2s,  v4.2d,  #14     // {t4a, o4}
+        rshrn           v5.2s,  v5.2d,  #14     // {t7a, o7}
+        add             v6.2s,  v5.2s,  v4.2s
+        sub             v7.2s,  v5.2s,  v4.2s
+        smull           v6.2d,  v6.2s,  v0.s[0]
+        smull           v7.2d,  v7.2s,  v0.s[0]
+        rshrn           v6.2s,  v6.2d,  #14     // {t6, o6}
+        rshrn           v7.2s,  v7.2d,  #14     // {t5, o5}
+
+        trn1            v16.2s, v5.2s,  v6.2s   // {t7a, t6}
+        trn2            v18.2s, v5.2s,  v6.2s   // {o7,  o6}
+        trn1            v17.2s, v7.2s,  v4.2s   // {t5,  t4a}
+        trn2            v19.2s, v7.2s,  v4.2s   // {o5,  o4}
+        ins             v16.d[1], v17.d[0]      // {t7a, t6, t5, t4a}
+        ins             v18.d[1], v19.d[0]      // {o7,  o6, o5, o4}
+
+        dup             v2.4s,  v2.s[0]         // {t0a, t0a, t0a, t0a}
+        rev64           v17.4s, v16.4s
+        ext             v17.16b, v17.16b, v17.16b, #8
+        add             v16.4s, v2.4s,  v16.4s  // u[0..3]
+        sub             v17.4s, v2.4s,  v17.4s  // u[4..7]
+        dsmull_h        v4,  v5,  v16, v0.s[0]
+        dsmull_h        v6,  v7,  v17, v0.s[0]
+        drshrn_h        v16, v4,  v5,  #14      // e[0..3]
+        drshrn_h        v17, v6,  v7,  #14      // e[4..7]
+
+        neg             v19.4s, v18.4s
+        rev64           v19.4s, v19.4s
+        ext             v19.16b, v19.16b, v19.16b, #8
+
+        dup             v31.8h, w5
+        mov             x3,  x0
+.macro idct8_sub2_2rows rvec, k0, k1
+        dup             v0.4s,  \rvec\().s[\k0]
+        dup             v1.4s,  \rvec\().s[\k1]
+        ld1             {v2.8h}, [x0], x1
+        ld1             {v3.8h}, [x0], x1
+        add             v4.4s,  v16.4s, v0.4s
+        add             v5.4s,  v17.4s, v0.4s
+        add             v6.4s,  v16.4s, v1.4s
+        add             v7.4s,  v17.4s, v1.4s
+        srshr           v4.4s,  v4.4s,  #5
+        srshr           v5.4s,  v5.4s,  #5
+        srshr           v6.4s,  v6.4s,  #5
+        srshr           v7.4s,  v7.4s,  #5
+        uaddw           v4.4s,  v4.4s,  v2.4h
+        uaddw2          v5.4s,  v5.4s,  v2.8h
+        uaddw           v6.4s,  v6.4s,  v3.4h
+        uaddw2          v7.4s,  v7.4s,  v3.8h
+        sqxtun          v2.4h,  v4.4s
+        sqxtun2         v2.8h,  v5.4s
+        sqxtun          v3.4h,  v6.4s
+        sqxtun2         v3.8h,  v7.4s
+        umin            v2.8h,  v2.8h,  v31.8h
+        umin            v3.8h,  v3.8h,  v31.8h
+        st1             {v2.8h}, [x3], x1
+        st1             {v3.8h}, [x3], x1
+.endm
+        idct8_sub2_2rows v18, 0, 1
+        idct8_sub2_2rows v18, 2, 3
+        idct8_sub2_2rows v19, 0, 1
+        idct8_sub2_2rows v19, 2, 3
+.purgem idct8_sub2_2rows
+        ret
+endfunc
+
+.macro idct8_half r0, r1, r2, r3, r4, r5, r6, r7, t0, t1, t2, t3, t4, t5
+        dmbutterfly0_h  \r0, \r4, \r0, \r4, \t0, \t1, \t2, \t3, \t4, \t5 // r0 = t0a, r4 = t1a
+        dmbutterfly_h1  \r2, \r6, v0.s[2], v0.s[3], \t0, \t1, \t2, \t3   // r2 = t2a, r6 = t3a
+        dmbutterfly_h1  \r1, \r7, v1.s[0], v1.s[1], \t0, \t1, \t2, \t3   // r1 = t4a, r7 = t7a
+        dmbutterfly_h2  \r5, \r3, v1.s[2], v1.s[3], \t0, \t1, \t2, \t3   // r5 = t5a, r3 = t6a
+
+        butterfly_4s    \t0, \t1, \r0, \r6 // t0 = t0, t1 = t3
+        butterfly_4s    \t2, \r5, \r1, \r5 // t2 = t4, r5 = t5a
+        butterfly_4s    \t3, \r6, \r7, \r3 // t3 = t7, r6 = t6a
+        butterfly_4s    \r7, \r4, \r4, \r2 // r7 = t1, r4 = t2
+
+        dmbutterfly0    \r6, \r5, \r6, \r5, \r0, \r1, \r2, \r3, \t4, \t5 // r6 = t6, r5 = t5
+
+        butterfly_4s    \r1, \r6, \r7, \r6 // r1 = out[1], r6 = out[6]
+        butterfly_4s    \r0, \r7, \t0, \t3 // r0 = out[0], r7 = out[7]
+        butterfly_4s    \r2, \r5, \r4, \r5 // r2 = out[2], r5 = out[5]
+        butterfly_4s    \r3, \r4, \t1, \t2 // r3 = out[3], r4 = out[4]
+.endm
+
 .macro idct8 r0, r1, r2, r3, r4, r5, r6, r7, t0, t1, t2, t3, t4, t5
         dmbutterfly0    \r0, \r4, \r0, \r4, \t0, \t1, \t2, \t3, \t4, \t5 // r0 = t0a, r4 = t1a
         dmbutterfly     \r2, \r6, v0.s[2], v0.s[3], \t0, \t1, \t2, \t3   // r2 = t2a, r6 = t3a
@@ -554,6 +656,8 @@ function vp9_\txfm1\()_\txfm2\()_8x8_add_16_neon
 .ifc \txfm1\()_\txfm2,idct_idct
         cmp             w3,  #1
         b.eq            idct8x8_dc_add_neon
+        cmp             w3,  #3
+        b.le            idct8x8_sub2_add_neon
 .endif
         // The iadst also uses a few coefficients from
         // idct, so those always need to be loaded.
@@ -571,11 +675,41 @@ function vp9_\txfm1\()_\txfm2\()_8x8_add_16_neon
         sxtl            v0.4s,  v0.4h
 
         movi            v4.4s, #0
+.ifc \txfm1\()_\txfm2,idct_idct
+        cmp             w3,  #12
+        b.gt            1f
+
+        // sub4 fast path: only top-left 4x4 of block is non-zero
+        ld1             {v16.4s}, [x2]
+        str             q4,       [x2], #32
+        ld1             {v18.4s}, [x2]
+        str             q4,       [x2], #32
+        ld1             {v20.4s}, [x2]
+        str             q4,       [x2], #32
+        ld1             {v22.4s}, [x2]
+        str             q4,       [x2]
+
+        idct8_half      v16, v18, v20, v22, v24, v26, v28, v30, v2, v3, v4, v5, v6, v7
+        transpose_4x4s  v16, v18, v20, v22, v4, v5, v6, v7
+        transpose_4x4s  v24, v26, v28, v30, v4, v5, v6, v7
+        mov             v17.16b, v24.16b
+        mov             v19.16b, v26.16b
+        mov             v21.16b, v28.16b
+        mov             v23.16b, v30.16b
+        idct8_half      v16, v18, v20, v22, v24, v26, v28, v30, v2, v3, v4, v5, v6, v7
+        idct8_half      v17, v19, v21, v23, v25, v27, v29, v31, v2, v3, v4, v5, v6, v7
+        b               2f
+.endif
         movi            v5.4s, #0
         movi            v6.4s, #0
         movi            v7.4s, #0
 
 1:
+.ifc \txfm1\()_\txfm2,idct_idct
+        movi            v5.4s, #0
+        movi            v6.4s, #0
+        movi            v7.4s, #0
+.endif
         ld1             {v16.4s,v17.4s,v18.4s,v19.4s},  [x2], #64
         ld1             {v20.4s,v21.4s,v22.4s,v23.4s},  [x2], #64
         ld1             {v24.4s,v25.4s,v26.4s,v27.4s},  [x2], #64
@@ -755,6 +889,153 @@ function idct16x16_dc_add_neon
         st1             {v3.8h,v4.8h},  [x3], x1
         b.ne            1b
 
+        ret
+endfunc
+
+function idct16x16_sub2_add_neon
+        movrel          x4,  idct_coeffs
+        ld1             {v0.8h, v1.8h}, [x4]
+        sxtl            v2.4s,  v1.4h           // {1606, 16305, 12665, 10394}
+        sxtl            v0.4s,  v0.4h           // {11585, 0, 6270, 15137}
+
+        ldr             d3,  [x2]               // {c00, c01}
+        ldr             s4,  [x2, #64]          // {c10}
+        str             xzr, [x2]
+        str             wzr, [x2, #64]
+
+        smull           v3.2d,  v3.2s,  v0.s[0]
+        rshrn           v3.2s,  v3.2d,  #14     // {t0a, d1}
+        ins             v4.s[1], v3.s[1]        // {c10, d1}
+
+        smull           v5.2d,  v4.2s,  v2.s[0] // * 1606
+        smull           v6.2d,  v4.2s,  v2.s[1] // * 16305
+        rshrn           v5.2s,  v5.2d,  #14     // t8
+        rshrn           v6.2s,  v6.2d,  #14     // t15
+
+        smull           v7.2d,  v6.2s,  v0.s[2] // t15 * 6270
+        smull           v16.2d, v6.2s,  v0.s[3] // t15 * 15137
+        smlsl           v7.2d,  v5.2s,  v0.s[3] // - t8 * 15137
+        smlal           v16.2d, v5.2s,  v0.s[2] // + t8 * 6270
+        rshrn           v7.2s,  v7.2d,  #14     // t9a
+        rshrn           v16.2s, v16.2d, #14     // t14a
+
+        add             v17.2s, v16.2s, v7.2s   // t14a + t9a
+        sub             v18.2s, v16.2s, v7.2s   // t14a - t9a
+        add             v19.2s, v6.2s,  v5.2s   // t15 + t8
+        sub             v20.2s, v6.2s,  v5.2s   // t15 - t8
+        smull           v17.2d, v17.2s, v0.s[0]
+        smull           v18.2d, v18.2s, v0.s[0]
+        smull           v19.2d, v19.2s, v0.s[0]
+        smull           v20.2d, v20.2s, v0.s[0]
+        rshrn           v17.2s, v17.2d, #14     // t13a
+        rshrn           v18.2s, v18.2d, #14     // t10a
+        rshrn           v19.2s, v19.2d, #14     // t12
+        rshrn           v20.2s, v20.2d, #14     // t11
+
+        trn1            v21.2s, v6.2s,  v16.2s  // col {t15,  t14a}
+        trn1            v22.2s, v17.2s, v19.2s  // col {t13a, t12}
+        trn2            v24.2s, v6.2s,  v16.2s  // row {t15,  t14a}
+        trn2            v25.2s, v17.2s, v19.2s  // row {t13a, t12}
+        ins             v21.d[1], v22.d[0]      // col[0..3]
+        ins             v24.d[1], v25.d[0]      // row[0..3]
+
+        trn1            v22.2s, v20.2s, v18.2s  // col {t11, t10a}
+        trn1            v23.2s, v7.2s,  v5.2s   // col {t9a, t8}
+        trn2            v25.2s, v20.2s, v18.2s  // row {t11, t10a}
+        trn2            v26.2s, v7.2s,  v5.2s   // row {t9a, t8}
+        ins             v22.d[1], v23.d[0]      // col[4..7]
+        ins             v25.d[1], v26.d[0]      // row[4..7]
+
+        dup             v3.4s,  v3.s[0]         // t0a
+        rev64           v23.4s, v22.4s
+        ext             v23.16b, v23.16b, v23.16b, #8
+        rev64           v26.4s, v21.4s
+        ext             v26.16b, v26.16b, v26.16b, #8
+        add             v16.4s, v3.4s,  v21.4s  // u[0..3]
+        add             v17.4s, v3.4s,  v22.4s  // u[4..7]
+        sub             v18.4s, v3.4s,  v23.4s  // u[8..11]
+        sub             v19.4s, v3.4s,  v26.4s  // u[12..15]
+
+        dsmull_h        v4,  v5,  v16, v0.s[0]
+        dsmull_h        v6,  v7,  v17, v0.s[0]
+        drshrn_h        v16, v4,  v5,  #14      // e[0..3]
+        drshrn_h        v17, v6,  v7,  #14      // e[4..7]
+        dsmull_h        v4,  v5,  v18, v0.s[0]
+        dsmull_h        v6,  v7,  v19, v0.s[0]
+        drshrn_h        v18, v4,  v5,  #14      // e[8..11]
+        drshrn_h        v19, v6,  v7,  #14      // e[12..15]
+
+        neg             v26.4s, v25.4s
+        rev64           v26.4s, v26.4s
+        ext             v26.16b, v26.16b, v26.16b, #8 // row[8..11]
+        neg             v27.4s, v24.4s
+        rev64           v27.4s, v27.4s
+        ext             v27.16b, v27.16b, v27.16b, #8 // row[12..15]
+
+        dup             v31.8h, w13
+        mov             x3,  x0
+        mov             x4,  #4
+1:
+        // Process 4 rows from v24, then rotate v24..v27
+.irp k, 0, 1, 2, 3
+        dup             v28.4s, v24.s[\k]
+        ld1             {v0.8h, v1.8h}, [x0], x1
+        add             v4.4s,  v16.4s, v28.4s
+        add             v5.4s,  v17.4s, v28.4s
+        add             v6.4s,  v18.4s, v28.4s
+        add             v7.4s,  v19.4s, v28.4s
+        srshr           v4.4s,  v4.4s,  #6
+        srshr           v5.4s,  v5.4s,  #6
+        srshr           v6.4s,  v6.4s,  #6
+        srshr           v7.4s,  v7.4s,  #6
+        uaddw           v4.4s,  v4.4s,  v0.4h
+        uaddw2          v5.4s,  v5.4s,  v0.8h
+        uaddw           v6.4s,  v6.4s,  v1.4h
+        uaddw2          v7.4s,  v7.4s,  v1.8h
+        sqxtun          v0.4h,  v4.4s
+        sqxtun2         v0.8h,  v5.4s
+        sqxtun          v1.4h,  v6.4s
+        sqxtun2         v1.8h,  v7.4s
+        umin            v0.8h,  v0.8h,  v31.8h
+        umin            v1.8h,  v1.8h,  v31.8h
+        st1             {v0.8h, v1.8h}, [x3], x1
+.endr
+        subs            x4,  x4,  #1
+        mov             v24.16b, v25.16b
+        mov             v25.16b, v26.16b
+        mov             v26.16b, v27.16b
+        b.ne            1b
+
+        ret
+endfunc
+
+function idct16_2in
+        // 2-input IDCT16: v16 = IN(0), v17 = IN(1), IN(2..15) = 0.
+        // Preserves v0..v3 and v10..v15.
+        dsmull_h        v20, v21, v16, v0.s[0]  // IN(0) * 11585
+        dsmull_h        v4,  v5,  v17, v2.s[0]  // IN(1) * 1606
+        dsmull_h        v6,  v7,  v17, v2.s[1]  // IN(1) * 16305
+        drshrn_h        v28, v20, v21, #14      // even
+        drshrn_h        v4,  v4,  v5,  #14      // t8
+        drshrn_h        v5,  v6,  v7,  #14      // t15
+
+        dmbutterfly_l   v18, v19, v30, v31, v5, v4, v0.s[2], v0.s[3]
+        drshrn_h        v6,  v18, v19, #14      // t9a
+        drshrn_h        v7,  v30, v31, #14      // t14a
+
+        dmbutterfly0    v8,  v9,  v7,  v6,  v18, v19, v20, v21, v30, v31 // t13a, t10a
+        dmbutterfly0    v19, v27, v5,  v4,  v18, v20, v21, v22, v30, v31 // t12,  t11
+
+        butterfly_4s    v16, v31, v28, v5       // out[0], out[15]
+        butterfly_4s    v17, v30, v28, v7       // out[1], out[14]
+        butterfly_4s    v18, v29, v28, v8       // out[2], out[13]
+        butterfly_4s    v20, v27, v28, v27      // out[4], out[11]
+        butterfly_4s    v21, v26, v28, v9       // out[5], out[10]
+        butterfly_4s    v22, v25, v28, v6       // out[6], out[9]
+        butterfly_4s    v23, v24, v28, v4       // out[7], out[8]
+        add             v5.4s,  v28.4s, v19.4s
+        sub             v28.4s, v28.4s, v19.4s  // out[12]
+        mov             v19.16b, v5.16b         // out[3]
         ret
 endfunc
 
@@ -1115,6 +1396,8 @@ function vp9_\txfm1\()_\txfm2\()_16x16_add_16_neon
 .ifc \txfm1\()_\txfm2,idct_idct
         cmp             w3,  #1
         b.eq            idct16x16_dc_add_neon
+        cmp             w3,  #3
+        b.le            idct16x16_sub2_add_neon
 .endif
         mov             x15, x30
         // iadst16 requires clobbering v8-v15, idct16 only clobbers v8-v9.
@@ -1448,6 +1731,453 @@ function idct32x32_dc_add_neon
         b.ne            1b
 
         ret
+endfunc
+
+function idct32x32_sub2_add_neon
+        movrel          x4,  idct_coeffs
+        ldr             q0,  [x4], #32
+        ld1             {v2.4h}, [x4]           // {804, 16364, 12140, 11003}
+        sxtl2           v1.4s,  v0.8h           // {3196, 16069, 13623, 9102}
+        sxtl            v0.4s,  v0.4h           // {11585, 0, 6270, 15137}
+        sxtl            v2.4s,  v2.4h           // {804, 16364, ...}
+
+        ldr             d3,  [x2]               // {c00, c01}
+        ldr             s4,  [x2, #128]         // {c10}
+        str             xzr, [x2]
+        str             wzr, [x2, #128]
+
+        smull           v3.2d,  v3.2s,  v0.s[0]
+        rshrn           v3.2s,  v3.2d,  #14     // {t0a, d1}
+        ins             v4.s[1], v3.s[1]        // {c10, d1}
+
+        smull           v5.2d,  v4.2s,  v2.s[0] // * 804
+        smull           v6.2d,  v4.2s,  v2.s[1] // * 16364
+        rshrn           v5.2s,  v5.2d,  #14     // t16
+        rshrn           v6.2s,  v6.2d,  #14     // t31
+
+        smull           v7.2d,  v6.2s,  v1.s[0] // t31 * 3196
+        smull           v16.2d, v6.2s,  v1.s[1] // t31 * 16069
+        smlsl           v7.2d,  v5.2s,  v1.s[1] // - t16 * 16069
+        smlal           v16.2d, v5.2s,  v1.s[0] // + t16 * 3196
+        rshrn           v7.2s,  v7.2d,  #14     // t17a
+        rshrn           v16.2s, v16.2d, #14     // t30a
+
+        ins             v6.d[1], v16.d[0]       // {t31_c, t31_r, t30a_c, t30a_r}
+        ins             v5.d[1], v7.d[0]        // {t16_c, t16_r, t17a_c, t17a_r}
+
+        dmbutterfly_l   v16, v17, v18, v19, v6, v5, v0.s[2], v0.s[3]
+        drshrn_h        v20, v16, v17, #14      // {t19_c, t19_r, t18a_c, t18a_r}
+        drshrn_h        v21, v18, v19, #14      // {t28_c, t28_r, t29a_c, t29a_r}
+        ext             v20.16b, v20.16b, v20.16b, #8 // {t18a_c, t18a_r, t19_c, t19_r}
+        ext             v21.16b, v21.16b, v21.16b, #8 // {t29a_c, t29a_r, t28_c, t28_r}
+
+        uzp1            v24.4s, v6.4s,  v21.4s  // A_col = {t31_c, t30a_c, t29a_c, t28_c}
+        uzp2            v28.4s, v6.4s,  v21.4s  // A_row = {t31_r, t30a_r, t29a_r, t28_r}
+        uzp1            v25.4s, v5.4s,  v20.4s  // B_col = {t16_c, t17a_c, t18a_c, t19_c}
+        uzp2            v29.4s, v5.4s,  v20.4s  // B_row = {t16_r, t17a_r, t18a_r, t19_r}
+
+        dmbutterfly0    v26, v27, v24, v25, v4, v5, v6, v7, v16, v17
+        dmbutterfly0    v30, v31, v28, v29, v4, v5, v6, v7, v16, v17
+
+        dup             v3.4s,  v3.s[0]         // t0a
+        // u[16..31] before reversing v25, v26:
+        sub             v20.4s, v3.4s,  v25.4s  // u[16..19] = t0a - B_col
+        sub             v22.4s, v3.4s,  v26.4s  // u[24..27] = t0a - R14((A+B)*11585)
+        rev64           v4.4s,  v27.4s
+        ext             v4.16b, v4.16b, v4.16b, #8
+        rev64           v5.4s,  v24.4s
+        ext             v5.16b, v5.16b, v5.16b, #8
+        sub             v21.4s, v3.4s,  v4.4s   // u[20..23] = t0a - rev(odd_col[8..11])
+        sub             v23.4s, v3.4s,  v5.4s   // u[28..31] = t0a - rev(A_col)
+
+        rev64           v26.4s, v26.4s
+        ext             v26.16b, v26.16b, v26.16b, #8 // odd_col[4..7]
+        rev64           v25.4s, v25.4s
+        ext             v25.16b, v25.16b, v25.16b, #8 // odd_col[12..15]
+        add             v16.4s, v3.4s,  v24.4s  // u[0..3]
+        add             v17.4s, v3.4s,  v26.4s  // u[4..7]
+        add             v18.4s, v3.4s,  v27.4s  // u[8..11]
+        add             v19.4s, v3.4s,  v25.4s  // u[12..15]
+
+        // e[0..31] = R14(u[0..31] * 11585)
+.irp r, 16, 17, 18, 19, 20, 21, 22, 23
+        dsmull_h        v4,  v5,  v\r, v0.s[0]
+        drshrn_h        v\r, v4,  v5,  #14
+.endr
+
+        // Pack odd_row[0..15] into v24..v27
+        mov             v24.16b, v28.16b        // odd_row[0..3]  = A_row
+        rev64           v25.4s,  v30.4s
+        ext             v25.16b, v25.16b, v25.16b, #8 // odd_row[4..7]
+        mov             v26.16b, v31.16b        // odd_row[8..11]
+        rev64           v27.4s,  v29.4s
+        ext             v27.16b, v27.16b, v27.16b, #8 // odd_row[12..15]
+
+        dup             v31.8h, w13
+        mov             x3,  x0
+        sub             x4,  x1,  #32
+        mov             x6,  #2
+1:
+        mov             x5,  #4
+2:
+.irp k, 0, 1, 2, 3
+        dup             v28.4s, v24.s[\k]
+        ld1             {v0.8h, v1.8h}, [x0], #32
+        add             v4.4s,  v16.4s, v28.4s
+        add             v5.4s,  v17.4s, v28.4s
+        add             v6.4s,  v18.4s, v28.4s
+        add             v7.4s,  v19.4s, v28.4s
+        ld1             {v2.8h, v3.8h}, [x0], x4
+        srshr           v4.4s,  v4.4s,  #6
+        srshr           v5.4s,  v5.4s,  #6
+        srshr           v6.4s,  v6.4s,  #6
+        srshr           v7.4s,  v7.4s,  #6
+        uaddw           v4.4s,  v4.4s,  v0.4h
+        uaddw2          v5.4s,  v5.4s,  v0.8h
+        uaddw           v6.4s,  v6.4s,  v1.4h
+        uaddw2          v7.4s,  v7.4s,  v1.8h
+        sqxtun          v0.4h,  v4.4s
+        sqxtun2         v0.8h,  v5.4s
+        sqxtun          v1.4h,  v6.4s
+        sqxtun2         v1.8h,  v7.4s
+        umin            v0.8h,  v0.8h,  v31.8h
+        umin            v1.8h,  v1.8h,  v31.8h
+        st1             {v0.8h, v1.8h}, [x3], #32
+        add             v4.4s,  v20.4s, v28.4s
+        add             v5.4s,  v21.4s, v28.4s
+        add             v6.4s,  v22.4s, v28.4s
+        add             v7.4s,  v23.4s, v28.4s
+        srshr           v4.4s,  v4.4s,  #6
+        srshr           v5.4s,  v5.4s,  #6
+        srshr           v6.4s,  v6.4s,  #6
+        srshr           v7.4s,  v7.4s,  #6
+        uaddw           v4.4s,  v4.4s,  v2.4h
+        uaddw2          v5.4s,  v5.4s,  v2.8h
+        uaddw           v6.4s,  v6.4s,  v3.4h
+        uaddw2          v7.4s,  v7.4s,  v3.8h
+        sqxtun          v2.4h,  v4.4s
+        sqxtun2         v2.8h,  v5.4s
+        sqxtun          v3.4h,  v6.4s
+        sqxtun2         v3.8h,  v7.4s
+        umin            v2.8h,  v2.8h,  v31.8h
+        umin            v3.8h,  v3.8h,  v31.8h
+        st1             {v2.8h, v3.8h}, [x3], x4
+.endr
+        // Rotate v24..v27 so all 4 stay preserved for pass 2 reversal
+        mov             v28.16b, v24.16b
+        mov             v24.16b, v25.16b
+        mov             v25.16b, v26.16b
+        mov             v26.16b, v27.16b
+        mov             v27.16b, v28.16b
+        subs            x5,  x5,  #1
+        b.ne            2b
+
+        subs            x6,  x6,  #1
+        b.eq            3f
+
+        // Negate and reverse v24..v27 for rows 16..31
+        neg             v28.4s, v27.4s
+        neg             v29.4s, v26.4s
+        neg             v30.4s, v25.4s
+        neg             v27.4s, v24.4s
+        rev64           v24.4s, v28.4s
+        ext             v24.16b, v24.16b, v24.16b, #8
+        rev64           v25.4s, v29.4s
+        ext             v25.16b, v25.16b, v25.16b, #8
+        rev64           v26.4s, v30.4s
+        ext             v26.16b, v26.16b, v26.16b, #8
+        rev64           v27.4s, v27.4s
+        ext             v27.16b, v27.16b, v27.16b, #8
+        b               1b
+3:
+        ret
+endfunc
+
+function idct32_odd_2in
+        // 2-input odd IDCT32: v16 = IN(1), v17 = IN(3), IN(5..31) = 0.
+        dsmull_h        v4,  v5,  v16, v10.s[0] // * 804
+        dsmull_h        v30, v31, v16, v10.s[1] // * 16364
+        dsmull_h        v22, v23, v17, v13.s[2] // * 16207
+        dsmull_h        v7,  v6,  v17, v13.s[3] // * 2404
+        neg             v7.2d,  v7.2d
+        neg             v6.2d,  v6.2d
+        drshrn_h        v4,  v4,  v5,  #14      // t16
+        drshrn_h        v29, v30, v31, #14      // t31
+        drshrn_h        v28, v22, v23, #14      // t24
+        drshrn_h        v7,  v7,  v6,  #14      // t23
+
+        dmbutterfly_l   v16, v17, v18, v19, v29, v4, v1.s[0], v1.s[1]
+        drshrn_h        v23, v16, v17, #14      // t17a
+        drshrn_h        v24, v18, v19, #14      // t30a
+        dmbutterfly_l   v16, v17, v18, v19, v28, v7, v1.s[2], v1.s[3]
+        drshrn_h        v25, v16, v17, #14      // t25a
+        neg             v18.2d, v18.2d
+        neg             v19.2d, v19.2d
+        drshrn_h        v22, v18, v19, #14      // t22a
+
+        mov             v16.16b, v4.16b
+        mov             v5.16b,  v4.16b
+        mov             v17.16b, v23.16b
+        mov             v20.16b, v23.16b
+        mov             v18.16b, v7.16b
+        mov             v6.16b,  v7.16b
+        mov             v19.16b, v22.16b
+        mov             v21.16b, v22.16b
+        mov             v4.16b,  v28.16b
+        mov             v23.16b, v25.16b
+        mov             v26.16b, v25.16b
+        mov             v7.16b,  v29.16b
+        mov             v8.16b,  v29.16b
+        mov             v22.16b, v24.16b
+        mov             v27.16b, v24.16b
+
+        dmbutterfly     v27, v20, v0.s[2], v0.s[3], v24, v25, v30, v31        // v27 = t18a, v20 = t29a
+        dmbutterfly     v8,  v5,  v0.s[2], v0.s[3], v24, v25, v30, v31        // v8  = t19,  v5  = t28
+        dmbutterfly     v28, v6,  v0.s[2], v0.s[3], v24, v25, v30, v31, neg=1 // v28 = t27,  v6  = t20
+        dmbutterfly     v26, v21, v0.s[2], v0.s[3], v24, v25, v30, v31, neg=1 // v26 = t26a, v21 = t21a
+
+        butterfly_4s    v31, v24, v7,  v4
+        butterfly_4s    v30, v25, v22, v23
+        butterfly_4s_r  v23, v16, v16, v18
+        butterfly_4s_r  v22, v17, v17, v19
+        butterfly_4s    v18, v21, v27, v21
+        butterfly_4s_r  v27, v28, v5,  v28
+        butterfly_4s    v29, v26, v20, v26
+        butterfly_4s    v19, v20, v8,  v6
+
+        dmbutterfly0    v27, v20, v27, v20, v4, v5, v6, v7, v8, v9
+        dmbutterfly0    v26, v21, v26, v21, v4, v5, v6, v7, v8, v9
+        dmbutterfly0    v25, v22, v25, v22, v4, v5, v6, v7, v8, v9
+        dmbutterfly0    v24, v23, v24, v23, v4, v5, v6, v7, v8, v9
+        ret
+endfunc
+
+function idct32_1d_4x32_pass2_sub4_neon
+        // x0 = dst, x1 = dst stride, x2 = src (4x32 pass1 buf), x8 = 256-byte scratch
+        mov             x14, x30
+
+        ld1             {v16.4s}, [x2]
+        add             x3,  x2,  #256
+        ld1             {v17.4s}, [x3]
+        bl              idct16_2in
+
+        st1             {v16.4s, v17.4s, v18.4s, v19.4s}, [x8], #64
+        st1             {v20.4s, v21.4s, v22.4s, v23.4s}, [x8], #64
+        st1             {v24.4s, v25.4s, v26.4s, v27.4s}, [x8], #64
+        st1             {v28.4s, v29.4s, v30.4s, v31.4s}, [x8], #64
+        sub             x8,  x8,  #256
+
+        add             x3,  x2,  #128
+        ld1             {v16.4s}, [x3]
+        add             x3,  x3,  #256
+        ld1             {v17.4s}, [x3]
+        bl              idct32_odd_2in
+
+.macro load_acc_store_s4 a, b, c, d, neg=0
+.if \neg == 0
+        ld1             {v4.4s, v5.4s, v6.4s, v7.4s}, [x8], #64
+        add             v4.4s, v4.4s, \a
+        add             v5.4s, v5.4s, \b
+        add             v6.4s, v6.4s, \c
+        add             v7.4s, v7.4s, \d
+        ld1             {v8.4h},   [x0], x1
+        ld1             {v8.d}[1], [x0], x1
+        srshr           v4.4s, v4.4s, #6
+        ld1             {v9.4h},   [x0], x1
+        srshr           v5.4s, v5.4s, #6
+        uaddw           v4.4s, v4.4s, v8.4h
+        ld1             {v9.d}[1], [x0], x1
+        srshr           v6.4s, v6.4s, #6
+        uaddw2          v5.4s, v5.4s, v8.8h
+        srshr           v7.4s, v7.4s, #6
+        sub             x0,  x0,  x1, lsl #2
+        uaddw           v6.4s, v6.4s, v9.4h
+        sqxtun          v4.4h, v4.4s
+        uaddw2          v7.4s, v7.4s, v9.8h
+        sqxtun2         v4.8h, v5.4s
+        umin            v4.8h, v4.8h, v15.8h
+        st1             {v4.4h},   [x0], x1
+        sqxtun          v5.4h, v6.4s
+        st1             {v4.d}[1], [x0], x1
+        sqxtun2         v5.8h, v7.4s
+        umin            v5.8h, v5.8h, v15.8h
+        st1             {v5.4h},   [x0], x1
+        st1             {v5.d}[1], [x0], x1
+.else
+        sub             x8,  x8,  #64
+        ld1             {v4.4s, v5.4s, v6.4s, v7.4s}, [x8]
+        sub             v7.4s, v7.4s, \a
+        sub             v6.4s, v6.4s, \b
+        sub             v5.4s, v5.4s, \c
+        sub             v4.4s, v4.4s, \d
+        ld1             {v8.4h},   [x0], x1
+        ld1             {v8.d}[1], [x0], x1
+        srshr           v7.4s, v7.4s, #6
+        ld1             {v9.4h},   [x0], x1
+        srshr           v6.4s, v6.4s, #6
+        uaddw           v7.4s, v7.4s, v8.4h
+        ld1             {v9.d}[1], [x0], x1
+        srshr           v5.4s, v5.4s, #6
+        uaddw2          v6.4s, v6.4s, v8.8h
+        srshr           v4.4s, v4.4s, #6
+        sub             x0,  x0,  x1, lsl #2
+        uaddw           v5.4s, v5.4s, v9.4h
+        sqxtun          v7.4h, v7.4s
+        uaddw2          v4.4s, v4.4s, v9.8h
+        sqxtun2         v7.8h, v6.4s
+        umin            v7.8h, v7.8h, v15.8h
+        st1             {v7.4h},   [x0], x1
+        sqxtun          v5.4h, v5.4s
+        st1             {v7.d}[1], [x0], x1
+        sqxtun2         v5.8h, v4.4s
+        umin            v5.8h, v5.8h, v15.8h
+        st1             {v5.4h},   [x0], x1
+        st1             {v5.d}[1], [x0], x1
+.endif
+.endm
+        load_acc_store_s4 v31.4s, v30.4s, v29.4s, v28.4s
+        load_acc_store_s4 v27.4s, v26.4s, v25.4s, v24.4s
+        load_acc_store_s4 v23.4s, v22.4s, v21.4s, v20.4s
+        load_acc_store_s4 v19.4s, v18.4s, v17.4s, v16.4s
+        load_acc_store_s4 v16.4s, v17.4s, v18.4s, v19.4s, 1
+        load_acc_store_s4 v20.4s, v21.4s, v22.4s, v23.4s, 1
+        load_acc_store_s4 v24.4s, v25.4s, v26.4s, v27.4s, 1
+        load_acc_store_s4 v28.4s, v29.4s, v30.4s, v31.4s, 1
+.purgem load_acc_store_s4
+        ret             x14
+endfunc
+
+function idct32x32_sub4_add_16_neon
+        mov             x15, x30
+        stp             d8,  d9,  [sp, #-0x10]!
+        stp             d10, d11, [sp, #-0x10]!
+        stp             d12, d13, [sp, #-0x10]!
+        stp             d14, d15, [sp, #-0x10]!
+
+        sub             sp,  sp,  #768
+
+        mov             x4,  x0
+        mov             x5,  x1
+        mov             x6,  x2
+
+        movrel          x10, idct_coeffs
+        ld1             {v0.8h,v1.8h},   [x10], #32
+        sxtl            v2.4s,  v1.4h
+        sxtl2           v3.4s,  v1.8h
+        sxtl2           v1.4s,  v0.8h
+        sxtl            v0.4s,  v0.4h
+        ld1             {v10.8h,v11.8h}, [x10]
+        sxtl            v12.4s, v11.4h
+        sxtl2           v13.4s, v11.8h
+        sxtl2           v11.4s, v10.8h
+        sxtl            v10.4s, v10.4h
+        dup             v15.8h, w13
+
+        // Pass 1: single 4-col strip, only rows 0, 1, 2 can be non-zero for eob <= 9
+        movi            v4.4s, #0
+        ld1             {v16.4s}, [x6]
+        st1             {v4.4s},  [x6]
+        add             x2,  x6,  #256
+        ld1             {v17.4s}, [x2]
+        st1             {v4.4s},  [x2]
+        bl              idct16_2in
+
+        transpose_4x4s  v16, v17, v18, v19, v4, v5, v6, v7
+        transpose_4x4s  v20, v21, v22, v23, v4, v5, v6, v7
+        transpose_4x4s  v24, v25, v26, v27, v4, v5, v6, v7
+        transpose_4x4s  v28, v29, v30, v31, v4, v5, v6, v7
+
+        mov             x0,  sp
+.macro store_rev_s4 a, b, c, d
+        rev64           v7.4s, \d
+        st1             {\a},  [x0], #16
+        ext             v7.16b, v7.16b, v7.16b, #8
+        st1             {\b},  [x0], #16
+        rev64           v6.4s, \c
+        st1             {\c},  [x0], #16
+        ext             v6.16b, v6.16b, v6.16b, #8
+        st1             {\d},  [x0], #16
+        rev64           v5.4s, \b
+        st1             {v7.4s}, [x0], #16
+        ext             v5.16b, v5.16b, v5.16b, #8
+        st1             {v6.4s}, [x0], #16
+        rev64           v4.4s, \a
+        st1             {v5.4s}, [x0], #16
+        ext             v4.16b, v4.16b, v4.16b, #8
+        st1             {v4.4s}, [x0], #16
+.endm
+        store_rev_s4    v16.4s, v20.4s, v24.4s, v28.4s
+        store_rev_s4    v17.4s, v21.4s, v25.4s, v29.4s
+        store_rev_s4    v18.4s, v22.4s, v26.4s, v30.4s
+        store_rev_s4    v19.4s, v23.4s, v27.4s, v31.4s
+.purgem store_rev_s4
+
+        movi            v17.4s, #0
+        add             x2,  x6,  #128
+        ld1             {v16.4s}, [x2]
+        st1             {v17.4s}, [x2]
+        bl              idct32_odd_2in
+
+        transpose_4x4s  v31, v30, v29, v28, v4, v5, v6, v7
+        transpose_4x4s  v27, v26, v25, v24, v4, v5, v6, v7
+        transpose_4x4s  v23, v22, v21, v20, v4, v5, v6, v7
+        transpose_4x4s  v19, v18, v17, v16, v4, v5, v6, v7
+
+        mov             x0,  sp
+.macro acc_rev_s4 a, b, c, d, a16b, b16b
+        ld1             {v4.4s}, [x0]
+        rev64           v9.4s, \d
+        add             v4.4s, v4.4s, \a
+        st1             {v4.4s}, [x0], #16
+        rev64           v8.4s, \c
+        ld1             {v4.4s}, [x0]
+        ext             v9.16b, v9.16b, v9.16b, #8
+        add             v4.4s, v4.4s, \b
+        st1             {v4.4s}, [x0], #16
+        ext             v8.16b, v8.16b, v8.16b, #8
+        ld1             {v4.4s}, [x0]
+        rev64           \b, \b
+        add             v4.4s, v4.4s, \c
+        st1             {v4.4s}, [x0], #16
+        rev64           \a, \a
+        ld1             {v4.4s}, [x0]
+        ext             \b16b, \b16b, \b16b, #8
+        add             v4.4s, v4.4s, \d
+        st1             {v4.4s}, [x0], #16
+        ext             \a16b, \a16b, \a16b, #8
+        ld1             {v4.4s}, [x0]
+        sub             v4.4s, v4.4s, v9.4s
+        st1             {v4.4s}, [x0], #16
+        ld1             {v4.4s}, [x0]
+        sub             v4.4s, v4.4s, v8.4s
+        st1             {v4.4s}, [x0], #16
+        ld1             {v4.4s}, [x0]
+        sub             v4.4s, v4.4s, \b
+        st1             {v4.4s}, [x0], #16
+        ld1             {v4.4s}, [x0]
+        sub             v4.4s, v4.4s, \a
+        st1             {v4.4s}, [x0], #16
+.endm
+        acc_rev_s4      v31.4s, v27.4s, v23.4s, v19.4s, v31.16b, v27.16b
+        acc_rev_s4      v30.4s, v26.4s, v22.4s, v18.4s, v30.16b, v26.16b
+        acc_rev_s4      v29.4s, v25.4s, v21.4s, v17.4s, v29.16b, v25.16b
+        acc_rev_s4      v28.4s, v24.4s, v20.4s, v16.4s, v28.16b, v24.16b
+.purgem acc_rev_s4
+
+        add             x8,  sp,  #512
+.irp i, 0, 4, 8, 12, 16, 20, 24, 28
+        add             x0,  x4,  #(\i*2)
+        mov             x1,  x5
+        add             x2,  sp,  #(\i*4)
+        bl              idct32_1d_4x32_pass2_sub4_neon
+.endr
+
+        add             sp,  sp,  #768
+        ldp             d14, d15, [sp], 0x10
+        ldp             d12, d13, [sp], 0x10
+        ldp             d10, d11, [sp], 0x10
+        ldp             d8,  d9,  [sp], 0x10
+        ret             x15
 endfunc
 
 .macro idct32_end
@@ -1864,6 +2594,10 @@ endconst
 function vp9_idct_idct_32x32_add_16_neon
         cmp             w3,  #1
         b.eq            idct32x32_dc_add_neon
+        cmp             w3,  #3
+        b.le            idct32x32_sub2_add_neon
+        cmp             w3,  #9
+        b.le            idct32x32_sub4_add_16_neon
 
         movrel          x10, idct_coeffs
 

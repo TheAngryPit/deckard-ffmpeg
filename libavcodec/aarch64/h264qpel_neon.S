@@ -1529,3 +1529,630 @@ endfunc
 
         h264_qpel10_hd_all put
         h264_qpel10_hd_all avg
+
+/* ============================================================================
+ * 8-bit & 10-bit H.264 4x4 QPel Kernels (qpel4, mc00..mc33, put & avg)
+ * Zero-stack, zero-overread, 4-row unrolled direct tap loads!
+ * ============================================================================ */
+
+/* --- 8-bit qpel4 --- */
+
+.macro  store4          type, v, tmp
+  .ifc \type, avg
+        ldr             s\tmp, [x0]
+        urhadd          v\v\().8b, v\v\().8b, v\tmp\().8b
+  .endif
+        str             s\v, [x0]
+        add             x0, x0, x2
+.endm
+
+.macro  hfilt4_ld_u16   base, dst, t0, t1, t2, save_off=-1, save_reg=0
+        ldr             s\t0, [\base]
+        ldur            s\t1, [\base, #5]
+        uaddl           v\dst\().8h, v\t0\().8b, v\t1\().8b
+  .if \save_off == 2
+        ldur            s\save_reg, [\base, #2]
+        ldur            s\t0, [\base, #3]
+        uaddl           v\t2\().8h, v\save_reg\().8b, v\t0\().8b
+  .elseif \save_off == 3
+        ldur            s\t0, [\base, #2]
+        ldur            s\save_reg, [\base, #3]
+        uaddl           v\t2\().8h, v\t0\().8b, v\save_reg\().8b
+  .else
+        ldur            s\t0, [\base, #2]
+        ldur            s\t1, [\base, #3]
+        uaddl           v\t2\().8h, v\t0\().8b, v\t1\().8b
+  .endif
+        ldur            s\t0, [\base, #1]
+        ldur            s\t1, [\base, #4]
+        mla             v\dst\().4h, v\t2\().4h, v7.h[1]
+        uaddl           v\t0\().8h, v\t0\().8b, v\t1\().8b
+        mls             v\dst\().4h, v\t0\().4h, v7.h[0]
+.endm
+
+.macro  vfilt4_u8       dst, r0, r1, r2, r3, r4, r5, t0, t1
+        uaddl           v\dst\().8h, v\r0\().8b, v\r5\().8b
+        uaddl           v\t0\().8h,  v\r2\().8b, v\r3\().8b
+        uaddl           v\t1\().8h,  v\r1\().8b, v\r4\().8b
+        mla             v\dst\().4h, v\t0\().4h, v7.h[1]
+        mls             v\dst\().4h, v\t1\().4h, v7.h[0]
+        sqrshrun        v\dst\().8b, v\dst\().8h, #5
+.endm
+
+.macro  hvfilt4_s16     dst, r0, r1, r2, r3, r4, r5, a0, p0, p1
+        add             v\p0\().4h, v\r2\().4h, v\r3\().4h
+        add             v\p1\().4h, v\r1\().4h, v\r4\().4h
+        saddl           v\a0\().4s, v\r0\().4h, v\r5\().4h
+        smlal           v\a0\().4s, v\p0\().4h, v7.h[1]
+        smlsl           v\a0\().4s, v\p1\().4h, v7.h[0]
+        rshrn           v\a0\().4h, v\a0\().4s, #10
+        sqxtun          v\dst\().8b, v\a0\().8h
+.endm
+
+.macro  qpel4_mc00_func type
+function ff_\type\()_h264_qpel4_mc00_neon, export=1
+        add             x3, x1, x2, lsl #1
+        ldr             s0, [x1]
+        ldr             s1, [x1, x2]
+        ldr             s2, [x3]
+        ldr             s3, [x3, x2]
+        add             x4, x0, x2, lsl #1
+  .ifc \type, avg
+        ldr             s4, [x0]
+        ldr             s5, [x0, x2]
+        ldr             s6, [x4]
+        ldr             s7, [x4, x2]
+        urhadd          v0.8b, v0.8b, v4.8b
+        urhadd          v1.8b, v1.8b, v5.8b
+        urhadd          v2.8b, v2.8b, v6.8b
+        urhadd          v3.8b, v3.8b, v7.8b
+  .endif
+        str             s0, [x0]
+        str             s1, [x0, x2]
+        str             s2, [x4]
+        str             s3, [x4, x2]
+        ret
+endfunc
+.endm
+
+.macro  qpel4_h_pair    type, l2_off, advance=1
+        hfilt4_ld_u16   x1, 20, 0, 1, 2, \l2_off, 16
+        hfilt4_ld_u16   x5, 22, 3, 4, 5, \l2_off, 17
+  .if \advance
+        add             x1, x1, x2, lsl #1
+        add             x5, x5, x2, lsl #1
+  .endif
+        sqrshrun        v20.8b, v20.8h, #5
+        sqrshrun        v22.8b, v22.8h, #5
+  .if \l2_off >= 0
+        urhadd          v20.8b, v20.8b, v16.8b
+        urhadd          v22.8b, v22.8b, v17.8b
+  .endif
+        store4          \type, 20, 24
+        store4          \type, 22, 25
+.endm
+
+.macro  qpel4_h_func    type, name, l2_off
+function ff_\type\()_h264_qpel4_\name\()_neon, export=1
+        qpel8_const     w3
+        sub             x1, x1, #2
+        add             x5, x1, x2
+        qpel4_h_pair    \type, \l2_off, 1
+        qpel4_h_pair    \type, \l2_off, 0
+        ret
+endfunc
+.endm
+
+.macro  qpel4_v_step    type, l2_idx, rnew, r0, r1, r2, r3, r4, r5
+        ldr             s\rnew, [x1]
+        add             x1, x1, x2
+        vfilt4_u8       25, \r0, \r1, \r2, \r3, \r4, \r5, 28, 29
+  .if \l2_idx == 2
+        urhadd          v25.8b, v25.8b, v\r2\().8b
+  .elseif \l2_idx == 3
+        urhadd          v25.8b, v25.8b, v\r3\().8b
+  .endif
+        store4          \type, 25, 28
+.endm
+
+.macro  qpel4_v_func    type, name, l2_idx
+function ff_\type\()_h264_qpel4_\name\()_neon, export=1
+        qpel8_const     w3
+        sub             x1, x1, x2, lsl #1
+        ldr             s16, [x1]
+        add             x1, x1, x2
+        ldr             s17, [x1]
+        add             x1, x1, x2
+        ldr             s18, [x1]
+        add             x1, x1, x2
+        ldr             s19, [x1]
+        add             x1, x1, x2
+        ldr             s20, [x1]
+        add             x1, x1, x2
+        qpel4_v_step    \type, \l2_idx, 21, 16, 17, 18, 19, 20, 21
+        qpel4_v_step    \type, \l2_idx, 16, 17, 18, 19, 20, 21, 16
+        qpel4_v_step    \type, \l2_idx, 17, 18, 19, 20, 21, 16, 17
+        qpel4_v_step    \type, \l2_idx, 18, 19, 20, 21, 16, 17, 18
+        ret
+endfunc
+.endm
+
+.macro  qpel4_hv_hrow   r
+        hfilt4_ld_u16   x1, \r, 28, 29, 30
+        add             x1, x1, x2
+.endm
+
+.macro  qpel4_hv_step   type, h_idx, rnew, r0, r1, r2, r3, r4, r5
+        qpel4_hv_hrow   \rnew
+        hvfilt4_s16     25, \r0, \r1, \r2, \r3, \r4, \r5, 26, 28, 29
+  .if \h_idx == 2
+        sqrshrun        v27.8b, v\r2\().8h, #5
+        urhadd          v25.8b, v25.8b, v27.8b
+  .elseif \h_idx == 3
+        sqrshrun        v27.8b, v\r3\().8h, #5
+        urhadd          v25.8b, v25.8b, v27.8b
+  .endif
+        store4          \type, 25, 28
+.endm
+
+.macro  qpel4_hv_func   type, name, h_idx
+function ff_\type\()_h264_qpel4_\name\()_neon, export=1
+        qpel8_const     w3
+        sub             x1, x1, x2, lsl #1
+        sub             x1, x1, #2
+        qpel4_hv_hrow   16
+        qpel4_hv_hrow   17
+        qpel4_hv_hrow   18
+        qpel4_hv_hrow   19
+        qpel4_hv_hrow   20
+        qpel4_hv_step   \type, \h_idx, 21, 16, 17, 18, 19, 20, 21
+        qpel4_hv_step   \type, \h_idx, 16, 17, 18, 19, 20, 21, 16
+        qpel4_hv_step   \type, \h_idx, 17, 18, 19, 20, 21, 16, 17
+        qpel4_hv_step   \type, \h_idx, 18, 19, 20, 21, 16, 17, 18
+        ret
+endfunc
+.endm
+
+.macro  qpel4_hvv_hrow  r, sreg, v_off
+        hfilt4_ld_u16   x1, \r, 28, 29, 30, \v_off, \sreg
+        add             x1, x1, x2
+.endm
+
+.macro  qpel4_hvv_step  type, v_off, rnew, snew, r0, s0, r1, s1, r2, s2, r3, s3, r4, s4, r5, s5
+        qpel4_hvv_hrow  \rnew, \snew, \v_off
+        hvfilt4_s16     25, \r0, \r1, \r2, \r3, \r4, \r5, 26, 28, 29
+        vfilt4_u8       27, \s0, \s1, \s2, \s3, \s4, \s5, 28, 29
+        urhadd          v25.8b, v25.8b, v27.8b
+        store4          \type, 25, 28
+.endm
+
+.macro  qpel4_hvv_func  type, name, v_off
+function ff_\type\()_h264_qpel4_\name\()_neon, export=1
+        qpel8_const     w3
+        sub             x1, x1, x2, lsl #1
+        sub             x1, x1, #2
+        qpel4_hvv_hrow  16, 0, \v_off
+        qpel4_hvv_hrow  17, 1, \v_off
+        qpel4_hvv_hrow  18, 2, \v_off
+        qpel4_hvv_hrow  19, 3, \v_off
+        qpel4_hvv_hrow  20, 4, \v_off
+        qpel4_hvv_step  \type, \v_off, 21, 5, 16, 0, 17, 1, 18, 2, 19, 3, 20, 4, 21, 5
+        qpel4_hvv_step  \type, \v_off, 16, 0, 17, 1, 18, 2, 19, 3, 20, 4, 21, 5, 16, 0
+        qpel4_hvv_step  \type, \v_off, 17, 1, 18, 2, 19, 3, 20, 4, 21, 5, 16, 0, 17, 1
+        qpel4_hvv_step  \type, \v_off, 18, 2, 19, 3, 20, 4, 21, 5, 16, 0, 17, 1, 18, 2
+        ret
+endfunc
+.endm
+
+.macro  qpel4_diag_step type, rnew, r0, r1, r2, r3, r4, r5
+        ldr             s\rnew, [x1]
+        add             x1, x1, x2
+        vfilt4_u8       25, \r0, \r1, \r2, \r3, \r4, \r5, 28, 29
+        hfilt4_ld_u16   x5, 26, 28, 29, 30
+        add             x5, x5, x2
+        sqrshrun        v26.8b, v26.8h, #5
+        urhadd          v25.8b, v25.8b, v26.8b
+        store4          \type, 25, 28
+.endm
+
+.macro  qpel4_diag_core type
+.L\type\()_qpel4_8_diag:
+        qpel8_const     w3
+        ldr             s16, [x1]
+        add             x1, x1, x2
+        ldr             s17, [x1]
+        add             x1, x1, x2
+        ldr             s18, [x1]
+        add             x1, x1, x2
+        ldr             s19, [x1]
+        add             x1, x1, x2
+        ldr             s20, [x1]
+        add             x1, x1, x2
+        qpel4_diag_step \type, 21, 16, 17, 18, 19, 20, 21
+        qpel4_diag_step \type, 16, 17, 18, 19, 20, 21, 16
+        qpel4_diag_step \type, 17, 18, 19, 20, 21, 16, 17
+        qpel4_diag_step \type, 18, 19, 20, 21, 16, 17, 18
+        ret
+
+function ff_\type\()_h264_qpel4_mc11_neon, export=1
+        sub             x5, x1, #2
+        sub             x1, x1, x2, lsl #1
+        b               .L\type\()_qpel4_8_diag
+endfunc
+
+function ff_\type\()_h264_qpel4_mc31_neon, export=1
+        sub             x5, x1, #2
+        add             x1, x1, #1
+        sub             x1, x1, x2, lsl #1
+        b               .L\type\()_qpel4_8_diag
+endfunc
+
+function ff_\type\()_h264_qpel4_mc13_neon, export=1
+        add             x5, x1, x2
+        sub             x5, x5, #2
+        sub             x1, x1, x2, lsl #1
+        b               .L\type\()_qpel4_8_diag
+endfunc
+
+function ff_\type\()_h264_qpel4_mc33_neon, export=1
+        add             x5, x1, x2
+        sub             x5, x5, #2
+        add             x1, x1, #1
+        sub             x1, x1, x2, lsl #1
+        b               .L\type\()_qpel4_8_diag
+endfunc
+.endm
+
+.macro  h264_qpel4_8_all type
+        qpel4_mc00_func \type
+        qpel4_h_func    \type, mc20, -1
+        qpel4_h_func    \type, mc10,  2
+        qpel4_h_func    \type, mc30,  3
+        qpel4_v_func    \type, mc02,  0
+        qpel4_v_func    \type, mc01,  2
+        qpel4_v_func    \type, mc03,  3
+        qpel4_hv_func   \type, mc22,  0
+        qpel4_hv_func   \type, mc21,  2
+        qpel4_hv_func   \type, mc23,  3
+        qpel4_hvv_func  \type, mc12,  2
+        qpel4_hvv_func  \type, mc32,  3
+        qpel4_diag_core \type
+.endm
+
+        h264_qpel4_8_all put
+        h264_qpel4_8_all avg
+
+/* --- 10-bit qpel4 --- */
+
+.macro  store4_10       type, v, tmp
+  .ifc \type, avg
+        ldr             d\tmp, [x0]
+        urhadd          v\v\().4h, v\v\().4h, v\tmp\().4h
+  .endif
+        st1             {v\v\().4h}, [x0], x2
+.endm
+
+.macro  hfilt4_10_ld    base, dst, t0, t1, t2, t3, save_off=-1, save_reg=0
+        ldr             d\t0, [\base]
+        ldur            d\t1, [\base, #10]
+        add             v\dst\().4h, v\t0\().4h, v\t1\().4h
+        sub             v\dst\().4h, v\dst\().4h, v7.4h
+  .if \save_off == 4
+        ldur            d\save_reg, [\base, #4]
+        ldur            d\t2, [\base, #6]
+        add             v\t2\().4h, v\save_reg\().4h, v\t2\().4h
+  .elseif \save_off == 6
+        ldur            d\t2, [\base, #4]
+        ldur            d\save_reg, [\base, #6]
+        add             v\t2\().4h, v\t2\().4h, v\save_reg\().4h
+  .else
+        ldur            d\t2, [\base, #4]
+        ldur            d\t3, [\base, #6]
+        add             v\t2\().4h, v\t2\().4h, v\t3\().4h
+  .endif
+        ldur            d\t0, [\base, #2]
+        ldur            d\t1, [\base, #8]
+        mla             v\dst\().4h, v\t2\().4h, v6.h[1]
+        add             v\t0\().4h, v\t0\().4h, v\t1\().4h
+        mls             v\dst\().4h, v\t0\().4h, v6.h[0]
+.endm
+
+.macro  hvfilt4_10_s16  dst, r0, r1, r2, r3, r4, r5
+        saddl           v\dst\().4s, v\r0\().4h, v\r5\().4h
+        smlal           v\dst\().4s, v\r2\().4h, v6.h[1]
+        smlal           v\dst\().4s, v\r3\().4h, v6.h[1]
+        smlsl           v\dst\().4s, v\r1\().4h, v6.h[0]
+        smlsl           v\dst\().4s, v\r4\().4h, v6.h[0]
+        rshrn           v\dst\().4h, v\dst\().4s, #10
+        add             v\dst\().4h, v\dst\().4h, v22.4h
+        smax            v\dst\().4h, v\dst\().4h, v24.4h
+        smin            v\dst\().4h, v\dst\().4h, v23.4h
+.endm
+
+.macro  vfilt4_10_u16   dst, s0, s1, s2, s3, s4, s5, t0, t1
+        add             v\dst\().4h, v\s0\().4h, v\s5\().4h
+        add             v\t0\().4h,  v\s2\().4h, v\s3\().4h
+        add             v\t1\().4h,  v\s1\().4h, v\s4\().4h
+        mla             v\dst\().4h, v\t0\().4h, v6.h[1]
+        mul             v\t1\().4h,  v\t1\().4h, v6.h[0]
+        uqsub           v\dst\().4h, v\dst\().4h, v\t1\().4h
+        urshr           v\dst\().4h, v\dst\().4h, #5
+        umin            v\dst\().4h, v\dst\().4h, v23.4h
+.endm
+
+.macro  hfilt4_10_u16   base, dst, t0, t1, t2, t3, save_off=-1, save_reg=0
+        ldr             d\t0, [\base]
+        ldur            d\t1, [\base, #10]
+        add             v\dst\().4h, v\t0\().4h, v\t1\().4h
+  .if \save_off == 4
+        ldur            d\save_reg, [\base, #4]
+        ldur            d\t2, [\base, #6]
+        add             v\t2\().4h, v\save_reg\().4h, v\t2\().4h
+  .elseif \save_off == 6
+        ldur            d\t2, [\base, #4]
+        ldur            d\save_reg, [\base, #6]
+        add             v\t2\().4h, v\t2\().4h, v\save_reg\().4h
+  .else
+        ldur            d\t2, [\base, #4]
+        ldur            d\t3, [\base, #6]
+        add             v\t2\().4h, v\t2\().4h, v\t3\().4h
+  .endif
+        ldur            d\t0, [\base, #2]
+        ldur            d\t1, [\base, #8]
+        mla             v\dst\().4h, v\t2\().4h, v6.h[1]
+        add             v\t0\().4h, v\t0\().4h, v\t1\().4h
+        mul             v\t0\().4h, v\t0\().4h, v6.h[0]
+        uqsub           v\dst\().4h, v\dst\().4h, v\t0\().4h
+        urshr           v\dst\().4h, v\dst\().4h, #5
+        umin            v\dst\().4h, v\dst\().4h, v23.4h
+.endm
+
+.macro  qpel4_10_mc00_func type
+function ff_\type\()_h264_qpel4_mc00_neon_10, export=1
+        add             x3, x1, x2, lsl #1
+        ldr             d0, [x1]
+        ldr             d1, [x1, x2]
+        ldr             d2, [x3]
+        ldr             d3, [x3, x2]
+        add             x4, x0, x2, lsl #1
+  .ifc \type, avg
+        ldr             d4, [x0]
+        ldr             d5, [x0, x2]
+        ldr             d6, [x4]
+        ldr             d7, [x4, x2]
+        urhadd          v0.4h, v0.4h, v4.4h
+        urhadd          v1.4h, v1.4h, v5.4h
+        urhadd          v2.4h, v2.4h, v6.4h
+        urhadd          v3.4h, v3.4h, v7.4h
+  .endif
+        str             d0, [x0]
+        str             d1, [x0, x2]
+        str             d2, [x4]
+        str             d3, [x4, x2]
+        ret
+endfunc
+.endm
+
+.macro  qpel4_10_h_pair type, l2_off, advance=1
+        hfilt4_10_u16   x1, 20, 0, 1, 2, 3, \l2_off, 16
+        hfilt4_10_u16   x5, 21, 4, 5, 7, 18, \l2_off, 17
+  .if \advance
+        add             x1, x1, x2, lsl #1
+        add             x5, x5, x2, lsl #1
+  .endif
+  .if \l2_off >= 0
+        urhadd          v20.4h, v20.4h, v16.4h
+        urhadd          v21.4h, v21.4h, v17.4h
+  .endif
+  .ifc \type, avg
+        ldr             d24, [x0]
+        ldr             d25, [x6]
+        urhadd          v20.4h, v20.4h, v24.4h
+        urhadd          v21.4h, v21.4h, v25.4h
+  .endif
+        str             d20, [x0]
+        str             d21, [x6]
+  .if \advance
+        add             x0, x0, x2, lsl #1
+        add             x6, x6, x2, lsl #1
+  .endif
+.endm
+
+.macro  qpel4_10_h_func type, name, l2_off
+function ff_\type\()_h264_qpel4_\name\()_neon_10, export=1
+        lowpass_const   w3
+        mvni            v23.4h, #0xFC, lsl #8           // 1023
+        sub             x1, x1, #4
+        add             x5, x1, x2
+        add             x6, x0, x2
+        qpel4_10_h_pair \type, \l2_off, 1
+        qpel4_10_h_pair \type, \l2_off, 0
+        ret
+endfunc
+.endm
+
+.macro  qpel4_10_v_step type, l2_idx, rnew, r0, r1, r2, r3, r4, r5
+        ldr             d\rnew, [x1]
+        add             x1, x1, x2
+        vfilt4_10_u16   25, \r0, \r1, \r2, \r3, \r4, \r5, 28, 29
+  .if \l2_idx == 2
+        urhadd          v25.4h, v25.4h, v\r2\().4h
+  .elseif \l2_idx == 3
+        urhadd          v25.4h, v25.4h, v\r3\().4h
+  .endif
+        store4_10       \type, 25, 28
+.endm
+
+.macro  qpel4_10_v_func type, name, l2_idx
+function ff_\type\()_h264_qpel4_\name\()_neon_10, export=1
+        lowpass_const   w3
+        mvni            v23.4h, #0xFC, lsl #8           // 1023
+        sub             x1, x1, x2, lsl #1
+        ldr             d16, [x1]
+        add             x1, x1, x2
+        ldr             d17, [x1]
+        add             x1, x1, x2
+        ldr             d18, [x1]
+        add             x1, x1, x2
+        ldr             d19, [x1]
+        add             x1, x1, x2
+        ldr             d20, [x1]
+        add             x1, x1, x2
+        qpel4_10_v_step \type, \l2_idx, 21, 16, 17, 18, 19, 20, 21
+        qpel4_10_v_step \type, \l2_idx, 16, 17, 18, 19, 20, 21, 16
+        qpel4_10_v_step \type, \l2_idx, 17, 18, 19, 20, 21, 16, 17
+        qpel4_10_v_step \type, \l2_idx, 18, 19, 20, 21, 16, 17, 18
+        ret
+endfunc
+.endm
+
+.macro  qpel4_10_hv_hrow r
+        hfilt4_10_ld    x1, \r, 28, 29, 30, 31
+        add             x1, x1, x2
+.endm
+
+.macro  qpel4_10_hv_step type, h_idx, rnew, r0, r1, r2, r3, r4, r5
+        qpel4_10_hv_hrow \rnew
+        hvfilt4_10_s16  25, \r0, \r1, \r2, \r3, \r4, \r5
+  .if \h_idx == 2
+        srshr           v27.4h, v\r2\().4h, #5
+        add             v27.4h, v27.4h, v22.4h
+        smax            v27.4h, v27.4h, v24.4h
+        smin            v27.4h, v27.4h, v23.4h
+        urhadd          v25.4h, v25.4h, v27.4h
+  .elseif \h_idx == 3
+        srshr           v27.4h, v\r3\().4h, #5
+        add             v27.4h, v27.4h, v22.4h
+        smax            v27.4h, v27.4h, v24.4h
+        smin            v27.4h, v27.4h, v23.4h
+        urhadd          v25.4h, v25.4h, v27.4h
+  .endif
+        store4_10       \type, 25, 28
+.endm
+
+.macro  qpel4_10_hv_func type, name, h_idx
+function ff_\type\()_h264_qpel4_\name\()_neon_10, export=1
+        qpel10_hv_const w3
+        sub             x1, x1, x2, lsl #1
+        sub             x1, x1, #4
+        qpel4_10_hv_hrow 16
+        qpel4_10_hv_hrow 17
+        qpel4_10_hv_hrow 18
+        qpel4_10_hv_hrow 19
+        qpel4_10_hv_hrow 20
+        qpel4_10_hv_step \type, \h_idx, 21, 16, 17, 18, 19, 20, 21
+        qpel4_10_hv_step \type, \h_idx, 16, 17, 18, 19, 20, 21, 16
+        qpel4_10_hv_step \type, \h_idx, 17, 18, 19, 20, 21, 16, 17
+        qpel4_10_hv_step \type, \h_idx, 18, 19, 20, 21, 16, 17, 18
+        ret
+endfunc
+.endm
+
+.macro  qpel4_10_hvv_hrow r, sreg, v_off
+        hfilt4_10_ld    x1, \r, 28, 29, 30, 31, \v_off, \sreg
+        add             x1, x1, x2
+.endm
+
+.macro  qpel4_10_hvv_step type, v_off, rnew, snew, r0, s0, r1, s1, r2, s2, r3, s3, r4, s4, r5, s5
+        qpel4_10_hvv_hrow \rnew, \snew, \v_off
+        hvfilt4_10_s16  25, \r0, \r1, \r2, \r3, \r4, \r5
+        vfilt4_10_u16   27, \s0, \s1, \s2, \s3, \s4, \s5, 28, 29
+        urhadd          v25.4h, v25.4h, v27.4h
+        store4_10       \type, 25, 28
+.endm
+
+.macro  qpel4_10_hvv_func type, name, v_off
+function ff_\type\()_h264_qpel4_\name\()_neon_10, export=1
+        qpel10_hv_const w3
+        sub             x1, x1, x2, lsl #1
+        sub             x1, x1, #4
+        qpel4_10_hvv_hrow 16, 0, \v_off
+        qpel4_10_hvv_hrow 17, 1, \v_off
+        qpel4_10_hvv_hrow 18, 2, \v_off
+        qpel4_10_hvv_hrow 19, 3, \v_off
+        qpel4_10_hvv_hrow 20, 4, \v_off
+        qpel4_10_hvv_step \type, \v_off, 21, 5, 16, 0, 17, 1, 18, 2, 19, 3, 20, 4, 21, 5
+        qpel4_10_hvv_step \type, \v_off, 16, 0, 17, 1, 18, 2, 19, 3, 20, 4, 21, 5, 16, 0
+        qpel4_10_hvv_step \type, \v_off, 17, 1, 18, 2, 19, 3, 20, 4, 21, 5, 16, 0, 17, 1
+        qpel4_10_hvv_step \type, \v_off, 18, 2, 19, 3, 20, 4, 21, 5, 16, 0, 17, 1, 18, 2
+        ret
+endfunc
+.endm
+
+.macro  qpel4_10_diag_step type, rnew, r0, r1, r2, r3, r4, r5
+        ldr             d\rnew, [x1]
+        add             x1, x1, x2
+        vfilt4_10_u16   25, \r0, \r1, \r2, \r3, \r4, \r5, 28, 29
+        hfilt4_10_u16   x5, 26, 28, 29, 30, 31
+        add             x5, x5, x2
+        urhadd          v25.4h, v25.4h, v26.4h
+        store4_10       \type, 25, 28
+.endm
+
+.macro  qpel4_10_diag_core type
+.L\type\()_qpel4_10_diag:
+        lowpass_const   w3
+        mvni            v23.4h, #0xFC, lsl #8           // 1023
+        ldr             d16, [x1]
+        add             x1, x1, x2
+        ldr             d17, [x1]
+        add             x1, x1, x2
+        ldr             d18, [x1]
+        add             x1, x1, x2
+        ldr             d19, [x1]
+        add             x1, x1, x2
+        ldr             d20, [x1]
+        add             x1, x1, x2
+        qpel4_10_diag_step \type, 21, 16, 17, 18, 19, 20, 21
+        qpel4_10_diag_step \type, 16, 17, 18, 19, 20, 21, 16
+        qpel4_10_diag_step \type, 17, 18, 19, 20, 21, 16, 17
+        qpel4_10_diag_step \type, 18, 19, 20, 21, 16, 17, 18
+        ret
+
+function ff_\type\()_h264_qpel4_mc11_neon_10, export=1
+        sub             x5, x1, #4
+        sub             x1, x1, x2, lsl #1
+        b               .L\type\()_qpel4_10_diag
+endfunc
+
+function ff_\type\()_h264_qpel4_mc31_neon_10, export=1
+        sub             x5, x1, #4
+        add             x1, x1, #2
+        sub             x1, x1, x2, lsl #1
+        b               .L\type\()_qpel4_10_diag
+endfunc
+
+function ff_\type\()_h264_qpel4_mc13_neon_10, export=1
+        add             x5, x1, x2
+        sub             x5, x5, #4
+        sub             x1, x1, x2, lsl #1
+        b               .L\type\()_qpel4_10_diag
+endfunc
+
+function ff_\type\()_h264_qpel4_mc33_neon_10, export=1
+        add             x5, x1, x2
+        sub             x5, x5, #4
+        add             x1, x1, #2
+        sub             x1, x1, x2, lsl #1
+        b               .L\type\()_qpel4_10_diag
+endfunc
+.endm
+
+.macro  h264_qpel4_10_all type
+        qpel4_10_mc00_func \type
+        qpel4_10_h_func    \type, mc20, -1
+        qpel4_10_h_func    \type, mc10,  4
+        qpel4_10_h_func    \type, mc30,  6
+        qpel4_10_v_func    \type, mc02,  0
+        qpel4_10_v_func    \type, mc01,  2
+        qpel4_10_v_func    \type, mc03,  3
+        qpel4_10_hv_func   \type, mc22,  0
+        qpel4_10_hv_func   \type, mc21,  2
+        qpel4_10_hv_func   \type, mc23,  3
+        qpel4_10_hvv_func  \type, mc12,  4
+        qpel4_10_hvv_func  \type, mc32,  6
+        qpel4_10_diag_core \type
+.endm
+
+        h264_qpel4_10_all put
+        h264_qpel4_10_all avg

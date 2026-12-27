@@ -30,6 +30,9 @@
 #include "libavcodec/x86/h26x/h2656dsp.h"
 
 void ff_hevc_dequant_8_ssse3(int16_t *coeffs, int16_t log2_size);
+void ff_hevc_dequant_8_avx2(int16_t *coeffs, int16_t log2_size);
+void ff_hevc_dequant_10_avx2(int16_t *coeffs, int16_t log2_size);
+void ff_hevc_dequant_12_avx2(int16_t *coeffs, int16_t log2_size);
 
 #define LFC_FUNC(DIR, DEPTH, OPT) \
 void ff_hevc_ ## DIR ## _loop_filter_chroma_ ## DEPTH ## _ ## OPT(uint8_t *pix, ptrdiff_t stride, const int *tc, const uint8_t *no_p, const uint8_t *no_q);
@@ -82,26 +85,37 @@ IDCT_DC_FUNCS(32x32, avx2);
 #define IDCT_FUNCS(opt)                                             \
 void ff_hevc_idct_4x4_8_    ## opt(int16_t *coeffs, int col_limit); \
 void ff_hevc_idct_4x4_10_   ## opt(int16_t *coeffs, int col_limit); \
+void ff_hevc_idct_4x4_12_   ## opt(int16_t *coeffs, int col_limit); \
 void ff_hevc_idct_8x8_8_    ## opt(int16_t *coeffs, int col_limit); \
 void ff_hevc_idct_8x8_10_   ## opt(int16_t *coeffs, int col_limit); \
+void ff_hevc_idct_8x8_12_   ## opt(int16_t *coeffs, int col_limit); \
 void ff_hevc_idct_16x16_8_  ## opt(int16_t *coeffs, int col_limit); \
 void ff_hevc_idct_16x16_10_ ## opt(int16_t *coeffs, int col_limit); \
+void ff_hevc_idct_16x16_12_ ## opt(int16_t *coeffs, int col_limit); \
 void ff_hevc_idct_32x32_8_  ## opt(int16_t *coeffs, int col_limit); \
-void ff_hevc_idct_32x32_10_ ## opt(int16_t *coeffs, int col_limit);
+void ff_hevc_idct_32x32_10_ ## opt(int16_t *coeffs, int col_limit); \
+void ff_hevc_idct_32x32_12_ ## opt(int16_t *coeffs, int col_limit);
 
 IDCT_FUNCS(sse2)
 IDCT_FUNCS(avx)
+void ff_hevc_idct_8x8_8_avx2   (int16_t *coeffs, int col_limit);
+void ff_hevc_idct_8x8_10_avx2  (int16_t *coeffs, int col_limit);
+void ff_hevc_idct_8x8_12_avx2  (int16_t *coeffs, int col_limit);
 void ff_hevc_idct_16x16_8_avx2 (int16_t *coeffs, int col_limit);
 void ff_hevc_idct_16x16_10_avx2(int16_t *coeffs, int col_limit);
+void ff_hevc_idct_16x16_12_avx2(int16_t *coeffs, int col_limit);
 void ff_hevc_idct_32x32_8_avx2 (int16_t *coeffs, int col_limit);
 void ff_hevc_idct_32x32_10_avx2(int16_t *coeffs, int col_limit);
+void ff_hevc_idct_32x32_12_avx2(int16_t *coeffs, int col_limit);
 
 #define TRANSFORM_LUMA_FUNCS(opt)                            \
 void ff_hevc_transform_4x4_luma_8_  ## opt(int16_t *coeffs); \
-void ff_hevc_transform_4x4_luma_10_ ## opt(int16_t *coeffs)
+void ff_hevc_transform_4x4_luma_10_ ## opt(int16_t *coeffs); \
+void ff_hevc_transform_4x4_luma_12_ ## opt(int16_t *coeffs)
 
 TRANSFORM_LUMA_FUNCS(sse2);
 TRANSFORM_LUMA_FUNCS(avx);
+TRANSFORM_LUMA_FUNCS(avx2);
 
 #define ff_hevc_pel_filters ff_hevc_qpel_filters
 #define DECL_HV_FILTER(f)                                  \
@@ -450,25 +464,55 @@ mc_rep_mixs_8(epel_hv,    48, 32, 16, avx2, avx2)
 mc_rep_mixs_8(epel_h ,    48, 32, 16, avx2, avx2)
 mc_rep_mixs_8(epel_v ,    48, 32, 16, avx2, avx2)
 
-mc_rep_mix_10(pel_pixels, 24, 16, 8, avx2, sse4, 32)
-mc_bi_rep_mix_10(pel_pixels,24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_10(epel_hv,   24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_10(epel_h ,   24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_10(epel_v ,   24, 16, 8, avx2, sse4, 32)
+#define hevc_put_pel_pixels8_10_avx2     ff_hevc_put_pel_pixels8_10_avx2
+#define hevc_put_uni_pel_pixels8_10_avx2 ff_hevc_put_uni_pel_pixels8_10_avx2
+#define hevc_put_epel_h8_10_avx2         ff_hevc_put_epel_h8_10_avx2
+#define hevc_put_uni_epel_h8_10_avx2     ff_hevc_put_uni_epel_h8_10_avx2
+#define hevc_put_epel_v8_10_avx2         ff_hevc_put_epel_v8_10_avx2
+#define hevc_put_uni_epel_v8_10_avx2     ff_hevc_put_uni_epel_v8_10_avx2
+#define hevc_put_epel_hv8_10_avx2        ff_hevc_put_epel_hv8_10_avx2
+#define hevc_put_uni_epel_hv8_10_avx2    ff_hevc_put_uni_epel_hv8_10_avx2
+#define hevc_put_qpel_h8_10_avx2         ff_hevc_put_qpel_h8_10_avx2
+#define hevc_put_uni_qpel_h8_10_avx2     ff_hevc_put_uni_qpel_h8_10_avx2
+#define hevc_put_qpel_v8_10_avx2         ff_hevc_put_qpel_v8_10_avx2
+#define hevc_put_uni_qpel_v8_10_avx2     ff_hevc_put_uni_qpel_v8_10_avx2
+#define hevc_put_qpel_hv8_10_avx2        ff_hevc_put_qpel_hv8_10_avx2
+#define hevc_put_uni_qpel_hv8_10_avx2    ff_hevc_put_uni_qpel_hv8_10_avx2
+
+#define hevc_put_pel_pixels8_12_avx2     ff_hevc_put_pel_pixels8_12_avx2
+#define hevc_put_uni_pel_pixels8_12_avx2 ff_hevc_put_uni_pel_pixels8_12_avx2
+#define hevc_put_epel_h8_12_avx2         ff_hevc_put_epel_h8_12_avx2
+#define hevc_put_uni_epel_h8_12_avx2     ff_hevc_put_uni_epel_h8_12_avx2
+#define hevc_put_epel_v8_12_avx2         ff_hevc_put_epel_v8_12_avx2
+#define hevc_put_uni_epel_v8_12_avx2     ff_hevc_put_uni_epel_v8_12_avx2
+#define hevc_put_epel_hv8_12_avx2        ff_hevc_put_epel_hv8_12_avx2
+#define hevc_put_uni_epel_hv8_12_avx2    ff_hevc_put_uni_epel_hv8_12_avx2
+#define hevc_put_qpel_h8_12_avx2         ff_hevc_put_qpel_h8_12_avx2
+#define hevc_put_uni_qpel_h8_12_avx2     ff_hevc_put_uni_qpel_h8_12_avx2
+#define hevc_put_qpel_v8_12_avx2         ff_hevc_put_qpel_v8_12_avx2
+#define hevc_put_uni_qpel_v8_12_avx2     ff_hevc_put_uni_qpel_v8_12_avx2
+#define hevc_put_qpel_hv8_12_avx2        ff_hevc_put_qpel_hv8_12_avx2
+#define hevc_put_uni_qpel_hv8_12_avx2    ff_hevc_put_uni_qpel_hv8_12_avx2
+
+mc_rep_mix_10(pel_pixels, 24, 16, 8, avx2, avx2, 32)
+mc_bi_rep_mix_10(pel_pixels,24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_10(epel_hv,   24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_10(epel_h ,   24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_10(epel_v ,   24, 16, 8, avx2, avx2, 32)
 
 
-mc_rep_mixs_10(qpel_h ,   24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_10(qpel_v ,   24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_10(qpel_hv,   24, 16, 8, avx2, sse4, 32)
+mc_rep_mixs_10(qpel_h ,   24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_10(qpel_v ,   24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_10(qpel_hv,   24, 16, 8, avx2, avx2, 32)
 
-mc_rep_mix_12(pel_pixels, 24, 16, 8, avx2, sse4, 32)
-mc_bi_rep_mix_12(pel_pixels,24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_12(epel_hv,   24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_12(epel_h ,   24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_12(epel_v ,   24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_12(qpel_h ,   24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_12(qpel_v ,   24, 16, 8, avx2, sse4, 32)
-mc_rep_mixs_12(qpel_hv,   24, 16, 8, avx2, sse4, 32)
+mc_rep_mix_12(pel_pixels, 24, 16, 8, avx2, avx2, 32)
+mc_bi_rep_mix_12(pel_pixels,24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_12(epel_hv,   24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_12(epel_h ,   24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_12(epel_v ,   24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_12(qpel_h ,   24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_12(qpel_v ,   24, 16, 8, avx2, avx2, 32)
+mc_rep_mixs_12(qpel_hv,   24, 16, 8, avx2, avx2, 32)
 
 
 mc_rep_funcs(pel_pixels, 8, 32, 64, avx2)
@@ -756,7 +800,7 @@ static void hevc_put_uni_w_##name##W##_##bitd##_##opt(uint8_t *_dst, ptrdiff_t _
                                                       int _wx, int _ox,                             \
                                                       intptr_t mx, intptr_t my, int width)          \
 {                                                                                                   \
-    LOCAL_ALIGNED_16(int16_t, temp, [71 * MAX_PB_SIZE]);                                            \
+    LOCAL_ALIGNED_32(int16_t, temp, [71 * MAX_PB_SIZE]);                                            \
     hevc_put_##name##W##_##bitd##_##opt(temp, _src, _srcstride, height, mx, my, width);             \
     ff_hevc_put_uni_w##W##_##bitd##_##opt(_dst, _dststride, temp, height, denom, _wx, _ox);         \
 }
@@ -815,7 +859,7 @@ static void hevc_put_bi_w_##name##W##_##bitd##_##opt(uint8_t *_dst, ptrdiff_t _d
                                                      int wx0, int wx1, int ox,                       \
                                                      intptr_t mx, intptr_t my, int width)            \
 {                                                                                                    \
-    LOCAL_ALIGNED_16(int16_t, temp, [71 * MAX_PB_SIZE]);                                             \
+    LOCAL_ALIGNED_32(int16_t, temp, [71 * MAX_PB_SIZE]);                                             \
     hevc_put_##name##W##_##bitd##_##opt(temp, _src, _srcstride, height, mx, my, width);              \
     ff_hevc_put_bi_w##W##_##bitd##_##opt(_dst, _dststride, temp, _src2,                              \
                                          height, denom, wx0, wx1, ox);                               \
@@ -866,6 +910,95 @@ mc_bi_w_func(epel_hv, 12, 6, sse4)
 mc_bi_w_funcs(qpel_h, 12, sse4)
 mc_bi_w_funcs(qpel_v, 12, sse4)
 mc_bi_w_funcs(qpel_hv, 12, sse4)
+
+#if HAVE_AVX2_EXTERNAL
+#define mc_rep_uni_w_mix24(bitd)                                                                        \
+static void ff_hevc_put_uni_w24_##bitd##_avx2(uint8_t *_dst, ptrdiff_t dststride, const int16_t *_src,  \
+                                              int height, int denom, int _wx, int _ox)                  \
+{                                                                                                       \
+    ff_hevc_put_uni_w16_##bitd##_avx2(_dst,      dststride, _src,      height, denom, _wx, _ox);        \
+    ff_hevc_put_uni_w8_##bitd##_sse4 (_dst + 32, dststride, _src + 16, height, denom, _wx, _ox);        \
+}
+#define mc_rep_bi_w_mix24(bitd)                                                                         \
+static void ff_hevc_put_bi_w24_##bitd##_avx2(uint8_t *_dst, ptrdiff_t dststride, const int16_t *_src,   \
+                                             const int16_t *_src2, int height,                          \
+                                             int denom, int wx0, int wx1, int ox)                       \
+{                                                                                                       \
+    ff_hevc_put_bi_w16_##bitd##_avx2(_dst,      dststride, _src,      _src2,      height, denom, wx0, wx1, ox); \
+    ff_hevc_put_bi_w8_##bitd##_sse4 (_dst + 32, dststride, _src + 16, _src2 + 16, height, denom, wx0, wx1, ox); \
+}
+
+#define mc_rep_uni_w_avx2_static(bitd, step, W)                                                         \
+static void ff_hevc_put_uni_w##W##_##bitd##_avx2(uint8_t *_dst, ptrdiff_t dststride, const int16_t *_src, \
+                                                 int height, int denom, int _wx, int _ox)               \
+{                                                                                                       \
+    for (int i = 0; i < W; i += step)                                                                   \
+        ff_hevc_put_uni_w##step##_##bitd##_avx2(_dst + i * 2, dststride, _src + i,                      \
+                                                height, denom, _wx, _ox);                               \
+}
+#define mc_rep_bi_w_avx2_static(bitd, step, W)                                                          \
+static void ff_hevc_put_bi_w##W##_##bitd##_avx2(uint8_t *_dst, ptrdiff_t dststride, const int16_t *_src, \
+                                                const int16_t *_src2, int height,                       \
+                                                int denom, int wx0, int wx1, int ox)                    \
+{                                                                                                       \
+    for (int i = 0; i < W; i += step)                                                                   \
+        ff_hevc_put_bi_w##step##_##bitd##_avx2(_dst + i * 2, dststride, _src + i, _src2 + i,            \
+                                               height, denom, wx0, wx1, ox);                            \
+}
+
+#define ff_hevc_put_uni_w8_10_avx2 ff_hevc_put_uni_w8_10_sse4
+#define ff_hevc_put_bi_w8_10_avx2  ff_hevc_put_bi_w8_10_sse4
+#define ff_hevc_put_uni_w8_12_avx2 ff_hevc_put_uni_w8_12_sse4
+#define ff_hevc_put_bi_w8_12_avx2  ff_hevc_put_bi_w8_12_sse4
+
+mc_rep_uni_w_mix24(10)
+mc_rep_uni_w_avx2_static(10, 16, 32)
+mc_rep_uni_w_avx2_static(10, 16, 48)
+mc_rep_uni_w_avx2_static(10, 16, 64)
+mc_rep_bi_w_mix24(10)
+mc_rep_bi_w_avx2_static(10, 16, 32)
+mc_rep_bi_w_avx2_static(10, 16, 48)
+mc_rep_bi_w_avx2_static(10, 16, 64)
+
+mc_rep_uni_w_mix24(12)
+mc_rep_uni_w_avx2_static(12, 16, 32)
+mc_rep_uni_w_avx2_static(12, 16, 48)
+mc_rep_uni_w_avx2_static(12, 16, 64)
+mc_rep_bi_w_mix24(12)
+mc_rep_bi_w_avx2_static(12, 16, 32)
+mc_rep_bi_w_avx2_static(12, 16, 48)
+mc_rep_bi_w_avx2_static(12, 16, 64)
+
+#define mc_w_avx2_funcs(name, bitd)           \
+        mc_uni_w_func(name, bitd,  8, avx2)   \
+        mc_uni_w_func(name, bitd, 16, avx2)   \
+        mc_uni_w_func(name, bitd, 24, avx2)   \
+        mc_uni_w_func(name, bitd, 32, avx2)   \
+        mc_uni_w_func(name, bitd, 48, avx2)   \
+        mc_uni_w_func(name, bitd, 64, avx2)   \
+        mc_bi_w_func (name, bitd,  8, avx2)   \
+        mc_bi_w_func (name, bitd, 16, avx2)   \
+        mc_bi_w_func (name, bitd, 24, avx2)   \
+        mc_bi_w_func (name, bitd, 32, avx2)   \
+        mc_bi_w_func (name, bitd, 48, avx2)   \
+        mc_bi_w_func (name, bitd, 64, avx2)
+
+mc_w_avx2_funcs(pel_pixels, 10)
+mc_w_avx2_funcs(epel_h,     10)
+mc_w_avx2_funcs(epel_v,     10)
+mc_w_avx2_funcs(epel_hv,    10)
+mc_w_avx2_funcs(qpel_h,     10)
+mc_w_avx2_funcs(qpel_v,     10)
+mc_w_avx2_funcs(qpel_hv,    10)
+
+mc_w_avx2_funcs(pel_pixels, 12)
+mc_w_avx2_funcs(epel_h,     12)
+mc_w_avx2_funcs(epel_v,     12)
+mc_w_avx2_funcs(epel_hv,    12)
+mc_w_avx2_funcs(qpel_h,     12)
+mc_w_avx2_funcs(qpel_v,     12)
+mc_w_avx2_funcs(qpel_hv,    12)
+#endif // HAVE_AVX2_EXTERNAL
 #endif //ARCH_X86_64 && HAVE_SSE4_EXTERNAL
 
 #define SAO_BAND_FILTER_FUNCS(bitd, opt)                                                                                   \
@@ -1028,6 +1161,7 @@ void ff_hevc_dsp_init_x86(HEVCDSPContext *c, const int bit_depth)
         }
 #if HAVE_AVX2_EXTERNAL
         if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+            c->dequant    = ff_hevc_dequant_8_avx2;
             c->idct_dc[2] = ff_hevc_idct_16x16_dc_8_avx2;
             c->idct_dc[3] = ff_hevc_idct_32x32_dc_8_avx2;
 
@@ -1037,8 +1171,10 @@ void ff_hevc_dsp_init_x86(HEVCDSPContext *c, const int bit_depth)
             c->hevc_v_loop_filter_luma   = ff_hevc_v_loop_filter_luma_8_avx2;
             c->hevc_h_loop_filter_luma   = ff_hevc_h_loop_filter_luma_8_avx2;
 
+            c->idct[1] = ff_hevc_idct_8x8_8_avx2;
             c->idct[2] = ff_hevc_idct_16x16_8_avx2;
             c->idct[3] = ff_hevc_idct_32x32_8_avx2;
+            c->transform_4x4_luma = ff_hevc_transform_4x4_luma_8_avx2;
             c->put_hevc_epel[5][0][0] = hevc_put_pel_pixels16_8_avx2;
             c->put_hevc_epel[6][0][0] = hevc_put_pel_pixels24_8_avx2;
             c->put_hevc_epel[7][0][0] = hevc_put_pel_pixels32_8_avx2;
@@ -1272,6 +1408,7 @@ void ff_hevc_dsp_init_x86(HEVCDSPContext *c, const int bit_depth)
         }
 #if HAVE_AVX2_EXTERNAL
         if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+            c->dequant    = ff_hevc_dequant_10_avx2;
             c->idct_dc[2] = ff_hevc_idct_16x16_dc_10_avx2;
             c->idct_dc[3] = ff_hevc_idct_32x32_dc_10_avx2;
 
@@ -1281,8 +1418,107 @@ void ff_hevc_dsp_init_x86(HEVCDSPContext *c, const int bit_depth)
             c->hevc_v_loop_filter_luma   = ff_hevc_v_loop_filter_luma_10_avx2;
             c->hevc_h_loop_filter_luma   = ff_hevc_h_loop_filter_luma_10_avx2;
 
+            c->idct[1] = ff_hevc_idct_8x8_10_avx2;
             c->idct[2] = ff_hevc_idct_16x16_10_avx2;
             c->idct[3] = ff_hevc_idct_32x32_10_avx2;
+            c->transform_4x4_luma = ff_hevc_transform_4x4_luma_10_avx2;
+
+            PEL_LINK(c->put_hevc_epel, 3, 0, 0, pel_pixels8, 10, avx2);
+            PEL_LINK(c->put_hevc_epel, 3, 0, 1, epel_h8,     10, avx2);
+            PEL_LINK(c->put_hevc_epel, 3, 1, 0, epel_v8,     10, avx2);
+            PEL_LINK(c->put_hevc_epel, 3, 1, 1, epel_hv8,    10, avx2);
+
+            PEL_LINK(c->put_hevc_qpel, 3, 0, 0, pel_pixels8, 10, avx2);
+            PEL_LINK(c->put_hevc_qpel, 3, 0, 1, qpel_h8,     10, avx2);
+            PEL_LINK(c->put_hevc_qpel, 3, 1, 0, qpel_v8,     10, avx2);
+            PEL_LINK(c->put_hevc_qpel, 3, 1, 1, qpel_hv8,    10, avx2);
+
+            c->put_hevc_epel_uni_w[5][0][0] = hevc_put_uni_w_pel_pixels16_10_avx2;
+            c->put_hevc_epel_uni_w[6][0][0] = hevc_put_uni_w_pel_pixels24_10_avx2;
+            c->put_hevc_epel_uni_w[7][0][0] = hevc_put_uni_w_pel_pixels32_10_avx2;
+            c->put_hevc_epel_uni_w[8][0][0] = hevc_put_uni_w_pel_pixels48_10_avx2;
+            c->put_hevc_epel_uni_w[9][0][0] = hevc_put_uni_w_pel_pixels64_10_avx2;
+            c->put_hevc_epel_bi_w [5][0][0] = hevc_put_bi_w_pel_pixels16_10_avx2;
+            c->put_hevc_epel_bi_w [6][0][0] = hevc_put_bi_w_pel_pixels24_10_avx2;
+            c->put_hevc_epel_bi_w [7][0][0] = hevc_put_bi_w_pel_pixels32_10_avx2;
+            c->put_hevc_epel_bi_w [8][0][0] = hevc_put_bi_w_pel_pixels48_10_avx2;
+            c->put_hevc_epel_bi_w [9][0][0] = hevc_put_bi_w_pel_pixels64_10_avx2;
+            c->put_hevc_qpel_uni_w[5][0][0] = hevc_put_uni_w_pel_pixels16_10_avx2;
+            c->put_hevc_qpel_uni_w[6][0][0] = hevc_put_uni_w_pel_pixels24_10_avx2;
+            c->put_hevc_qpel_uni_w[7][0][0] = hevc_put_uni_w_pel_pixels32_10_avx2;
+            c->put_hevc_qpel_uni_w[8][0][0] = hevc_put_uni_w_pel_pixels48_10_avx2;
+            c->put_hevc_qpel_uni_w[9][0][0] = hevc_put_uni_w_pel_pixels64_10_avx2;
+            c->put_hevc_qpel_bi_w [5][0][0] = hevc_put_bi_w_pel_pixels16_10_avx2;
+            c->put_hevc_qpel_bi_w [6][0][0] = hevc_put_bi_w_pel_pixels24_10_avx2;
+            c->put_hevc_qpel_bi_w [7][0][0] = hevc_put_bi_w_pel_pixels32_10_avx2;
+            c->put_hevc_qpel_bi_w [8][0][0] = hevc_put_bi_w_pel_pixels48_10_avx2;
+            c->put_hevc_qpel_bi_w [9][0][0] = hevc_put_bi_w_pel_pixels64_10_avx2;
+
+            c->put_hevc_epel_uni_w[5][0][1] = hevc_put_uni_w_epel_h16_10_avx2;
+            c->put_hevc_epel_uni_w[6][0][1] = hevc_put_uni_w_epel_h24_10_avx2;
+            c->put_hevc_epel_uni_w[7][0][1] = hevc_put_uni_w_epel_h32_10_avx2;
+            c->put_hevc_epel_uni_w[8][0][1] = hevc_put_uni_w_epel_h48_10_avx2;
+            c->put_hevc_epel_uni_w[9][0][1] = hevc_put_uni_w_epel_h64_10_avx2;
+            c->put_hevc_epel_bi_w [5][0][1] = hevc_put_bi_w_epel_h16_10_avx2;
+            c->put_hevc_epel_bi_w [6][0][1] = hevc_put_bi_w_epel_h24_10_avx2;
+            c->put_hevc_epel_bi_w [7][0][1] = hevc_put_bi_w_epel_h32_10_avx2;
+            c->put_hevc_epel_bi_w [8][0][1] = hevc_put_bi_w_epel_h48_10_avx2;
+            c->put_hevc_epel_bi_w [9][0][1] = hevc_put_bi_w_epel_h64_10_avx2;
+
+            c->put_hevc_epel_uni_w[5][1][0] = hevc_put_uni_w_epel_v16_10_avx2;
+            c->put_hevc_epel_uni_w[6][1][0] = hevc_put_uni_w_epel_v24_10_avx2;
+            c->put_hevc_epel_uni_w[7][1][0] = hevc_put_uni_w_epel_v32_10_avx2;
+            c->put_hevc_epel_uni_w[8][1][0] = hevc_put_uni_w_epel_v48_10_avx2;
+            c->put_hevc_epel_uni_w[9][1][0] = hevc_put_uni_w_epel_v64_10_avx2;
+            c->put_hevc_epel_bi_w [5][1][0] = hevc_put_bi_w_epel_v16_10_avx2;
+            c->put_hevc_epel_bi_w [6][1][0] = hevc_put_bi_w_epel_v24_10_avx2;
+            c->put_hevc_epel_bi_w [7][1][0] = hevc_put_bi_w_epel_v32_10_avx2;
+            c->put_hevc_epel_bi_w [8][1][0] = hevc_put_bi_w_epel_v48_10_avx2;
+            c->put_hevc_epel_bi_w [9][1][0] = hevc_put_bi_w_epel_v64_10_avx2;
+
+            c->put_hevc_epel_uni_w[5][1][1] = hevc_put_uni_w_epel_hv16_10_avx2;
+            c->put_hevc_epel_uni_w[6][1][1] = hevc_put_uni_w_epel_hv24_10_avx2;
+            c->put_hevc_epel_uni_w[7][1][1] = hevc_put_uni_w_epel_hv32_10_avx2;
+            c->put_hevc_epel_uni_w[8][1][1] = hevc_put_uni_w_epel_hv48_10_avx2;
+            c->put_hevc_epel_uni_w[9][1][1] = hevc_put_uni_w_epel_hv64_10_avx2;
+            c->put_hevc_epel_bi_w [5][1][1] = hevc_put_bi_w_epel_hv16_10_avx2;
+            c->put_hevc_epel_bi_w [6][1][1] = hevc_put_bi_w_epel_hv24_10_avx2;
+            c->put_hevc_epel_bi_w [7][1][1] = hevc_put_bi_w_epel_hv32_10_avx2;
+            c->put_hevc_epel_bi_w [8][1][1] = hevc_put_bi_w_epel_hv48_10_avx2;
+            c->put_hevc_epel_bi_w [9][1][1] = hevc_put_bi_w_epel_hv64_10_avx2;
+
+            c->put_hevc_qpel_uni_w[5][0][1] = hevc_put_uni_w_qpel_h16_10_avx2;
+            c->put_hevc_qpel_uni_w[6][0][1] = hevc_put_uni_w_qpel_h24_10_avx2;
+            c->put_hevc_qpel_uni_w[7][0][1] = hevc_put_uni_w_qpel_h32_10_avx2;
+            c->put_hevc_qpel_uni_w[8][0][1] = hevc_put_uni_w_qpel_h48_10_avx2;
+            c->put_hevc_qpel_uni_w[9][0][1] = hevc_put_uni_w_qpel_h64_10_avx2;
+            c->put_hevc_qpel_bi_w [5][0][1] = hevc_put_bi_w_qpel_h16_10_avx2;
+            c->put_hevc_qpel_bi_w [6][0][1] = hevc_put_bi_w_qpel_h24_10_avx2;
+            c->put_hevc_qpel_bi_w [7][0][1] = hevc_put_bi_w_qpel_h32_10_avx2;
+            c->put_hevc_qpel_bi_w [8][0][1] = hevc_put_bi_w_qpel_h48_10_avx2;
+            c->put_hevc_qpel_bi_w [9][0][1] = hevc_put_bi_w_qpel_h64_10_avx2;
+
+            c->put_hevc_qpel_uni_w[5][1][0] = hevc_put_uni_w_qpel_v16_10_avx2;
+            c->put_hevc_qpel_uni_w[6][1][0] = hevc_put_uni_w_qpel_v24_10_avx2;
+            c->put_hevc_qpel_uni_w[7][1][0] = hevc_put_uni_w_qpel_v32_10_avx2;
+            c->put_hevc_qpel_uni_w[8][1][0] = hevc_put_uni_w_qpel_v48_10_avx2;
+            c->put_hevc_qpel_uni_w[9][1][0] = hevc_put_uni_w_qpel_v64_10_avx2;
+            c->put_hevc_qpel_bi_w [5][1][0] = hevc_put_bi_w_qpel_v16_10_avx2;
+            c->put_hevc_qpel_bi_w [6][1][0] = hevc_put_bi_w_qpel_v24_10_avx2;
+            c->put_hevc_qpel_bi_w [7][1][0] = hevc_put_bi_w_qpel_v32_10_avx2;
+            c->put_hevc_qpel_bi_w [8][1][0] = hevc_put_bi_w_qpel_v48_10_avx2;
+            c->put_hevc_qpel_bi_w [9][1][0] = hevc_put_bi_w_qpel_v64_10_avx2;
+
+            c->put_hevc_qpel_uni_w[5][1][1] = hevc_put_uni_w_qpel_hv16_10_avx2;
+            c->put_hevc_qpel_uni_w[6][1][1] = hevc_put_uni_w_qpel_hv24_10_avx2;
+            c->put_hevc_qpel_uni_w[7][1][1] = hevc_put_uni_w_qpel_hv32_10_avx2;
+            c->put_hevc_qpel_uni_w[8][1][1] = hevc_put_uni_w_qpel_hv48_10_avx2;
+            c->put_hevc_qpel_uni_w[9][1][1] = hevc_put_uni_w_qpel_hv64_10_avx2;
+            c->put_hevc_qpel_bi_w [5][1][1] = hevc_put_bi_w_qpel_hv16_10_avx2;
+            c->put_hevc_qpel_bi_w [6][1][1] = hevc_put_bi_w_qpel_hv24_10_avx2;
+            c->put_hevc_qpel_bi_w [7][1][1] = hevc_put_bi_w_qpel_hv32_10_avx2;
+            c->put_hevc_qpel_bi_w [8][1][1] = hevc_put_bi_w_qpel_hv48_10_avx2;
+            c->put_hevc_qpel_bi_w [9][1][1] = hevc_put_bi_w_qpel_hv64_10_avx2;
             c->put_hevc_epel[5][0][0] = hevc_put_pel_pixels16_10_avx2;
             c->put_hevc_epel[6][0][0] = hevc_put_pel_pixels24_10_avx2;
             c->put_hevc_epel[7][0][0] = hevc_put_pel_pixels32_10_avx2;
@@ -1441,6 +1677,9 @@ void ff_hevc_dsp_init_x86(HEVCDSPContext *c, const int bit_depth)
 #if ARCH_X86_64
             c->hevc_v_loop_filter_luma = ff_hevc_v_loop_filter_luma_12_sse2;
             c->hevc_h_loop_filter_luma = ff_hevc_h_loop_filter_luma_12_sse2;
+
+            c->idct[2] = ff_hevc_idct_16x16_12_sse2;
+            c->idct[3] = ff_hevc_idct_32x32_12_sse2;
 #endif
             SAO_BAND_INIT(12, sse2);
             SAO_EDGE_INIT(12, sse2);
@@ -1449,6 +1688,15 @@ void ff_hevc_dsp_init_x86(HEVCDSPContext *c, const int bit_depth)
             c->idct_dc[1] = ff_hevc_idct_8x8_dc_12_sse2;
             c->idct_dc[2] = ff_hevc_idct_16x16_dc_12_sse2;
             c->idct_dc[3] = ff_hevc_idct_32x32_dc_12_sse2;
+
+            c->idct[0] = ff_hevc_idct_4x4_12_sse2;
+            c->idct[1] = ff_hevc_idct_8x8_12_sse2;
+            c->transform_4x4_luma = ff_hevc_transform_4x4_luma_12_sse2;
+
+            c->add_residual[0] = ff_hevc_add_residual_4_12_sse2;
+            c->add_residual[1] = ff_hevc_add_residual_8_12_sse2;
+            c->add_residual[2] = ff_hevc_add_residual_16_12_sse2;
+            c->add_residual[3] = ff_hevc_add_residual_32_12_sse2;
         }
 #if ARCH_X86_64
         if (EXTERNAL_SSSE3(cpu_flags)) {
@@ -1475,18 +1723,129 @@ void ff_hevc_dsp_init_x86(HEVCDSPContext *c, const int bit_depth)
 #if ARCH_X86_64
             c->hevc_v_loop_filter_luma = ff_hevc_v_loop_filter_luma_12_avx;
             c->hevc_h_loop_filter_luma = ff_hevc_h_loop_filter_luma_12_avx;
+
+            c->idct[2] = ff_hevc_idct_16x16_12_avx;
+            c->idct[3] = ff_hevc_idct_32x32_12_avx;
 #endif
+            c->idct[0] = ff_hevc_idct_4x4_12_avx;
+            c->idct[1] = ff_hevc_idct_8x8_12_avx;
+            c->transform_4x4_luma = ff_hevc_transform_4x4_luma_12_avx;
+
             SAO_BAND_INIT(12, avx);
         }
         if (EXTERNAL_AVX2(cpu_flags)) {
             c->sao_band_filter[0] = ff_hevc_sao_band_filter_8_12_avx2;
         }
         if (EXTERNAL_AVX2_FAST(cpu_flags)) {
-#if HAVE_AVX2_EXTERNAL && ARCH_X86_64
+#if HAVE_AVX2_EXTERNAL
+            c->dequant = ff_hevc_dequant_12_avx2;
+#if ARCH_X86_64
             c->hevc_v_loop_filter_chroma = ff_hevc_v_loop_filter_chroma_12_avx2;
             c->hevc_h_loop_filter_chroma = ff_hevc_h_loop_filter_chroma_12_avx2;
             c->hevc_v_loop_filter_luma   = ff_hevc_v_loop_filter_luma_12_avx2;
             c->hevc_h_loop_filter_luma   = ff_hevc_h_loop_filter_luma_12_avx2;
+
+            c->idct[1] = ff_hevc_idct_8x8_12_avx2;
+            c->idct[2] = ff_hevc_idct_16x16_12_avx2;
+            c->idct[3] = ff_hevc_idct_32x32_12_avx2;
+            c->transform_4x4_luma = ff_hevc_transform_4x4_luma_12_avx2;
+
+            PEL_LINK(c->put_hevc_epel, 3, 0, 0, pel_pixels8, 12, avx2);
+            PEL_LINK(c->put_hevc_epel, 3, 0, 1, epel_h8,     12, avx2);
+            PEL_LINK(c->put_hevc_epel, 3, 1, 0, epel_v8,     12, avx2);
+            PEL_LINK(c->put_hevc_epel, 3, 1, 1, epel_hv8,    12, avx2);
+
+            PEL_LINK(c->put_hevc_qpel, 3, 0, 0, pel_pixels8, 12, avx2);
+            PEL_LINK(c->put_hevc_qpel, 3, 0, 1, qpel_h8,     12, avx2);
+            PEL_LINK(c->put_hevc_qpel, 3, 1, 0, qpel_v8,     12, avx2);
+            PEL_LINK(c->put_hevc_qpel, 3, 1, 1, qpel_hv8,    12, avx2);
+
+            c->put_hevc_epel_uni_w[5][0][0] = hevc_put_uni_w_pel_pixels16_12_avx2;
+            c->put_hevc_epel_uni_w[6][0][0] = hevc_put_uni_w_pel_pixels24_12_avx2;
+            c->put_hevc_epel_uni_w[7][0][0] = hevc_put_uni_w_pel_pixels32_12_avx2;
+            c->put_hevc_epel_uni_w[8][0][0] = hevc_put_uni_w_pel_pixels48_12_avx2;
+            c->put_hevc_epel_uni_w[9][0][0] = hevc_put_uni_w_pel_pixels64_12_avx2;
+            c->put_hevc_epel_bi_w [5][0][0] = hevc_put_bi_w_pel_pixels16_12_avx2;
+            c->put_hevc_epel_bi_w [6][0][0] = hevc_put_bi_w_pel_pixels24_12_avx2;
+            c->put_hevc_epel_bi_w [7][0][0] = hevc_put_bi_w_pel_pixels32_12_avx2;
+            c->put_hevc_epel_bi_w [8][0][0] = hevc_put_bi_w_pel_pixels48_12_avx2;
+            c->put_hevc_epel_bi_w [9][0][0] = hevc_put_bi_w_pel_pixels64_12_avx2;
+            c->put_hevc_qpel_uni_w[5][0][0] = hevc_put_uni_w_pel_pixels16_12_avx2;
+            c->put_hevc_qpel_uni_w[6][0][0] = hevc_put_uni_w_pel_pixels24_12_avx2;
+            c->put_hevc_qpel_uni_w[7][0][0] = hevc_put_uni_w_pel_pixels32_12_avx2;
+            c->put_hevc_qpel_uni_w[8][0][0] = hevc_put_uni_w_pel_pixels48_12_avx2;
+            c->put_hevc_qpel_uni_w[9][0][0] = hevc_put_uni_w_pel_pixels64_12_avx2;
+            c->put_hevc_qpel_bi_w [5][0][0] = hevc_put_bi_w_pel_pixels16_12_avx2;
+            c->put_hevc_qpel_bi_w [6][0][0] = hevc_put_bi_w_pel_pixels24_12_avx2;
+            c->put_hevc_qpel_bi_w [7][0][0] = hevc_put_bi_w_pel_pixels32_12_avx2;
+            c->put_hevc_qpel_bi_w [8][0][0] = hevc_put_bi_w_pel_pixels48_12_avx2;
+            c->put_hevc_qpel_bi_w [9][0][0] = hevc_put_bi_w_pel_pixels64_12_avx2;
+
+            c->put_hevc_epel_uni_w[5][0][1] = hevc_put_uni_w_epel_h16_12_avx2;
+            c->put_hevc_epel_uni_w[6][0][1] = hevc_put_uni_w_epel_h24_12_avx2;
+            c->put_hevc_epel_uni_w[7][0][1] = hevc_put_uni_w_epel_h32_12_avx2;
+            c->put_hevc_epel_uni_w[8][0][1] = hevc_put_uni_w_epel_h48_12_avx2;
+            c->put_hevc_epel_uni_w[9][0][1] = hevc_put_uni_w_epel_h64_12_avx2;
+            c->put_hevc_epel_bi_w [5][0][1] = hevc_put_bi_w_epel_h16_12_avx2;
+            c->put_hevc_epel_bi_w [6][0][1] = hevc_put_bi_w_epel_h24_12_avx2;
+            c->put_hevc_epel_bi_w [7][0][1] = hevc_put_bi_w_epel_h32_12_avx2;
+            c->put_hevc_epel_bi_w [8][0][1] = hevc_put_bi_w_epel_h48_12_avx2;
+            c->put_hevc_epel_bi_w [9][0][1] = hevc_put_bi_w_epel_h64_12_avx2;
+
+            c->put_hevc_epel_uni_w[5][1][0] = hevc_put_uni_w_epel_v16_12_avx2;
+            c->put_hevc_epel_uni_w[6][1][0] = hevc_put_uni_w_epel_v24_12_avx2;
+            c->put_hevc_epel_uni_w[7][1][0] = hevc_put_uni_w_epel_v32_12_avx2;
+            c->put_hevc_epel_uni_w[8][1][0] = hevc_put_uni_w_epel_v48_12_avx2;
+            c->put_hevc_epel_uni_w[9][1][0] = hevc_put_uni_w_epel_v64_12_avx2;
+            c->put_hevc_epel_bi_w [5][1][0] = hevc_put_bi_w_epel_v16_12_avx2;
+            c->put_hevc_epel_bi_w [6][1][0] = hevc_put_bi_w_epel_v24_12_avx2;
+            c->put_hevc_epel_bi_w [7][1][0] = hevc_put_bi_w_epel_v32_12_avx2;
+            c->put_hevc_epel_bi_w [8][1][0] = hevc_put_bi_w_epel_v48_12_avx2;
+            c->put_hevc_epel_bi_w [9][1][0] = hevc_put_bi_w_epel_v64_12_avx2;
+
+            c->put_hevc_epel_uni_w[5][1][1] = hevc_put_uni_w_epel_hv16_12_avx2;
+            c->put_hevc_epel_uni_w[6][1][1] = hevc_put_uni_w_epel_hv24_12_avx2;
+            c->put_hevc_epel_uni_w[7][1][1] = hevc_put_uni_w_epel_hv32_12_avx2;
+            c->put_hevc_epel_uni_w[8][1][1] = hevc_put_uni_w_epel_hv48_12_avx2;
+            c->put_hevc_epel_uni_w[9][1][1] = hevc_put_uni_w_epel_hv64_12_avx2;
+            c->put_hevc_epel_bi_w [5][1][1] = hevc_put_bi_w_epel_hv16_12_avx2;
+            c->put_hevc_epel_bi_w [6][1][1] = hevc_put_bi_w_epel_hv24_12_avx2;
+            c->put_hevc_epel_bi_w [7][1][1] = hevc_put_bi_w_epel_hv32_12_avx2;
+            c->put_hevc_epel_bi_w [8][1][1] = hevc_put_bi_w_epel_hv48_12_avx2;
+            c->put_hevc_epel_bi_w [9][1][1] = hevc_put_bi_w_epel_hv64_12_avx2;
+
+            c->put_hevc_qpel_uni_w[5][0][1] = hevc_put_uni_w_qpel_h16_12_avx2;
+            c->put_hevc_qpel_uni_w[6][0][1] = hevc_put_uni_w_qpel_h24_12_avx2;
+            c->put_hevc_qpel_uni_w[7][0][1] = hevc_put_uni_w_qpel_h32_12_avx2;
+            c->put_hevc_qpel_uni_w[8][0][1] = hevc_put_uni_w_qpel_h48_12_avx2;
+            c->put_hevc_qpel_uni_w[9][0][1] = hevc_put_uni_w_qpel_h64_12_avx2;
+            c->put_hevc_qpel_bi_w [5][0][1] = hevc_put_bi_w_qpel_h16_12_avx2;
+            c->put_hevc_qpel_bi_w [6][0][1] = hevc_put_bi_w_qpel_h24_12_avx2;
+            c->put_hevc_qpel_bi_w [7][0][1] = hevc_put_bi_w_qpel_h32_12_avx2;
+            c->put_hevc_qpel_bi_w [8][0][1] = hevc_put_bi_w_qpel_h48_12_avx2;
+            c->put_hevc_qpel_bi_w [9][0][1] = hevc_put_bi_w_qpel_h64_12_avx2;
+
+            c->put_hevc_qpel_uni_w[5][1][0] = hevc_put_uni_w_qpel_v16_12_avx2;
+            c->put_hevc_qpel_uni_w[6][1][0] = hevc_put_uni_w_qpel_v24_12_avx2;
+            c->put_hevc_qpel_uni_w[7][1][0] = hevc_put_uni_w_qpel_v32_12_avx2;
+            c->put_hevc_qpel_uni_w[8][1][0] = hevc_put_uni_w_qpel_v48_12_avx2;
+            c->put_hevc_qpel_uni_w[9][1][0] = hevc_put_uni_w_qpel_v64_12_avx2;
+            c->put_hevc_qpel_bi_w [5][1][0] = hevc_put_bi_w_qpel_v16_12_avx2;
+            c->put_hevc_qpel_bi_w [6][1][0] = hevc_put_bi_w_qpel_v24_12_avx2;
+            c->put_hevc_qpel_bi_w [7][1][0] = hevc_put_bi_w_qpel_v32_12_avx2;
+            c->put_hevc_qpel_bi_w [8][1][0] = hevc_put_bi_w_qpel_v48_12_avx2;
+            c->put_hevc_qpel_bi_w [9][1][0] = hevc_put_bi_w_qpel_v64_12_avx2;
+
+            c->put_hevc_qpel_uni_w[5][1][1] = hevc_put_uni_w_qpel_hv16_12_avx2;
+            c->put_hevc_qpel_uni_w[6][1][1] = hevc_put_uni_w_qpel_hv24_12_avx2;
+            c->put_hevc_qpel_uni_w[7][1][1] = hevc_put_uni_w_qpel_hv32_12_avx2;
+            c->put_hevc_qpel_uni_w[8][1][1] = hevc_put_uni_w_qpel_hv48_12_avx2;
+            c->put_hevc_qpel_uni_w[9][1][1] = hevc_put_uni_w_qpel_hv64_12_avx2;
+            c->put_hevc_qpel_bi_w [5][1][1] = hevc_put_bi_w_qpel_hv16_12_avx2;
+            c->put_hevc_qpel_bi_w [6][1][1] = hevc_put_bi_w_qpel_hv24_12_avx2;
+            c->put_hevc_qpel_bi_w [7][1][1] = hevc_put_bi_w_qpel_hv32_12_avx2;
+            c->put_hevc_qpel_bi_w [8][1][1] = hevc_put_bi_w_qpel_hv48_12_avx2;
+            c->put_hevc_qpel_bi_w [9][1][1] = hevc_put_bi_w_qpel_hv64_12_avx2;
 
             c->put_hevc_epel[5][0][0] = hevc_put_pel_pixels16_12_avx2;
             c->put_hevc_epel[6][0][0] = hevc_put_pel_pixels24_12_avx2;
@@ -1630,6 +1989,9 @@ void ff_hevc_dsp_init_x86(HEVCDSPContext *c, const int bit_depth)
             c->put_hevc_qpel_bi[7][1][1] = ff_hevc_put_bi_qpel_hv32_12_avx2;
             c->put_hevc_qpel_bi[8][1][1] = ff_hevc_put_bi_qpel_hv48_12_avx2;
             c->put_hevc_qpel_bi[9][1][1] = ff_hevc_put_bi_qpel_hv64_12_avx2;
+#endif
+            c->add_residual[2] = ff_hevc_add_residual_16_12_avx2;
+            c->add_residual[3] = ff_hevc_add_residual_32_12_avx2;
 #endif
             c->idct_dc[2] = ff_hevc_idct_16x16_dc_12_avx2;
             c->idct_dc[3] = ff_hevc_idct_32x32_dc_12_avx2;

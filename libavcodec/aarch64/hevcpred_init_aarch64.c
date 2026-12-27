@@ -70,6 +70,10 @@ void ff_hevc_pred_planar_16x16_10_neon(uint8_t *src, const uint8_t *top,
                                        const uint8_t *left, ptrdiff_t stride);
 void ff_hevc_pred_planar_32x32_10_neon(uint8_t *src, const uint8_t *top,
                                        const uint8_t *left, ptrdiff_t stride);
+void ff_hevc_pred_planar_16x16_12_neon(uint8_t *src, const uint8_t *top,
+                                       const uint8_t *left, ptrdiff_t stride);
+void ff_hevc_pred_planar_32x32_12_neon(uint8_t *src, const uint8_t *top,
+                                       const uint8_t *left, ptrdiff_t stride);
 
 // 3-tap reference sample filter (8-bit & 9/10/12-bit)
 void ff_hevc_ref_filter_3tap_8x8_8_neon(uint8_t *filtered_left,
@@ -103,6 +107,8 @@ void ff_hevc_ref_filter_strong_8_neon(uint8_t *filtered_top, uint8_t *left,
                                       const uint8_t *top);
 void ff_hevc_ref_filter_strong_10_neon(uint8_t *filtered_top, uint8_t *left,
                                        const uint8_t *top);
+void ff_hevc_ref_filter_strong_12_neon(uint8_t *filtered_top, uint8_t *left,
+                                       const uint8_t *top);
 
 // Angular prediction — all 33 modes (2..34)
 void ff_hevc_pred_angular_4x4_8_neon(uint8_t *src, const uint8_t *top,
@@ -128,6 +134,19 @@ void ff_hevc_pred_angular_16x16_10_neon(uint8_t *src, const uint8_t *top,
                                         const uint8_t *left, ptrdiff_t stride,
                                         int c_idx, int mode);
 void ff_hevc_pred_angular_32x32_10_neon(uint8_t *src, const uint8_t *top,
+                                        const uint8_t *left, ptrdiff_t stride,
+                                        int c_idx, int mode);
+
+void ff_hevc_pred_angular_4x4_12_neon(uint8_t *src, const uint8_t *top,
+                                      const uint8_t *left, ptrdiff_t stride,
+                                      int c_idx, int mode);
+void ff_hevc_pred_angular_8x8_12_neon(uint8_t *src, const uint8_t *top,
+                                      const uint8_t *left, ptrdiff_t stride,
+                                      int c_idx, int mode);
+void ff_hevc_pred_angular_16x16_12_neon(uint8_t *src, const uint8_t *top,
+                                        const uint8_t *left, ptrdiff_t stride,
+                                        int c_idx, int mode);
+void ff_hevc_pred_angular_32x32_12_neon(uint8_t *src, const uint8_t *top,
                                         const uint8_t *left, ptrdiff_t stride,
                                         int c_idx, int mode);
 
@@ -218,8 +237,19 @@ av_cold void ff_hevc_pred_init_aarch64(HEVCPredContext *hpc, int bit_depth)
         }
     } else if (bit_depth == 12) {
         hpc->pred_dc            = pred_dc_10_neon;
+        hpc->pred_planar[0]     = ff_hevc_pred_planar_4x4_10_neon;
+        hpc->pred_planar[1]     = ff_hevc_pred_planar_8x8_10_neon;
+        hpc->pred_planar[2]     = ff_hevc_pred_planar_16x16_12_neon;
+        hpc->pred_planar[3]     = ff_hevc_pred_planar_32x32_12_neon;
+
         hpc->ref_filter_3tap[0] = ff_hevc_ref_filter_3tap_8x8_10_neon;
         hpc->ref_filter_3tap[1] = ff_hevc_ref_filter_3tap_16x16_10_neon;
         hpc->ref_filter_3tap[2] = ff_hevc_ref_filter_3tap_32x32_10_neon;
+        hpc->ref_filter_strong  = ff_hevc_ref_filter_strong_12_neon;
+
+        hpc->pred_angular[0]    = ff_hevc_pred_angular_4x4_12_neon;
+        hpc->pred_angular[1]    = ff_hevc_pred_angular_8x8_12_neon;
+        hpc->pred_angular[2]    = ff_hevc_pred_angular_16x16_12_neon;
+        hpc->pred_angular[3]    = ff_hevc_pred_angular_32x32_12_neon;
     }
 }

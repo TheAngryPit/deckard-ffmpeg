@@ -864,7 +864,15 @@ int ff_vvc_cabac_init(VVCLocalContext *lc,
 }
 
 //fixme
-static void vvc_refill2(CABACContext* c) {
+#if defined(__GNUC__) || defined(__clang__)
+#define VVC_LIKELY(x)   __builtin_expect(!!(x), 1)
+#define VVC_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define VVC_LIKELY(x)   (x)
+#define VVC_UNLIKELY(x) (x)
+#endif
+
+static av_noinline void vvc_refill2(CABACContext *c) {
     int i;
     unsigned x;
 #if !HAVE_FAST_CLZ
@@ -889,31 +897,69 @@ static void vvc_refill2(CABACContext* c) {
         c->bytestream += CABAC_BITS / 8;
 }
 
-static int inline vvc_get_cabac(CABACContext *c, VVCCabacState* base, const int ctx)
+static av_always_inline int vvc_norm_shift(int range)
+{
+#if HAVE_FAST_CLZ && (defined(__GNUC__) || AV_HAS_BUILTIN(__builtin_clz))
+    return __builtin_clz((unsigned)range) - 23;
+#elif HAVE_FAST_CLZ && defined(_MSC_VER)
+    return 8 - av_log2((unsigned)range);
+#else
+    return ff_h264_norm_shift[range];
+#endif
+}
+
+static av_always_inline int vvc_get_cabac_reg(CABACContext *c, VVCCabacState *base,
+                                              const int ctx, int *low_p, int *range_p)
 {
     VVCCabacState *s = base + ctx;
-    const int qRangeIdx = c->range >> 5;
-    const int pState = s->state[1] + (s->state[0] << 4);
-    const int valMps = pState >> 14;
-    const int RangeLPS = (qRangeIdx * ((valMps ? 32767 - pState : pState) >> 9 ) >> 1) + 4;
-    int bit, lps_mask;
+    int low   = *low_p;
+    int range = *range_p;
+    const unsigned s0 = s->state[0];
+    const unsigned s1 = s->state[1];
+    const unsigned pState = s1 + (s0 << 4);
+    const int p6          = (int)(pState >> 9);
+    const int valMps      = p6 >> 5;
+    const int pStateIdx   = (p6 ^ (-valMps)) & 31;
+    const int RangeLPS    = (((range >> 5) * pStateIdx) >> 1) + 4;
+    int bit, lps_mask, shift;
 
-    c->range -= RangeLPS;
-    lps_mask = ((c->range<<(CABAC_BITS+1)) - c->low)>>31;
+    range -= RangeLPS;
+    lps_mask = ((range << (CABAC_BITS + 1)) - low) >> 31;
 
-    c->low -= (c->range<<(CABAC_BITS+1)) & lps_mask;
-    c->range += (RangeLPS - c->range) & lps_mask;
+    low   -= (range << (CABAC_BITS + 1)) & lps_mask;
+    range += (RangeLPS - range) & lps_mask;
 
     bit = valMps ^ (lps_mask & 1);
 
-    lps_mask = ff_h264_norm_shift[c->range];
-    c->range <<= lps_mask;
-    c->low  <<= lps_mask;
+    shift = vvc_norm_shift(range);
+    range <<= shift;
+    low   <<= shift;
 
-    if (!(c->low & CABAC_MASK))
+    if (VVC_UNLIKELY(!(low & CABAC_MASK))) {
+        c->low = low;
         vvc_refill2(c);
-    s->state[0] = s->state[0] - (s->state[0] >> s->shift[0]) + (1023 * bit >> s->shift[0]);
-    s->state[1] = s->state[1] - (s->state[1] >> s->shift[1]) + (16383 * bit >> s->shift[1]);
+        low = c->low;
+    }
+    *low_p   = low;
+    *range_p = range;
+
+    {
+        const unsigned sh0   = s->shift[0];
+        const unsigned sh1   = s->shift[1];
+        const unsigned bmask = -(unsigned)bit;
+        s->state[0] = (uint16_t)(s0 - (s0 >> sh0) + ((bmask & 1023u)  >> sh0));
+        s->state[1] = (uint16_t)(s1 - (s1 >> sh1) + ((bmask & 16383u) >> sh1));
+    }
+    return bit;
+}
+
+static av_always_inline int vvc_get_cabac(CABACContext *c, VVCCabacState *base, const int ctx)
+{
+    int low   = c->low;
+    int range = c->range;
+    const int bit = vvc_get_cabac_reg(c, base, ctx, &low, &range);
+    c->low   = low;
+    c->range = range;
     return bit;
 }
 
@@ -1823,28 +1869,32 @@ int ff_vvc_transform_skip_flag(VVCLocalContext *lc, const int inc)
 }
 
 //9.3.4.2.7 Derivation process for the variables locNumSig, locSumAbsPass1
-static int get_local_sum(const int *level, const int w, const int h,
+static av_always_inline int get_local_sum(const int *level, const int w, const int h,
     const int xc, const int yc, const int hist_value)
 {
-    int loc_sum = 3 * hist_value;
     level += w * yc + xc;
-    if (xc < w - 1) {
-        loc_sum += level[1];
-        if (xc < w - 2)
-            loc_sum += level[2] - hist_value;
-        if (yc < h - 1)
-            loc_sum += level[w + 1] - hist_value;
+    if (VVC_LIKELY(xc < w - 2 && yc < h - 2))
+        return level[1] + level[2] + level[w] + level[w + 1] + level[w << 1];
+    {
+        int loc_sum = 3 * hist_value;
+        if (xc < w - 1) {
+            loc_sum += level[1];
+            if (xc < w - 2)
+                loc_sum += level[2] - hist_value;
+            if (yc < h - 1)
+                loc_sum += level[w + 1] - hist_value;
+        }
+        if (yc < h - 1) {
+            loc_sum += level[w];
+            if (yc < h - 2)
+                loc_sum += level[w << 1] - hist_value;
+        }
+        return loc_sum;
     }
-    if (yc < h - 1) {
-        loc_sum += level[w];
-        if (yc < h - 2)
-            loc_sum += level[w << 1] - hist_value;
-    }
-    return loc_sum;
 }
 
 //9.3.4.2.7 Derivation process for the variables locNumSig, locSumAbsPass1
-static int get_local_sum_ts(const int *level, const int w, const int h, const int xc, const int yc)
+static av_always_inline int get_local_sum_ts(const int *level, const int w, const int h, const int xc, const int yc)
 {
     int loc_sum = 0;
     level += w * yc + xc;
@@ -1855,40 +1905,26 @@ static int get_local_sum_ts(const int *level, const int w, const int h, const in
     return loc_sum;
 }
 
-static int get_gtx_flag_inc(const ResidualCoding* rc, const int xc, const int yc, const int last)
+static av_always_inline int get_gtx_flag_inc_fast(const ResidualCoding *rc,
+    const int xc, const int yc, const int last, const int loc_sum_abs_pass1_0)
 {
     const TransformBlock *tb = rc->tb;
-    int inc;
     if (last) {
-        const int incs[] = {0, 21, 21};
-        inc =  incs[tb->c_idx];
+        return tb->c_idx ? 21 : 0;
     } else {
         const int d = xc + yc;
         const int local_sum_sig = get_local_sum(rc->sig_coeff_flag,
-                tb->tb_width,tb->tb_height, xc, yc, rc->hist_value);
-        const int loc_sum_abs_pass1 = get_local_sum(rc->abs_level_pass1,
-                tb->tb_width, tb->tb_height, xc, yc, rc->hist_value);
-        const int offset = FFMIN(loc_sum_abs_pass1 - local_sum_sig, 4);
+                tb->tb_width, tb->tb_height, xc, yc, 0);
+        const int offset = FFMIN(loc_sum_abs_pass1_0 - local_sum_sig, 4);
 
         if (!tb->c_idx)
-            inc =  1 + offset + (!d ? 15 : (d < 3 ? 10 : (d < 10 ? 5 : 0)));
+            return 1 + offset + (!d ? 15 : (d < 3 ? 10 : (d < 10 ? 5 : 0)));
         else
-            inc = 22 + offset + (!d ? 5 : 0);
+            return 22 + offset + (!d ? 5 : 0);
     }
-    return inc;
 }
 
-static int abs_level_gtx_flag_decode(VVCLocalContext *lc, const int inc)
-{
-    return GET_CABAC(ABS_LEVEL_GTX_FLAG + inc);
-}
-
-static int par_level_flag_decode(VVCLocalContext *lc, const int inc)
-{
-    return GET_CABAC(PAR_LEVEL_FLAG + inc);
-}
-
-static int par_level_flag_ts_decode(VVCLocalContext *lc)
+static av_always_inline int par_level_flag_ts_decode(VVCLocalContext *lc)
 {
     const int inc = 32;
     return GET_CABAC(PAR_LEVEL_FLAG + inc);
@@ -1938,7 +1974,7 @@ static int sig_coeff_flag_decode(VVCLocalContext *lc, const ResidualCoding* rc, 
     return GET_CABAC(SIG_COEFF_FLAG + inc);
 }
 
-static int abs_get_rice_param(VVCLocalContext *lc, const ResidualCoding* rc,
+static av_always_inline int abs_get_rice_param(VVCLocalContext *lc, const ResidualCoding* rc,
                               const int xc, const int yc, const int base_level)
 {
     const VVCSPS *sps = lc->fc->ps.sps;
@@ -2077,7 +2113,7 @@ static int dec_abs_level_decode(VVCLocalContext *lc, const ResidualCoding *rc,
     return dec_abs_level;
 }
 
-static void ep_update_hist(EntryPoint *ep, ResidualCoding *rc,
+static av_always_inline void ep_update_hist(EntryPoint *ep, ResidualCoding *rc,
     const int remainder, const int addin)
 {
     int *stat = ep->stat_coeff + rc->tb->c_idx;
@@ -2293,63 +2329,112 @@ static inline int residual_coding_subblock(VVCLocalContext *lc, ResidualCoding *
 
     first_sig_scan_pos_sb = rc->num_sb_coeff;
     last_sig_scan_pos_sb = -1;
-    first_pos_mode0 = (i == rc->last_sub_block ? rc->last_scan_pos : rc->num_sb_coeff -1);
+    first_pos_mode0 = (i == rc->last_sub_block ? rc->last_scan_pos : rc->num_sb_coeff - 1);
     first_pos_mode1 = first_pos_mode0;
-    for (n = first_pos_mode0; n >= 0 && rc->rem_bins_pass1 >= 4; n--) {
-        const int xc   = (xs << rc->log2_sb_w) + rc->scan_x_off[n];
-        const int yc   = (ys << rc->log2_sb_h) + rc->scan_y_off[n];
-        const int last = (xc == rc->last_significant_coeff_x && yc == rc->last_significant_coeff_y);
-        int *abs_level_pass1 = rc->abs_level_pass1 + yc * tb->tb_width + xc;
-        int *sig_coeff_flag  = rc->sig_coeff_flag + yc * tb->tb_width + xc;
+    {
+        CABACContext *const cc     = &lc->ep->cc;
+        VVCCabacState *const state = lc->ep->cabac_state;
+        const int tb_w             = tb->tb_width;
+        const int tb_h             = tb->tb_height;
+        const int c_idx            = tb->c_idx;
+        const int dep_quant        = rsh->sh_dep_quant_used_flag;
+        const int sb_x             = xs << rc->log2_sb_w;
+        const int sb_y             = ys << rc->log2_sb_h;
+        const int last_x           = rc->last_significant_coeff_x;
+        const int last_y           = rc->last_significant_coeff_y;
+        const uint8_t *const scan_x = rc->scan_x_off;
+        const uint8_t *const scan_y = rc->scan_y_off;
+        int rem_bins               = rc->rem_bins_pass1;
+        int qstate                 = rc->qstate;
+        int low                    = cc->low;
+        int range                  = cc->range;
+        int has_gt2                = 0;
 
-        if ((n > 0 || !infer_sb_dc_sig_coeff_flag ) && !last) {
-            *sig_coeff_flag = sig_coeff_flag_decode(lc, rc, xc, yc);
-            rc->rem_bins_pass1--;
-            if (*sig_coeff_flag)
-                infer_sb_dc_sig_coeff_flag = 0;
-        } else {
-            *sig_coeff_flag = last || (!rc->scan_x_off[n] && !rc ->scan_y_off[n] &&
-                infer_sb_dc_sig_coeff_flag);
-        }
-        *abs_level_pass1 = 0;
-        if (*sig_coeff_flag) {
-            int abs_level_gt1_flag, par_level_flag = 0;
-            const int inc = get_gtx_flag_inc(rc, xc, yc, last);
-            abs_level_gt1_flag = abs_level_gtx_flag_decode(lc, inc);
-            rc->rem_bins_pass1--;
-            if (abs_level_gt1_flag) {
-                par_level_flag = par_level_flag_decode(lc, inc);
-                abs_level_gt2_flag[n] = abs_level_gtx_flag_decode(lc, inc + 32);
-                rc->rem_bins_pass1 -= 2;
+        for (n = first_pos_mode0; n >= 0 && rem_bins >= 4; n--) {
+            const int xc   = sb_x + scan_x[n];
+            const int yc   = sb_y + scan_y[n];
+            const int last = (xc == last_x && yc == last_y);
+            const int off  = yc * tb_w + xc;
+            int *const abs_level_pass1 = rc->abs_level_pass1 + off;
+            int *const sig_coeff_flag  = rc->sig_coeff_flag + off;
+            int loc_sum_p1 = 0;
+            int have_loc_sum = 0;
+
+            if ((n > 0 || !infer_sb_dc_sig_coeff_flag) && !last) {
+                const int d = xc + yc;
+                const int qs_off = qstate > 1 ? qstate - 1 : 0;
+                int inc;
+                loc_sum_p1 = get_local_sum(rc->abs_level_pass1, tb_w, tb_h, xc, yc, 0);
+                have_loc_sum = 1;
+                if (!c_idx)
+                    inc = 12 * qs_off + FFMIN((loc_sum_p1 + 1) >> 1, 3) + (d < 2 ? 8 : (d < 5 ? 4 : 0));
+                else
+                    inc = 36 + 8 * qs_off + FFMIN((loc_sum_p1 + 1) >> 1, 3) + (d < 2 ? 4 : 0);
+                *sig_coeff_flag = vvc_get_cabac_reg(cc, state, SIG_COEFF_FLAG + inc, &low, &range);
+                rem_bins--;
+                if (*sig_coeff_flag)
+                    infer_sb_dc_sig_coeff_flag = 0;
+            } else {
+                *sig_coeff_flag = last || (!scan_x[n] && !scan_y[n] && infer_sb_dc_sig_coeff_flag);
+            }
+            *abs_level_pass1 = 0;
+            if (*sig_coeff_flag) {
+                int abs_level_gt1_flag, par_level_flag = 0;
+                int inc;
+                if (!last && !have_loc_sum)
+                    loc_sum_p1 = get_local_sum(rc->abs_level_pass1, tb_w, tb_h, xc, yc, 0);
+                inc = get_gtx_flag_inc_fast(rc, xc, yc, last, loc_sum_p1);
+                abs_level_gt1_flag = vvc_get_cabac_reg(cc, state, ABS_LEVEL_GTX_FLAG + inc, &low, &range);
+                rem_bins--;
+                if (abs_level_gt1_flag) {
+                    const int gt2 = (par_level_flag = vvc_get_cabac_reg(cc, state, PAR_LEVEL_FLAG + inc, &low, &range),
+                                     vvc_get_cabac_reg(cc, state, ABS_LEVEL_GTX_FLAG + inc + 32, &low, &range));
+                    abs_level_gt2_flag[n] = gt2;
+                    has_gt2 |= gt2;
+                    rem_bins -= 2;
+                } else {
+                    abs_level_gt2_flag[n] = 0;
+                }
+                if (last_sig_scan_pos_sb == -1)
+                    last_sig_scan_pos_sb = n;
+                first_sig_scan_pos_sb = n;
+
+                *abs_level_pass1 =
+                    1 + par_level_flag + abs_level_gt1_flag + (abs_level_gt2_flag[n] << 1);
             } else {
                 abs_level_gt2_flag[n] = 0;
             }
-            if (last_sig_scan_pos_sb == -1)
-                last_sig_scan_pos_sb = n;
-            first_sig_scan_pos_sb = n;
 
-            *abs_level_pass1 =
-                1  + par_level_flag + abs_level_gt1_flag + (abs_level_gt2_flag[n] << 1);
-        } else {
-            abs_level_gt2_flag[n] = 0;
+            if (dep_quant)
+                qstate = qstate_translate_table[qstate][*abs_level_pass1 & 1];
+
+            first_pos_mode1 = n - 1;
         }
+        cc->low            = low;
+        cc->range          = range;
+        rc->rem_bins_pass1 = rem_bins;
+        rc->qstate         = qstate;
 
-        if (rsh->sh_dep_quant_used_flag)
-            rc->qstate = qstate_translate_table[rc->qstate][*abs_level_pass1 & 1];
-
-        first_pos_mode1 = n - 1;
-    }
-    for (n = first_pos_mode0; n > first_pos_mode1; n--) {
-        const int xc = (xs << rc->log2_sb_w) + rc->scan_x_off[n];
-        const int yc = (ys << rc->log2_sb_h) + rc->scan_y_off[n];
-        const int *abs_level_pass1 = rc->abs_level_pass1 + yc * tb->tb_width + xc;
-        int *abs_level             = rc->abs_level + yc * tb->tb_width + xc;
-
-        *abs_level = *abs_level_pass1;
-        if (abs_level_gt2_flag[n]) {
-            const int abs_remainder = abs_remainder_decode(lc, rc, xc, yc);
-            ep_update_hist(lc->ep, rc, abs_remainder, 2);
-            *abs_level += 2 * abs_remainder;
+        if (has_gt2) {
+            for (n = first_pos_mode0; n > first_pos_mode1; n--) {
+                const int xc  = sb_x + scan_x[n];
+                const int yc  = sb_y + scan_y[n];
+                const int off = yc * tb_w + xc;
+                int val = rc->abs_level_pass1[off];
+                if (abs_level_gt2_flag[n]) {
+                    const int abs_remainder = abs_remainder_decode(lc, rc, xc, yc);
+                    ep_update_hist(lc->ep, rc, abs_remainder, 2);
+                    val += 2 * abs_remainder;
+                }
+                rc->abs_level[off] = val;
+            }
+        } else {
+            for (n = first_pos_mode0; n > first_pos_mode1; n--) {
+                const int xc  = sb_x + scan_x[n];
+                const int yc  = sb_y + scan_y[n];
+                const int off = yc * tb_w + xc;
+                rc->abs_level[off] = rc->abs_level_pass1[off];
+            }
         }
     }
     for (n = first_pos_mode1; n >= 0; n--) {

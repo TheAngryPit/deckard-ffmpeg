@@ -75,6 +75,35 @@ void ff_copy_plane_8_avx2(int32_t *dst, const uint8_t *src,
 void ff_copy_plane_16_avx2(int32_t *dst, const uint16_t *src,
                            ptrdiff_t src_linesize, int width, int height,
                            int bias);
+void ff_dequant_float_avx2(float *dst, ptrdiff_t dst_stride,
+                           const int32_t *src, ptrdiff_t src_stride,
+                           int width, int height, const float *fscale);
+void ff_dequant_int_53_avx2(int32_t *dst, ptrdiff_t dst_stride,
+                            const int32_t *src, ptrdiff_t src_stride,
+                            int width, int height, int downshift);
+void ff_dequant_int_97_avx2(int32_t *dst, ptrdiff_t dst_stride,
+                            const int32_t *src, ptrdiff_t src_stride,
+                            int width, int height, int32_t scale);
+void ff_write_plane_8_float_avx2(uint8_t *dst, const float *src, int len,
+                                 int dc_shift, int max_val, int lshift);
+void ff_write_plane_8_int_avx2(uint8_t *dst, const int32_t *src, int len,
+                               int dc_shift, int max_val, int lshift);
+void ff_write_plane_16_float_avx2(uint16_t *dst, const float *src, int len,
+                                  int dc_shift, int max_val, int lshift);
+void ff_write_plane_16_int_avx2(uint16_t *dst, const int32_t *src, int len,
+                                int dc_shift, int max_val, int lshift);
+void ff_write_packed3_8_float_avx2(uint8_t *dst, const float *src0,
+                                   const float *src1, const float *src2,
+                                   int len, int dc_shift, int max_val, int lshift);
+void ff_write_packed3_8_int_avx2(uint8_t *dst, const int32_t *src0,
+                                 const int32_t *src1, const int32_t *src2,
+                                 int len, int dc_shift, int max_val, int lshift);
+void ff_write_packed3_16_float_avx2(uint16_t *dst, const float *src0,
+                                    const float *src1, const float *src2,
+                                    int len, int dc_shift, int max_val, int lshift);
+void ff_write_packed3_16_int_avx2(uint16_t *dst, const int32_t *src0,
+                                  const int32_t *src1, const int32_t *src2,
+                                  int len, int dc_shift, int max_val, int lshift);
 
 #if HAVE_AVX512_EXTERNAL
 void ff_dwt_hor_fwd_53_avx512(int32_t *data, int32_t *tmp, int len, int cas);
@@ -150,6 +179,17 @@ av_cold void ff_jpeg2000dsp_init_x86(Jpeg2000DSPContext *c)
         c->cblk_quant_prep_97       = ff_cblk_quant_prep_97_avx2;
         c->copy_plane_8             = ff_copy_plane_8_avx2;
         c->copy_plane_16            = ff_copy_plane_16_avx2;
+        c->dequant_float            = ff_dequant_float_avx2;
+        c->dequant_int_53           = ff_dequant_int_53_avx2;
+        c->dequant_int_97           = ff_dequant_int_97_avx2;
+        c->write_plane_8_float      = ff_write_plane_8_float_avx2;
+        c->write_plane_8_int        = ff_write_plane_8_int_avx2;
+        c->write_plane_16_float     = ff_write_plane_16_float_avx2;
+        c->write_plane_16_int       = ff_write_plane_16_int_avx2;
+        c->write_packed3_8_float    = ff_write_packed3_8_float_avx2;
+        c->write_packed3_8_int      = ff_write_packed3_8_int_avx2;
+        c->write_packed3_16_float   = ff_write_packed3_16_float_avx2;
+        c->write_packed3_16_int     = ff_write_packed3_16_int_avx2;
 #endif
     }
 

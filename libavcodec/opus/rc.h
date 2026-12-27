@@ -31,6 +31,13 @@
 
 #define opus_ilog(i) (av_log2(i) + !!(i))
 
+#define OPUS_RC_BITS  32
+#define OPUS_RC_SYM   8
+#define OPUS_RC_CEIL  ((1 << OPUS_RC_SYM) - 1)
+#define OPUS_RC_TOP   (1u << 31)
+#define OPUS_RC_BOT   (OPUS_RC_TOP >> OPUS_RC_SYM)
+#define OPUS_RC_SHIFT (OPUS_RC_BITS - OPUS_RC_SYM - 1)
+
 typedef struct RawBitsContext {
     const uint8_t *position;
     uint32_t bytes;
@@ -85,6 +92,83 @@ static av_always_inline uint32_t opus_rc_tell_frac(const OpusRangeCoder *rc)
 
 uint32_t ff_opus_rc_dec_cdf(OpusRangeCoder *rc, const uint16_t *cdf);
 void     ff_opus_rc_enc_cdf(OpusRangeCoder *rc, int val, const uint16_t *cdf);
+
+static av_always_inline void opus_rc_dec_normalize(OpusRangeCoder *rc)
+{
+    while (rc->range <= OPUS_RC_BOT) {
+        rc->value = ((rc->value << OPUS_RC_SYM) | (get_bits(&rc->gb, OPUS_RC_SYM) ^ OPUS_RC_CEIL)) & (OPUS_RC_TOP - 1);
+        rc->range     <<= OPUS_RC_SYM;
+        rc->total_bits += OPUS_RC_SYM;
+    }
+}
+
+static av_always_inline uint32_t opus_rc_dec_cdf_common(OpusRangeCoder *rc,
+                                                        const uint16_t *cdf,
+                                                        uint32_t total,
+                                                        uint32_t scale)
+{
+    uint32_t total_scaled = total * scale;
+    uint32_t u = (rc->value < total_scaled) ? (total_scaled - rc->value) : 1;
+    uint32_t k = 0;
+    uint32_t low_scaled = 0, high_scaled;
+
+    while ((high_scaled = cdf[k] * scale) < u) {
+        low_scaled = high_scaled;
+        k++;
+    }
+
+    rc->value -= total_scaled - high_scaled;
+    rc->range  = low_scaled ? (high_scaled - low_scaled)
+                            : (rc->range - (total_scaled - high_scaled));
+    opus_rc_dec_normalize(rc);
+
+    return k;
+}
+
+/* Fast inline zero-division decoder for SILK CDFs (total == 256) */
+static av_always_inline uint32_t opus_rc_dec_cdf_256(OpusRangeCoder *rc,
+                                                     const uint16_t *cdf)
+{
+    uint32_t scale = rc->range >> 8;
+    uint32_t total_scaled = scale << 8;
+    uint32_t u = (rc->value < total_scaled) ? (total_scaled - rc->value) : 1;
+    uint32_t k = 0;
+    uint32_t low_scaled = 0, high_scaled;
+
+    cdf++;
+    while ((high_scaled = cdf[k] * scale) < u) {
+        low_scaled = high_scaled;
+        k++;
+    }
+
+    rc->value -= total_scaled - high_scaled;
+    rc->range  = low_scaled ? (high_scaled - low_scaled)
+                            : (rc->range - (total_scaled - high_scaled));
+    opus_rc_dec_normalize(rc);
+
+    return k;
+}
+
+/* Ultra-fast zero-division branch for binary SILK CDFs {256, p, 256}, 1 <= p <= 255 */
+static av_always_inline uint32_t opus_rc_dec_cdf_256_bin(OpusRangeCoder *rc,
+                                                         const uint16_t *cdf)
+{
+    uint32_t scale  = rc->range >> 8;
+    uint32_t thresh = (256u - cdf[1]) * scale;
+    uint32_t k;
+
+    if (rc->value >= thresh) {
+        rc->value -= thresh;
+        rc->range -= thresh;
+        k = 0;
+    } else {
+        rc->range = thresh;
+        k = 1;
+    }
+
+    opus_rc_dec_normalize(rc);
+    return k;
+}
 
 uint32_t ff_opus_rc_dec_log(OpusRangeCoder *rc, uint32_t bits);
 void     ff_opus_rc_enc_log(OpusRangeCoder *rc, int val, uint32_t bits);

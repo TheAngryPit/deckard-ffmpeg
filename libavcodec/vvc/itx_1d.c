@@ -57,9 +57,11 @@
    Compact inverse discrete cosine transform circuit for MPEG video decoding.
  */
 
+#include <string.h>
 #include "data.h"
 #include "itx_1d.h"
 #include "libavutil/avutil.h"
+#include "libavutil/common.h"
 
 #define G2(m)  ((nz >  2) ? (m) : 0)
 #define G4(m)  ((nz >  4) ? (m) : 0)
@@ -705,4 +707,46 @@ void ff_vvc_inv_lfnst_1d(int *v, const int *u, int no_zero_size, int n_tr_s,
             t += u[i] * tr_mat[i * n_tr_s];
         v[j] = av_clip_intp2((t + 64) >> 7 , log2_transform_range);
      }
+}
+
+static vvc_itx_1d_fn const itx_1d_c_tab[VVC_N_TX_TYPE][VVC_N_TX_SIZE] = {
+    [VVC_DCT2] = {
+        ff_vvc_inv_dct2_2, ff_vvc_inv_dct2_4,  ff_vvc_inv_dct2_8,
+        ff_vvc_inv_dct2_16, ff_vvc_inv_dct2_32, ff_vvc_inv_dct2_64,
+    },
+    [VVC_DST7] = {
+        NULL, ff_vvc_inv_dst7_4, ff_vvc_inv_dst7_8,
+        ff_vvc_inv_dst7_16, ff_vvc_inv_dst7_32, NULL,
+    },
+    [VVC_DCT8] = {
+        NULL, ff_vvc_inv_dct8_4, ff_vvc_inv_dct8_8,
+        ff_vvc_inv_dct8_16, ff_vvc_inv_dct8_32, NULL,
+    },
+};
+
+void ff_vvc_itx_2d_c(int *coeffs, const int w, const int h, const size_t nzw, const size_t nzh,
+    const enum VVCTxType trh, const enum VVCTxType trv,
+    const int shift0, const int shift1, const int log2_transform_range)
+{
+    const vvc_itx_1d_fn fn_v = itx_1d_c_tab[trv][av_log2(h) - 1];
+    const vvc_itx_1d_fn fn_h = itx_1d_c_tab[trh][av_log2(w) - 1];
+    const int add0 = 1 << (shift0 - 1);
+    const int add1 = 1 << (shift1 - 1);
+
+    for (size_t x = 0; x < nzw; x++)
+        fn_v(coeffs + x, w, nzh);
+
+    for (int y = 0; y < h; y++) {
+        int *p = coeffs + y * w;
+        for (size_t x = 0; x < nzw; x++)
+            p[x] = av_clip_intp2((p[x] + add0) >> shift0, log2_transform_range);
+        if (w > (int)nzw)
+            memset(p + nzw, 0, sizeof(*p) * (w - nzw));
+    }
+
+    for (int y = 0; y < h; y++)
+        fn_h(coeffs + y * w, 1, nzw);
+
+    for (int i = 0; i < w * h; i++)
+        coeffs[i] = (coeffs[i] + add1) >> shift1;
 }

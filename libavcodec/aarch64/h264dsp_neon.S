@@ -1742,3 +1742,132 @@ function ff_biweight_h264_pixels_4_neon_10, export=1
         b.ne            1b
         ret
 endfunc
+
+/*
+ * void ff_h264_loop_filter_strength_neon(int16_t bS[2][4][4], uint8_t nnz[40],
+ *                                        int8_t ref[2][40], int16_t mv[2][40][2],
+ *                                        int bidir, int edges, int step,
+ *                                        int mask_mv0, int mask_mv1, int field)
+ */
+.macro  lfs_iter_neon   limit_reg, step_op, mask_reg, bs_ptr, d_idx, mask_dir, bidir
+        mov             x10, #0
+1:
+.if \mask_dir == 0
+        movi            v0.8b, #0
+.endif
+        tst             w10, \mask_reg
+        b.ne            2f
+        add             x13, x2, x10
+        add             x14, x3, x10, lsl #2
+.if \bidir == 1
+        ldur            s2, [x13, #\d_idx]
+        ldur            s3, [x13, #(\d_idx + 40)]
+        ins             v2.s[1], v3.s[0]
+        ldr             s0, [x13]
+        ldr             s1, [x13, #40]
+        dup             v0.2s, v0.s[0]
+        dup             v1.2s, v1.s[0]
+        ext             v3.8b, v2.8b, v2.8b, #4
+        sub             v0.8b, v0.8b, v2.8b
+        sub             v1.8b, v1.8b, v3.8b
+        orr             v0.8b, v0.8b, v1.8b
+
+        ldur            q1, [x14, #(\d_idx * 4)]
+        ldr             q2, [x14]
+        ldr             q3, [x14, #160]
+        sub             v16.8h, v1.8h, v2.8h
+        sub             v17.8h, v1.8h, v3.8h
+        sqxtn           v16.8b, v16.8h
+        sqxtn2          v16.16b, v17.8h
+        add             v16.16b, v16.16b, v4.16b
+        uqsub           v16.16b, v16.16b, v5.16b
+        sqxtn           v16.8b, v16.8h
+        orr             v0.8b, v0.8b, v16.8b
+
+        ldur            q1, [x14, #(\d_idx * 4 + 160)]
+        sub             v16.8h, v1.8h, v3.8h
+        sub             v17.8h, v1.8h, v2.8h
+        sqxtn           v16.8b, v16.8h
+        sqxtn2          v16.16b, v17.8h
+        add             v16.16b, v16.16b, v4.16b
+        uqsub           v16.16b, v16.16b, v5.16b
+        sqxtn           v16.8b, v16.8h
+        orr             v0.8b, v0.8b, v16.8b
+        ext             v1.8b, v0.8b, v0.8b, #4
+        umin            v0.8b, v0.8b, v1.8b
+.else
+        ldr             s0, [x13]
+        ldur            s2, [x13, #\d_idx]
+        sub             v0.8b, v0.8b, v2.8b
+        ldr             q1, [x14]
+        ldur            q2, [x14, #(\d_idx * 4)]
+        sub             v1.8h, v1.8h, v2.8h
+        sqxtn           v1.8b, v1.8h
+        add             v1.8b, v1.8b, v4.8b
+        uqsub           v1.8b, v1.8b, v5.8b
+        sqxtn           v1.8b, v1.8h
+        orr             v0.8b, v0.8b, v1.8b
+.endif
+2:
+        add             x15, x1, x10
+        ldr             s1, [x15]
+        ldur            s2, [x15, #\d_idx]
+        orr             v1.8b, v1.8b, v2.8b
+        umin            v1.8b, v1.8b, v7.8b
+        umin            v0.8b, v0.8b, v7.8b
+        add             v1.8b, v1.8b, v1.8b
+        umax            v1.8b, v1.8b, v0.8b
+        uxtl            v1.8h, v1.8b
+        str             d1, [\bs_ptr, x10]
+        add             x10, x10, \step_op
+        cmp             w10, \limit_reg
+        b.lt            1b
+.endm
+
+function ff_h264_loop_filter_strength_neon, export=1
+        ldr             w8, [sp, #0]            // mask_mv1
+#ifdef __APPLE__
+        ldr             w9, [sp, #4]            // field
+#else
+        ldr             w9, [sp, #8]            // field
+#endif
+        mov             w10, #0x0103
+        mov             w11, #0x0303
+        cmp             w9, #0
+        csel            w10, w11, w10, eq
+        dup             v4.8h, w10
+        add             v5.16b, v4.16b, v4.16b
+        movi            v7.8b, #1
+
+        lsl             w5, w5, #3              // edges * 8
+        lsl             w6, w6, #3              // step * 8
+        lsl             w7, w7, #3              // mask_mv0 * 8
+        lsl             w8, w8, #3              // mask_mv1 * 8
+
+        add             x1, x1, #12             // nnz + 12
+        add             x2, x2, #12             // ref + 12
+        add             x3, x3, #48             // mv  + 12 * 4
+        add             x12, x0, #32            // bS[1]
+
+        cbnz            w4, 10f
+        lfs_iter_neon   w5, x6, w8, x12, -8,  0, 0
+        lfs_iter_neon   #32, #8, w7, x0, -1, -1, 0
+        b               20f
+10:
+        lfs_iter_neon   w5, x6, w8, x12, -8,  0, 1
+        lfs_iter_neon   #32, #8, w7, x0, -1, -1, 1
+20:
+        ldp             d0, d1, [x0]
+        ldp             d2, d3, [x0, #16]
+        trn1            v4.4h, v0.4h, v1.4h
+        trn2            v5.4h, v0.4h, v1.4h
+        trn1            v6.4h, v2.4h, v3.4h
+        trn2            v7.4h, v2.4h, v3.4h
+        trn1            v0.2s, v4.2s, v6.2s
+        trn1            v1.2s, v5.2s, v7.2s
+        trn2            v2.2s, v4.2s, v6.2s
+        trn2            v3.2s, v5.2s, v7.2s
+        stp             d0, d1, [x0]
+        stp             d2, d3, [x0, #16]
+        ret
+endfunc

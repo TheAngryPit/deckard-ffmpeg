@@ -2318,6 +2318,820 @@ HEVC_PUT_BI_QPEL_HV_8_AVX2 64
 HEVC_PUT_HEVC_QPEL_HV 16, 10
 HEVC_PUT_HEVC_QPEL_HV 16, 12
 
+;-----------------------------------------------------------------------------
+; AVX2 10-bit & 12-bit Weighted Prediction (16 pixels/row in YMM)
+;-----------------------------------------------------------------------------
+%macro WEIGHTING_FUNCS_16_AVX2 1 ; bitd (10 or 12)
+cglobal hevc_put_uni_w16_%1, 4, 6, 9, dst, dststride, src, height, denom, wx, ox
+    movifnidn        r4d, denomm
+    lea              r4d, [r4d + 14 - %1]       ; shift = 14 - bitd + denom
+    vmovd            xm2, wxm
+    vpbroadcastw      m2, xm2                   ; WX
+    vmovd            xm4, r4d                   ; shift
+    dec              r4d
+    vmovd            xm6, r4d                   ; shift - 1
+    vpbroadcastd      m5, [pd_1]
+    vpslld            m5, m5, xm6               ; 1 << (shift - 1)
+    mov              r4d, oxm
+    shl              r4d, %1 - 8                ; ox << (bitd - 8)
+    vmovd            xm3, r4d
+    vpbroadcastd      m3, xm3                   ; OX
+    vpxor             m7, m7, m7
+    vmovdqa           m8, [max_pixels_%1]
+.loop:
+    vmovdqu           m0, [srcq]
+    vpmulhw           m6, m0, m2
+    vpmullw           m0, m0, m2
+    vpunpckhwd        m1, m0, m6
+    vpunpcklwd        m0, m0, m6
+    vpaddd            m0, m0, m5
+    vpaddd            m1, m1, m5
+    vpsrad            m0, m0, xm4
+    vpsrad            m1, m1, xm4
+    vpaddd            m0, m0, m3
+    vpaddd            m1, m1, m3
+    vpackssdw         m0, m0, m1
+    vpmaxsw           m0, m0, m7
+    vpminsw           m0, m0, m8
+    vmovdqu       [dstq], m0
+    add             dstq, dststrideq
+    add             srcq, 2*MAX_PB_SIZE
+    dec          heightd
+    jnz            .loop
+    RET
+
+cglobal hevc_put_bi_w16_%1, 4, 6, 8, dst, dststride, src, src2, height, denom, wx0, wx1, ox
+    movifnidn        r5d, denomm
+    vmovd            xm3, wx0m                  ; WX0
+    lea              r5d, [r5d + 14 - %1]       ; shift = 14 - bitd + denom
+    vmovd            xm2, wx1m                  ; WX1
+    vmovd            xm0, r5d                   ; shift
+    vpunpcklwd       xm2, xm2, xm3              ; [WX1, WX0]
+    vpbroadcastd      m2, xm2
+    inc              r5d
+    vmovd            xm5, r5d                   ; shift + 1
+    mov              r5d, oxm
+    shl              r5d, %1 - 8                ; ox << (bitd - 8)
+    inc              r5d
+    vmovd            xm4, r5d
+    vpbroadcastd      m4, xm4
+    vpslld            m4, m4, xm0               ; offset = ((ox<<(bd-8)) + 1) << shift
+    movifnidn        r4d, heightm
+    vpxor             m6, m6, m6
+    vmovdqa           m7, [max_pixels_%1]
+.loop:
+    vmovdqu           m0, [srcq]
+    vmovdqu           m1, [src2q]
+    vpunpckhwd        m3, m0, m1
+    vpunpcklwd        m0, m0, m1
+    vpmaddwd          m0, m0, m2
+    vpmaddwd          m3, m3, m2
+    vpaddd            m0, m0, m4
+    vpaddd            m3, m3, m4
+    vpsrad            m0, m0, xm5
+    vpsrad            m3, m3, xm5
+    vpackssdw         m0, m0, m3
+    vpmaxsw           m0, m0, m6
+    vpminsw           m0, m0, m7
+    vmovdqu       [dstq], m0
+    add             dstq, dststrideq
+    add             srcq, 2*MAX_PB_SIZE
+    add            src2q, 2*MAX_PB_SIZE
+    dec              r4d
+    jnz            .loop
+    RET
+%endmacro
+
+WEIGHTING_FUNCS_16_AVX2 10
+WEIGHTING_FUNCS_16_AVX2 12
+
+;-----------------------------------------------------------------------------
+; 2-Row-Parallel AVX2 Small-Width (w=8) 10-bit & 12-bit HEVC MC
+; Packs row y (low 128b) + row y+1 (high 128b) in each YMM -> 2x throughput!
+;-----------------------------------------------------------------------------
+%macro STORE_2ROWS_8_HBD 5 ; mode (0=put,1=uni,2=bi), bd, m_zero, m_max, m_round
+%if %1 == 0
+    vmovdqu       [dstq], xm0
+    vextracti128  [dstq + 2*MAX_PB_SIZE], m0, 1
+%elif %1 == 1
+    vpmulhrsw      m0, m0, %5
+    vpmaxsw        m0, m0, %3
+    vpminsw        m0, m0, %4
+    vmovdqu       [dstq], xm0
+    vextracti128  [dstq + dststrideq], m0, 1
+%else
+    vmovdqu       xm1, [src2q]
+    vinserti128    m1, m1, [src2q + 2*MAX_PB_SIZE], 1
+    vpaddsw        m0, m0, m1
+    vpmulhrsw      m0, m0, %5
+    vpmaxsw        m0, m0, %3
+    vpminsw        m0, m0, %4
+    vmovdqu       [dstq], xm0
+    vextracti128  [dstq + dststrideq], m0, 1
+%endif
+%endmacro
+
+%macro STORE_1ROW_8_HBD 5 ; mode (0=put,1=uni,2=bi), bd, xm_zero, xm_max, xm_round
+%if %1 == 0
+    vmovdqu       [dstq], xm0
+%elif %1 == 1
+    vpmulhrsw     xm0, xm0, %5
+    vpmaxsw       xm0, xm0, %3
+    vpminsw       xm0, xm0, %4
+    vmovdqu       [dstq], xm0
+%else
+    vpaddsw       xm0, xm0, [src2q]
+    vpmulhrsw     xm0, xm0, %5
+    vpmaxsw       xm0, xm0, %3
+    vpminsw       xm0, xm0, %4
+    vmovdqu       [dstq], xm0
+%endif
+%endmacro
+
+%macro ADVANCE_2ROWS_8_HBD 1 ; mode (0=put,1=uni,2=bi)
+%if %1 == 0
+    add          dstq, 4*MAX_PB_SIZE
+%else
+    lea          dstq, [dstq + dststrideq*2]
+%endif
+    lea          srcq, [srcq + srcstrideq*2]
+%if %1 == 2
+    add         src2q, 4*MAX_PB_SIZE
+%endif
+%endmacro
+
+%macro PEL_PIXELS8_HBD_AVX2 1 ; bd (10 or 12)
+cglobal hevc_put_pel_pixels8_%1, 4, 4, 2, dst, src, srcstride, height
+    sub       heightd, 2
+    jl .tail
+.loop:
+    vmovdqu       xm0, [srcq]
+    vinserti128    m0, m0, [srcq + srcstrideq], 1
+    vpsllw         m0, m0, 14 - %1
+    vmovdqu    [dstq], xm0
+    vextracti128 [dstq + 2*MAX_PB_SIZE], m0, 1
+    add          dstq, 4*MAX_PB_SIZE
+    lea          srcq, [srcq + srcstrideq*2]
+    sub       heightd, 2
+    jge .loop
+.tail:
+    test      heightd, 1
+    jz .done
+    vmovdqu       xm0, [srcq]
+    vpsllw        xm0, xm0, 14 - %1
+    vmovdqu    [dstq], xm0
+.done:
+    RET
+
+cglobal hevc_put_uni_pel_pixels8_%1, 5, 5, 2, dst, dststride, src, srcstride, height
+    sub       heightd, 2
+    jl .tail
+.loop:
+    vmovdqu       xm0, [srcq]
+    vmovdqu       xm1, [srcq + srcstrideq]
+    vmovdqu    [dstq], xm0
+    vmovdqu [dstq + dststrideq], xm1
+    lea          dstq, [dstq + dststrideq*2]
+    lea          srcq, [srcq + srcstrideq*2]
+    sub       heightd, 2
+    jge .loop
+.tail:
+    test      heightd, 1
+    jz .done
+    vmovdqu       xm0, [srcq]
+    vmovdqu    [dstq], xm0
+.done:
+    RET
+
+cglobal hevc_put_bi_pel_pixels8_%1, 6, 6, 5, dst, dststride, src, srcstride, src2, height
+    vpxor          m2, m2, m2
+    vmovdqa        m3, [max_pixels_%1]
+    vmovdqa        m4, [pw_bi_%1]
+    sub       heightd, 2
+    jl .tail
+.loop:
+    vmovdqu       xm0, [srcq]
+    vinserti128    m0, m0, [srcq + srcstrideq], 1
+    vpsllw         m0, m0, 14 - %1
+    STORE_2ROWS_8_HBD 2, %1, m2, m3, m4
+    ADVANCE_2ROWS_8_HBD 2
+    sub       heightd, 2
+    jge .loop
+.tail:
+    test      heightd, 1
+    jz .done
+    vmovdqu       xm0, [srcq]
+    vpsllw        xm0, xm0, 14 - %1
+    STORE_1ROW_8_HBD 2, %1, xm2, xm3, xm4
+.done:
+    RET
+%endmacro
+
+; 2-row horizontal EPEL helper (result in %3, even/odd packed in-lane)
+%macro EPEL_H8_2ROWS_EO_HBD 5 ; bd, f01, f23, dst_m, src_ptr
+    vmovdqu       xm0, [%5 - 2]
+    vinserti128    m0, m0, [%5 + srcstrideq - 2], 1
+    vmovdqu       xm1, [%5 + 0]
+    vinserti128    m1, m1, [%5 + srcstrideq + 0], 1
+    vmovdqu       xm2, [%5 + 2]
+    vinserti128    m2, m2, [%5 + srcstrideq + 2], 1
+    vmovdqu       xm3, [%5 + 4]
+    vinserti128    m3, m3, [%5 + srcstrideq + 4], 1
+    vpmaddwd       m0, m0, %2
+    vpmaddwd       m1, m1, %2
+    vpmaddwd       m2, m2, %3
+    vpmaddwd       m3, m3, %3
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpsrad         m0, m0, %1 - 8
+    vpsrad         m1, m1, %1 - 8
+    vpackssdw      %4, m0, m1
+%endmacro
+
+%macro EPEL_H8_1ROW_EO_HBD 5 ; bd, f01_x, f23_x, dst_xm, src_ptr
+    vpmaddwd      xm0, %2, [%5 - 2]
+    vpmaddwd      xm1, %2, [%5 + 0]
+    vpmaddwd      xm2, %3, [%5 + 2]
+    vpmaddwd      xm3, %3, [%5 + 4]
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vpsrad        xm0, xm0, %1 - 8
+    vpsrad        xm1, xm1, %1 - 8
+    vpackssdw      %4, xm0, xm1
+%endmacro
+
+%macro EPEL_H8_HBD_AVX2 2 ; mode (0=put,1=uni,2=bi), bd
+%if %1 == 0
+cglobal hevc_put_epel_h8_%2, 5, 6, 7, dst, src, srcstride, height, mx, rfilter
+%elif %1 == 1
+cglobal hevc_put_uni_epel_h8_%2, 6, 7, 10, dst, dststride, src, srcstride, height, mx, rfilter
+%else
+cglobal hevc_put_bi_epel_h8_%2, 7, 8, 10, dst, dststride, src, srcstride, src2, height, mx, rfilter
+%endif
+    EPEL_FILTER    %2, mx, m4, m5, rfilter
+    vmovdqa        m6, [pb_interleave_eo16]
+%if %1 == 1
+    vpxor          m7, m7, m7
+    vmovdqa        m8, [max_pixels_%2]
+    vmovdqa        m9, [pw_%2]
+%elif %1 == 2
+    vpxor          m7, m7, m7
+    vmovdqa        m8, [max_pixels_%2]
+    vmovdqa        m9, [pw_bi_%2]
+%endif
+    sub       heightd, 2
+    jl .tail
+.loop:
+    EPEL_H8_2ROWS_EO_HBD %2, m4, m5, m0, srcq
+    vpshufb        m0, m0, m6
+    STORE_2ROWS_8_HBD %1, %2, m7, m8, m9
+    ADVANCE_2ROWS_8_HBD %1
+    sub       heightd, 2
+    jge .loop
+.tail:
+    test      heightd, 1
+    jz .done
+    EPEL_H8_1ROW_EO_HBD %2, xm4, xm5, xm0, srcq
+    vpshufb       xm0, xm0, xm6
+    STORE_1ROW_8_HBD %1, %2, xm7, xm8, xm9
+.done:
+    RET
+%endmacro
+
+%macro EPEL_V8_HBD_AVX2 2 ; mode (0=put,1=uni,2=bi), bd
+%if %1 == 0
+cglobal hevc_put_epel_v8_%2, 4, 7, 11, dst, src, srcstride, height, r3src, my, rfilter
+%elif %1 == 1
+cglobal hevc_put_uni_epel_v8_%2, 5, 8, 14, dst, dststride, src, srcstride, height, r3src, my, rfilter
+%else
+cglobal hevc_put_bi_epel_v8_%2, 6, 9, 14, dst, dststride, src, srcstride, src2, height, r3src, my, rfilter
+%endif
+    movifnidn     myd, mym
+    EPEL_FILTER    %2, my, m9, m10, rfilter
+%if %1 == 1
+    vpxor         m11, m11, m11
+    vmovdqa       m12, [max_pixels_%2]
+    vmovdqa       m13, [pw_%2]
+%elif %1 == 2
+    vpxor         m11, m11, m11
+    vmovdqa       m12, [max_pixels_%2]
+    vmovdqa       m13, [pw_bi_%2]
+%endif
+    sub          srcq, srcstrideq
+    vmovdqu       xm0, [srcq]
+    vmovdqu       xm1, [srcq + srcstrideq]
+    vmovdqu       xm8, [srcq + srcstrideq*2]
+    lea        r3srcq, [srcstrideq*3]
+    add          srcq, r3srcq
+    vinserti128    m0, m0, xm1, 1
+    vinserti128    m1, m1, xm8, 1
+    vpunpcklwd     m4, m0, m1
+    vpunpckhwd     m5, m0, m1
+    sub       heightd, 2
+    jl .tail
+.loop:
+    vmovdqu       xm2, [srcq]
+    vinserti128    m0, m8, xm2, 1
+    vmovdqu       xm8, [srcq + srcstrideq]
+    vinserti128    m1, m2, xm8, 1
+    vpunpcklwd     m6, m0, m1
+    vpunpckhwd     m7, m0, m1
+    vpmaddwd       m0, m4, m9
+    vpmaddwd       m1, m5, m9
+    vpmaddwd       m2, m6, m10
+    vpmaddwd       m3, m7, m10
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpsrad         m0, m0, %2 - 8
+    vpsrad         m1, m1, %2 - 8
+    vpackssdw      m0, m0, m1
+    vmovdqa        m4, m6
+    vmovdqa        m5, m7
+    STORE_2ROWS_8_HBD %1, %2, m11, m12, m13
+    ADVANCE_2ROWS_8_HBD %1
+    sub       heightd, 2
+    jge .loop
+.tail:
+    test      heightd, 1
+    jz .done
+    vmovdqu       xm2, [srcq]
+    vpunpcklwd    xm6, xm8, xm2
+    vpunpckhwd    xm7, xm8, xm2
+    vpmaddwd      xm0, xm4, xm9
+    vpmaddwd      xm1, xm5, xm9
+    vpmaddwd      xm2, xm6, xm10
+    vpmaddwd      xm3, xm7, xm10
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vpsrad        xm0, xm0, %2 - 8
+    vpsrad        xm1, xm1, %2 - 8
+    vpackssdw     xm0, xm0, xm1
+    STORE_1ROW_8_HBD %1, %2, xm11, xm12, xm13
+.done:
+    RET
+%endmacro
+
+%macro EPEL_HV8_HBD_AVX2 2 ; mode (0=put,1=uni,2=bi), bd
+%if %1 == 0
+cglobal hevc_put_epel_hv8_%2, 6, 7, 16, dst, src, srcstride, height, mx, my, r3src
+%elif %1 == 1
+cglobal hevc_put_uni_epel_hv8_%2, 7, 8, 16, dst, dststride, src, srcstride, height, mx, my, r3src
+%else
+cglobal hevc_put_bi_epel_hv8_%2, 8, 9, 16, dst, dststride, src, srcstride, src2, height, mx, my, r3src
+%endif
+    sub          srcq, srcstrideq
+    EPEL_HV_FILTER %2
+%if %1 == 1
+    vpxor          m9, m9, m9
+    vmovdqa       m10, [max_pixels_%2]
+    vmovdqa       m11, [pw_%2]
+%elif %1 == 2
+    vpxor          m9, m9, m9
+    vmovdqa       m10, [max_pixels_%2]
+    vmovdqa       m11, [pw_bi_%2]
+%endif
+    ; Preload 3 horizontal rows (-1, 0, +1)
+    EPEL_H8_2ROWS_EO_HBD %2, m14, m15, m6, srcq
+    lea          srcq, [srcq + srcstrideq*2]
+    EPEL_H8_1ROW_EO_HBD  %2, xm14, xm15, xm8, srcq
+    add          srcq, srcstrideq
+    vextracti128  xm1, m6, 1                    ; h_0
+    vinserti128    m1, m1, xm8, 1               ; [h_0 | h_1]
+    vpunpcklwd     m4, m6, m1                   ; [(h_-1, h_0) | (h_0, h_1)] lo
+    vpunpckhwd     m5, m6, m1                   ; [(h_-1, h_0) | (h_0, h_1)] hi
+    sub       heightd, 2
+    jl .tail
+.loop:
+    EPEL_H8_2ROWS_EO_HBD %2, m14, m15, m2, srcq ; [h_{y+2} | h_{y+3}]
+    vinserti128    m0, m8, xm2, 1               ; [h_{y+1} | h_{y+2}]
+    vextracti128  xm8, m2, 1                    ; h_{y+3}
+    vpunpcklwd     m6, m0, m2
+    vpunpckhwd     m7, m0, m2
+    vpmaddwd       m0, m4, m12
+    vpmaddwd       m1, m5, m12
+    vpmaddwd       m2, m6, m13
+    vpmaddwd       m3, m7, m13
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpsrad         m0, m0, 6
+    vpsrad         m1, m1, 6
+    vpackssdw      m0, m0, m1
+    vpshufb        m0, m0, [pb_interleave_eo16]
+    vmovdqa        m4, m6
+    vmovdqa        m5, m7
+    STORE_2ROWS_8_HBD %1, %2, m9, m10, m11
+    ADVANCE_2ROWS_8_HBD %1
+    sub       heightd, 2
+    jge .loop
+.tail:
+    test      heightd, 1
+    jz .done
+    EPEL_H8_1ROW_EO_HBD %2, xm14, xm15, xm2, srcq
+    vpunpcklwd    xm6, xm8, xm2
+    vpunpckhwd    xm7, xm8, xm2
+    vpmaddwd      xm0, xm4, xm12
+    vpmaddwd      xm1, xm5, xm12
+    vpmaddwd      xm2, xm6, xm13
+    vpmaddwd      xm3, xm7, xm13
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vpsrad        xm0, xm0, 6
+    vpsrad        xm1, xm1, 6
+    vpackssdw     xm0, xm0, xm1
+    vpshufb       xm0, xm0, [pb_interleave_eo16]
+    STORE_1ROW_8_HBD %1, %2, xm9, xm10, xm11
+.done:
+    RET
+%endmacro
+
+; 2-row horizontal QPEL helper (result in %3, clobbers m0..m3; filter base in %2)
+%macro QPEL_H8_2ROWS_EO_HBD 4 ; bd, filter_ptr, dst_m, src_ptr
+    vmovdqu       xm0, [%4 - 6]
+    vinserti128    m0, m0, [%4 + srcstrideq - 6], 1
+    vmovdqu       xm1, [%4 - 4]
+    vinserti128    m1, m1, [%4 + srcstrideq - 4], 1
+    vpmaddwd       m0, m0, [%2 + 0*32]
+    vpmaddwd       m1, m1, [%2 + 0*32]
+    vmovdqu       xm2, [%4 - 2]
+    vinserti128    m2, m2, [%4 + srcstrideq - 2], 1
+    vmovdqu       xm3, [%4 + 0]
+    vinserti128    m3, m3, [%4 + srcstrideq + 0], 1
+    vpmaddwd       m2, m2, [%2 + 1*32]
+    vpmaddwd       m3, m3, [%2 + 1*32]
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vmovdqu       xm2, [%4 + 2]
+    vinserti128    m2, m2, [%4 + srcstrideq + 2], 1
+    vmovdqu       xm3, [%4 + 4]
+    vinserti128    m3, m3, [%4 + srcstrideq + 4], 1
+    vpmaddwd       m2, m2, [%2 + 2*32]
+    vpmaddwd       m3, m3, [%2 + 2*32]
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vmovdqu       xm2, [%4 + 6]
+    vinserti128    m2, m2, [%4 + srcstrideq + 6], 1
+    vmovdqu       xm3, [%4 + 8]
+    vinserti128    m3, m3, [%4 + srcstrideq + 8], 1
+    vpmaddwd       m2, m2, [%2 + 3*32]
+    vpmaddwd       m3, m3, [%2 + 3*32]
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpsrad         m0, m0, %1 - 8
+    vpsrad         m1, m1, %1 - 8
+    vpackssdw      %3, m0, m1
+%endmacro
+
+%macro QPEL_H8_1ROW_EO_HBD 4 ; bd, filter_ptr, dst_xm, src_ptr
+    vmovdqa       xm2, [%2 + 0*32]
+    vpmaddwd      xm0, xm2, [%4 - 6]
+    vpmaddwd      xm1, xm2, [%4 - 4]
+    vmovdqa       xm3, [%2 + 1*32]
+    vpmaddwd      xm2, xm3, [%4 - 2]
+    vpmaddwd      xm3, xm3, [%4 + 0]
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vmovdqa       xm3, [%2 + 2*32]
+    vpmaddwd      xm2, xm3, [%4 + 2]
+    vpmaddwd      xm3, xm3, [%4 + 4]
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vmovdqa       xm3, [%2 + 3*32]
+    vpmaddwd      xm2, xm3, [%4 + 6]
+    vpmaddwd      xm3, xm3, [%4 + 8]
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vpsrad        xm0, xm0, %1 - 8
+    vpsrad        xm1, xm1, %1 - 8
+    vpackssdw      %3, xm0, xm1
+%endmacro
+
+%macro QPEL_H8_HBD_AVX2 2 ; mode (0=put,1=uni,2=bi), bd
+%if %1 == 0
+cglobal hevc_put_qpel_h8_%2, 5, 6, 5, dst, src, srcstride, height, mx, rfilter
+%elif %1 == 1
+cglobal hevc_put_uni_qpel_h8_%2, 6, 7, 8, dst, dststride, src, srcstride, height, mx, rfilter
+%else
+cglobal hevc_put_bi_qpel_h8_%2, 7, 8, 8, dst, dststride, src, srcstride, src2, height, mx, rfilter
+%endif
+    lea      rfilterq, [hevc_qpel_filters_avx2_%2]
+    sub           mxq, 1
+    shl           mxq, 7
+    add      rfilterq, mxq
+    vmovdqa        m4, [pb_interleave_eo16]
+%if %1 == 1
+    vpxor          m5, m5, m5
+    vmovdqa        m6, [max_pixels_%2]
+    vmovdqa        m7, [pw_%2]
+%elif %1 == 2
+    vpxor          m5, m5, m5
+    vmovdqa        m6, [max_pixels_%2]
+    vmovdqa        m7, [pw_bi_%2]
+%endif
+    sub       heightd, 2
+    jl .tail
+.loop:
+    QPEL_H8_2ROWS_EO_HBD %2, rfilterq, m0, srcq
+    vpshufb        m0, m0, m4
+    STORE_2ROWS_8_HBD %1, %2, m5, m6, m7
+    ADVANCE_2ROWS_8_HBD %1
+    sub       heightd, 2
+    jge .loop
+.tail:
+    test      heightd, 1
+    jz .done
+    QPEL_H8_1ROW_EO_HBD %2, rfilterq, xm0, srcq
+    vpshufb       xm0, xm0, xm4
+    STORE_1ROW_8_HBD %1, %2, xm5, xm6, xm7
+.done:
+    RET
+%endmacro
+
+%macro QPEL_V8_2ROWS_STEP_HBD 8 ; mode, bd, p0l, p0h, p1l, p1h, p2l, p2h
+    vpmaddwd       m0, m%3, [rfilterq + 0*32]
+    vpmaddwd       m1, m%4, [rfilterq + 0*32]
+    vmovdqu       xm2, [srcq]
+    vinserti128    m3, m10, xm2, 1
+    vmovdqu      xm10, [srcq + srcstrideq]
+    vinserti128    m2, m2, xm10, 1
+    vpunpcklwd    m%3, m3, m2
+    vpunpckhwd    m%4, m3, m2
+    vpmaddwd       m2, m%5, [rfilterq + 1*32]
+    vpmaddwd       m3, m%6, [rfilterq + 1*32]
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpmaddwd       m2, m%7, [rfilterq + 2*32]
+    vpmaddwd       m3, m%8, [rfilterq + 2*32]
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpmaddwd       m2, m%3, [rfilterq + 3*32]
+    vpmaddwd       m3, m%4, [rfilterq + 3*32]
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpsrad         m0, m0, %2 - 8
+    vpsrad         m1, m1, %2 - 8
+    vpackssdw      m0, m0, m1
+    STORE_2ROWS_8_HBD %1, %2, m11, m12, m13
+    ADVANCE_2ROWS_8_HBD %1
+%endmacro
+
+%macro QPEL_V8_1ROW_STEP_HBD 8 ; mode, bd, p0l, p0h, p1l, p1h, p2l, p2h
+    vpmaddwd      xm0, xm%3, [rfilterq + 0*32]
+    vpmaddwd      xm1, xm%4, [rfilterq + 0*32]
+    vmovdqu       xm2, [srcq]
+    vpunpcklwd    xm3, xm10, xm2
+    vpunpckhwd    xm2, xm10, xm2
+    vpmaddwd      xm3, xm3, [rfilterq + 3*32]
+    vpmaddwd      xm2, xm2, [rfilterq + 3*32]
+    vpaddd        xm0, xm0, xm3
+    vpaddd        xm1, xm1, xm2
+    vpmaddwd      xm2, xm%5, [rfilterq + 1*32]
+    vpmaddwd      xm3, xm%6, [rfilterq + 1*32]
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vpmaddwd      xm2, xm%7, [rfilterq + 2*32]
+    vpmaddwd      xm3, xm%8, [rfilterq + 2*32]
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vpsrad        xm0, xm0, %2 - 8
+    vpsrad        xm1, xm1, %2 - 8
+    vpackssdw     xm0, xm0, xm1
+    STORE_1ROW_8_HBD %1, %2, xm11, xm12, xm13
+%endmacro
+
+%macro QPEL_V8_HBD_AVX2 2 ; mode (0=put,1=uni,2=bi), bd
+%if %1 == 0
+cglobal hevc_put_qpel_v8_%2, 4, 7, 11, dst, src, srcstride, height, r3src, my, rfilter
+%elif %1 == 1
+cglobal hevc_put_uni_qpel_v8_%2, 5, 8, 14, dst, dststride, src, srcstride, height, r3src, my, rfilter
+%else
+cglobal hevc_put_bi_qpel_v8_%2, 6, 9, 14, dst, dststride, src, srcstride, src2, height, r3src, my, rfilter
+%endif
+    movifnidn     myd, mym
+    lea      rfilterq, [hevc_qpel_filters_avx2_%2]
+    sub           myq, 1
+    shl           myq, 7
+    add      rfilterq, myq
+%if %1 == 1
+    vpxor         m11, m11, m11
+    vmovdqa       m12, [max_pixels_%2]
+    vmovdqa       m13, [pw_%2]
+%elif %1 == 2
+    vpxor         m11, m11, m11
+    vmovdqa       m12, [max_pixels_%2]
+    vmovdqa       m13, [pw_bi_%2]
+%endif
+    lea        r3srcq, [srcstrideq*3]
+    sub          srcq, r3srcq
+    vmovdqu       xm0, [srcq]
+    vmovdqu       xm1, [srcq + srcstrideq]
+    vmovdqu       xm2, [srcq + srcstrideq*2]
+    vmovdqu       xm3, [srcq + r3srcq]
+    vinserti128    m0, m0, xm1, 1
+    vinserti128    m1, m1, xm2, 1
+    vpunpcklwd     m4, m0, m1
+    vpunpckhwd     m5, m0, m1
+    lea          srcq, [srcq + srcstrideq*4]
+    vmovdqu       xm0, [srcq]
+    vinserti128    m2, m2, xm3, 1
+    vinserti128    m3, m3, xm0, 1
+    vpunpcklwd     m6, m2, m3
+    vpunpckhwd     m7, m2, m3
+    vmovdqu       xm1, [srcq + srcstrideq]
+    vmovdqu      xm10, [srcq + srcstrideq*2]
+    vinserti128    m0, m0, xm1, 1
+    vinserti128    m1, m1, xm10, 1
+    vpunpcklwd     m8, m0, m1
+    vpunpckhwd     m9, m0, m1
+    add          srcq, r3srcq
+    sub       heightd, 6
+    jl .tail
+.loop:
+    QPEL_V8_2ROWS_STEP_HBD %1, %2, 4, 5, 6, 7, 8, 9
+    QPEL_V8_2ROWS_STEP_HBD %1, %2, 6, 7, 8, 9, 4, 5
+    QPEL_V8_2ROWS_STEP_HBD %1, %2, 8, 9, 4, 5, 6, 7
+    sub       heightd, 6
+    jge .loop
+.tail:
+    add       heightd, 6
+    jz .done
+    cmp       heightd, 2
+    jl .tail1_0
+    QPEL_V8_2ROWS_STEP_HBD %1, %2, 4, 5, 6, 7, 8, 9
+    sub       heightd, 2
+    jz .done
+    cmp       heightd, 2
+    jl .tail1_1
+    QPEL_V8_2ROWS_STEP_HBD %1, %2, 6, 7, 8, 9, 4, 5
+    sub       heightd, 2
+    jz .done
+    QPEL_V8_1ROW_STEP_HBD  %1, %2, 8, 9, 4, 5, 6, 7
+    RET
+.tail1_0:
+    QPEL_V8_1ROW_STEP_HBD  %1, %2, 4, 5, 6, 7, 8, 9
+    RET
+.tail1_1:
+    QPEL_V8_1ROW_STEP_HBD  %1, %2, 6, 7, 8, 9, 4, 5
+.done:
+    RET
+%endmacro
+
+%macro QPEL_HV8_2ROWS_STEP_HBD 8 ; mode, bd, p0l, p0h, p1l, p1h, p2l, p2h
+    QPEL_H8_2ROWS_EO_HBD %2, mxq, m14, srcq
+    vpmaddwd       m0, m%3, [myq + 0*32]
+    vpmaddwd       m1, m%4, [myq + 0*32]
+    vinserti128    m3, m10, xm14, 1
+    vextracti128 xm10, m14, 1
+    vpunpcklwd    m%3, m3, m14
+    vpunpckhwd    m%4, m3, m14
+    vpmaddwd       m2, m%5, [myq + 1*32]
+    vpmaddwd       m3, m%6, [myq + 1*32]
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpmaddwd       m2, m%7, [myq + 2*32]
+    vpmaddwd       m3, m%8, [myq + 2*32]
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpmaddwd       m2, m%3, [myq + 3*32]
+    vpmaddwd       m3, m%4, [myq + 3*32]
+    vpaddd         m0, m0, m2
+    vpaddd         m1, m1, m3
+    vpsrad         m0, m0, 6
+    vpsrad         m1, m1, 6
+    vpackssdw      m0, m0, m1
+    vpshufb        m0, m0, [pb_interleave_eo16]
+    STORE_2ROWS_8_HBD %1, %2, m11, m12, m13
+    ADVANCE_2ROWS_8_HBD %1
+%endmacro
+
+%macro QPEL_HV8_1ROW_STEP_HBD 8 ; mode, bd, p0l, p0h, p1l, p1h, p2l, p2h
+    QPEL_H8_1ROW_EO_HBD %2, mxq, xm14, srcq
+    vpmaddwd      xm0, xm%3, [myq + 0*32]
+    vpmaddwd      xm1, xm%4, [myq + 0*32]
+    vpunpcklwd    xm3, xm10, xm14
+    vpunpckhwd    xm2, xm10, xm14
+    vpmaddwd      xm3, xm3, [myq + 3*32]
+    vpmaddwd      xm2, xm2, [myq + 3*32]
+    vpaddd        xm0, xm0, xm3
+    vpaddd        xm1, xm1, xm2
+    vpmaddwd      xm2, xm%5, [myq + 1*32]
+    vpmaddwd      xm3, xm%6, [myq + 1*32]
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vpmaddwd      xm2, xm%7, [myq + 2*32]
+    vpmaddwd      xm3, xm%8, [myq + 2*32]
+    vpaddd        xm0, xm0, xm2
+    vpaddd        xm1, xm1, xm3
+    vpsrad        xm0, xm0, 6
+    vpsrad        xm1, xm1, 6
+    vpackssdw     xm0, xm0, xm1
+    vpshufb       xm0, xm0, [pb_interleave_eo16]
+    STORE_1ROW_8_HBD %1, %2, xm11, xm12, xm13
+%endmacro
+
+%macro QPEL_HV8_HBD_AVX2 2 ; mode (0=put,1=uni,2=bi), bd
+%if %1 == 0
+cglobal hevc_put_qpel_hv8_%2, 6, 8, 15, dst, src, srcstride, height, mx, my, r3src, rfilter
+%elif %1 == 1
+cglobal hevc_put_uni_qpel_hv8_%2, 7, 9, 15, dst, dststride, src, srcstride, height, mx, my, r3src, rfilter
+%else
+cglobal hevc_put_bi_qpel_hv8_%2, 8, 10, 15, dst, dststride, src, srcstride, src2, height, mx, my, r3src, rfilter
+%endif
+    sub           mxq, 1
+    sub           myq, 1
+    shl           mxq, 7
+    shl           myq, 7
+    lea      rfilterq, [hevc_qpel_filters_avx2_%2]
+    add           mxq, rfilterq
+    add           myq, rfilterq
+%if %1 == 1
+    vpxor         m11, m11, m11
+    vmovdqa       m12, [max_pixels_%2]
+    vmovdqa       m13, [pw_%2]
+%elif %1 == 2
+    vpxor         m11, m11, m11
+    vmovdqa       m12, [max_pixels_%2]
+    vmovdqa       m13, [pw_bi_%2]
+%endif
+    lea        r3srcq, [srcstrideq*3]
+    sub          srcq, r3srcq
+    ; Preload 7 horizontal rows (-3..+3) in 3x2-row + 1x1-row passes!
+    QPEL_H8_2ROWS_EO_HBD %2, mxq, m6, srcq      ; [r_-3 | r_-2]
+    lea          srcq, [srcq + srcstrideq*2]
+    QPEL_H8_2ROWS_EO_HBD %2, mxq, m7, srcq      ; [r_-1 | r_0]
+    lea          srcq, [srcq + srcstrideq*2]
+    QPEL_H8_2ROWS_EO_HBD %2, mxq, m8, srcq      ; [r_1  | r_2]
+    lea          srcq, [srcq + srcstrideq*2]
+    QPEL_H8_1ROW_EO_HBD  %2, mxq, xm10, srcq    ; r_3
+    add          srcq, srcstrideq
+    vperm2i128     m0, m6, m7, 0x21             ; [r_-2 | r_-1]
+    vpunpcklwd     m4, m6, m0
+    vpunpckhwd     m5, m6, m0
+    vperm2i128     m0, m7, m8, 0x21             ; [r_0  | r_1]
+    vpunpcklwd     m6, m7, m0
+    vpunpckhwd     m7, m7, m0
+    vextracti128  xm0, m8, 1                    ; r_2
+    vinserti128    m0, m0, xm10, 1              ; [r_2  | r_3]
+    vpunpcklwd     m9, m8, m0
+    vpunpckhwd    m14, m8, m0
+    vmovdqa        m8, m9
+    vmovdqa        m9, m14
+    sub       heightd, 6
+    jl .tail
+.loop:
+    QPEL_HV8_2ROWS_STEP_HBD %1, %2, 4, 5, 6, 7, 8, 9
+    QPEL_HV8_2ROWS_STEP_HBD %1, %2, 6, 7, 8, 9, 4, 5
+    QPEL_HV8_2ROWS_STEP_HBD %1, %2, 8, 9, 4, 5, 6, 7
+    sub       heightd, 6
+    jge .loop
+.tail:
+    add       heightd, 6
+    jz .done
+    cmp       heightd, 2
+    jl .tail1_0
+    QPEL_HV8_2ROWS_STEP_HBD %1, %2, 4, 5, 6, 7, 8, 9
+    sub       heightd, 2
+    jz .done
+    cmp       heightd, 2
+    jl .tail1_1
+    QPEL_HV8_2ROWS_STEP_HBD %1, %2, 6, 7, 8, 9, 4, 5
+    sub       heightd, 2
+    jz .done
+    QPEL_HV8_1ROW_STEP_HBD  %1, %2, 8, 9, 4, 5, 6, 7
+    RET
+.tail1_0:
+    QPEL_HV8_1ROW_STEP_HBD  %1, %2, 4, 5, 6, 7, 8, 9
+    RET
+.tail1_1:
+    QPEL_HV8_1ROW_STEP_HBD  %1, %2, 6, 7, 8, 9, 4, 5
+.done:
+    RET
+%endmacro
+
+%macro HEVC_MC8_HBD_AVX2 1 ; bd (10 or 12)
+PEL_PIXELS8_HBD_AVX2 %1
+EPEL_H8_HBD_AVX2  0, %1
+EPEL_H8_HBD_AVX2  1, %1
+EPEL_H8_HBD_AVX2  2, %1
+EPEL_V8_HBD_AVX2  0, %1
+EPEL_V8_HBD_AVX2  1, %1
+EPEL_V8_HBD_AVX2  2, %1
+EPEL_HV8_HBD_AVX2 0, %1
+EPEL_HV8_HBD_AVX2 1, %1
+EPEL_HV8_HBD_AVX2 2, %1
+QPEL_H8_HBD_AVX2  0, %1
+QPEL_H8_HBD_AVX2  1, %1
+QPEL_H8_HBD_AVX2  2, %1
+QPEL_V8_HBD_AVX2  0, %1
+QPEL_V8_HBD_AVX2  1, %1
+QPEL_V8_HBD_AVX2  2, %1
+QPEL_HV8_HBD_AVX2 0, %1
+QPEL_HV8_HBD_AVX2 1, %1
+QPEL_HV8_HBD_AVX2 2, %1
+%endmacro
+
+HEVC_MC8_HBD_AVX2 10
+HEVC_MC8_HBD_AVX2 12
+
 %endif ;AVX2
 %endif ; ARCH_X86_64
 

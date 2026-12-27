@@ -215,6 +215,56 @@
 #endif /* BROKEN_RELOCATIONS */
 
 #if HAVE_X86_7REGS && !BROKEN_COMPILER
+#if ARCH_X86_64 && !defined(_MSC_VER)
+#define get_cabac_inline_reg get_cabac_inline_x86_reg
+static av_always_inline int get_cabac_inline_x86_reg(CABACContext *c,
+                                                     uint8_t *const state,
+                                                     int *low_p, int *range_p)
+{
+    int bit, tmp;
+    int low   = *low_p;
+    int range = *range_p;
+#ifdef BROKEN_RELOCATIONS
+    void *tables;
+
+    __asm__(
+        "lea    "MANGLE(ff_h264_cabac_tables)", %0      \n\t"
+        : "=&r"(tables)
+        : NAMED_CONSTRAINTS_ARRAY(ff_h264_cabac_tables)
+    );
+#endif
+
+    __asm__ volatile(
+        BRANCHLESS_GET_CABAC("%0", "%q0", "(%4)", "%1", "%w1",
+                             "%2", "%q2", "%3", "%b3",
+                             "%c6(%5)", "%c7(%5)",
+                             AV_STRINGIFY(H264_NORM_SHIFT_OFFSET),
+                             AV_STRINGIFY(H264_LPS_RANGE_OFFSET),
+                             AV_STRINGIFY(H264_MLPS_STATE_OFFSET),
+                             "%8")
+        : "=&r"(bit), "+&r"(low), "+&r"(range), "=&q"(tmp)
+        : "r"(state), "r"(c),
+          "i"(offsetof(CABACContext, bytestream)),
+          "i"(offsetof(CABACContext, bytestream_end))
+          TABLES_ARG
+        : "%"FF_REG_c, "memory", "cc"
+    );
+    *low_p   = low;
+    *range_p = range;
+    return bit & 1;
+}
+
+#define get_cabac_inline get_cabac_inline_x86
+static av_always_inline int get_cabac_inline_x86(CABACContext *c, uint8_t *const state)
+{
+    int low   = c->low;
+    int range = c->range;
+    int bit   = get_cabac_inline_x86_reg(c, state, &low, &range);
+    c->low    = low;
+    c->range  = range;
+    return bit;
+}
+#else
 #define get_cabac_inline get_cabac_inline_x86
 static
 #if ARCH_X86_32
@@ -253,9 +303,121 @@ int get_cabac_inline_x86(CABACContext *c, uint8_t *const state)
     );
     return bit & 1;
 }
+#endif
 #endif /* HAVE_X86_7REGS && !BROKEN_COMPILER */
 
 #if !BROKEN_COMPILER
+#if ARCH_X86_64 && !defined(_MSC_VER)
+#define get_cabac_bypass_sign_reg get_cabac_bypass_sign_x86_reg
+static av_always_inline int get_cabac_bypass_sign_x86_reg(CABACContext *c,
+                                                          int *low_p,
+                                                          int range, int val)
+{
+    int low = *low_p;
+    x86_reg tmp, tmp2, tmp3;
+
+    __asm__ volatile(
+        "movl        %[range], %k[tmp]         \n\t"
+        "shll             $17, %k[tmp]         \n\t"
+        "movl          %[val], %k[tmp2]        \n\t"
+        "negl         %k[tmp2]                 \n\t"
+        "addl          %[low], %[low]          \n\t"
+        "movl          %[low], %k[tmp3]        \n\t"
+        "subl         %k[tmp], %k[tmp3]        \n\t"
+        "cmovnsl      %k[tmp3], %[low]         \n\t"
+        "cmovsl       %k[tmp2], %[val]         \n\t"
+        "testw       %w[low], %w[low]          \n\t"
+        "jnz              1f                   \n\t"
+        "movq   %c[byte](%[c]), %[tmp]         \n\t"
+        "subl        $0xFFFF, %[low]           \n\t"
+        "movzwl       (%[tmp]), %k[tmp2]       \n\t"
+        "bswapl       %k[tmp2]                 \n\t"
+        "shrl            $15, %k[tmp2]         \n\t"
+        "addl         %k[tmp2], %[low]         \n\t"
+#if !UNCHECKED_BITSTREAM_READER
+        "cmpq    %c[end](%[c]), %[tmp]         \n\t"
+        "jge              1f                   \n\t"
+#endif
+        "addq             $2, %c[byte](%[c])   \n\t"
+        "1:                                    \n\t"
+        : [val]"+&r"(val),
+          [low]"+&r"(low),
+          [tmp]"=&r"(tmp),
+          [tmp2]"=&r"(tmp2),
+          [tmp3]"=&r"(tmp3)
+        : [c]"r"(c),
+          [range]"r"(range),
+          [byte]"i"(offsetof(CABACContext, bytestream)),
+          [end]"i"(offsetof(CABACContext, bytestream_end))
+        : "memory", "cc"
+    );
+    *low_p = low;
+    return val;
+}
+
+#define get_cabac_bypass_sign get_cabac_bypass_sign_x86
+static av_always_inline int get_cabac_bypass_sign_x86(CABACContext *c, int val)
+{
+    int low = c->low;
+    val     = get_cabac_bypass_sign_x86_reg(c, &low, c->range, val);
+    c->low  = low;
+    return val;
+}
+
+#define get_cabac_bypass_reg get_cabac_bypass_x86_reg
+static av_always_inline int get_cabac_bypass_x86_reg(CABACContext *c,
+                                                     int *low_p, int range)
+{
+    int low = *low_p;
+    int res;
+    x86_reg tmp, tmp2;
+
+    __asm__ volatile(
+        "movl        %[range], %k[tmp]         \n\t"
+        "shll             $17, %k[tmp]         \n\t"
+        "addl          %[low], %[low]          \n\t"
+        "movl          %[low], %k[tmp2]        \n\t"
+        "subl         %k[tmp], %k[tmp2]        \n\t"
+        "cmovnsl      %k[tmp2], %[low]         \n\t"
+        "setns        %b[res]                  \n\t"
+        "movzbl       %b[res], %[res]          \n\t"
+        "testw       %w[low], %w[low]          \n\t"
+        "jnz              1f                   \n\t"
+        "movq   %c[byte](%[c]), %[tmp]         \n\t"
+        "subl        $0xFFFF, %[low]           \n\t"
+        "movzwl       (%[tmp]), %k[tmp2]       \n\t"
+        "bswapl       %k[tmp2]                 \n\t"
+        "shrl            $15, %k[tmp2]         \n\t"
+        "addl         %k[tmp2], %[low]         \n\t"
+#if !UNCHECKED_BITSTREAM_READER
+        "cmpq    %c[end](%[c]), %[tmp]         \n\t"
+        "jge              1f                   \n\t"
+#endif
+        "addq             $2, %c[byte](%[c])   \n\t"
+        "1:                                    \n\t"
+        : [res]"=&r"(res),
+          [low]"+&r"(low),
+          [tmp]"=&r"(tmp),
+          [tmp2]"=&r"(tmp2)
+        : [c]"r"(c),
+          [range]"r"(range),
+          [byte]"i"(offsetof(CABACContext, bytestream)),
+          [end]"i"(offsetof(CABACContext, bytestream_end))
+        : "memory", "cc"
+    );
+    *low_p = low;
+    return res;
+}
+
+#define get_cabac_bypass get_cabac_bypass_x86
+static av_always_inline int get_cabac_bypass_x86(CABACContext *c)
+{
+    int low = c->low;
+    int res = get_cabac_bypass_x86_reg(c, &low, c->range);
+    c->low  = low;
+    return res;
+}
+#else
 #define get_cabac_bypass_sign get_cabac_bypass_sign_x86
 static av_always_inline int get_cabac_bypass_sign_x86(CABACContext *c, int val)
 {
@@ -341,6 +503,7 @@ static av_always_inline int get_cabac_bypass_x86(CABACContext *c)
     );
     return res;
 }
+#endif
 #endif /* !BROKEN_COMPILER */
 
 #endif /* HAVE_INLINE_ASM */

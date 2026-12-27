@@ -660,17 +660,110 @@ static void chs_filter_band_data(DCAXllDecoder *s, DCAXllChSet *c, int band)
                 coeff[j] = rc;
             }
             // Inverse adaptive prediction
-            for (j = 0; j < nsamples - order; j++) {
-                int64_t err = 0;
+            {
+                int rcoeff[DCA_XLL_ADAPT_PRED_ORDER_MAX];
+                int n = nsamples - order;
                 for (k = 0; k < order; k++)
-                    err += (int64_t)buf[j + k] * coeff[order - k - 1];
-                buf[j + k] -= (SUINT)clip23(norm16(err));
+                    rcoeff[k] = coeff[order - k - 1];
+
+                if (n > 0)
+                switch (order) {
+                case 1: {
+                    int64_t c0 = rcoeff[0];
+                    int32_t s0 = buf[0];
+                    for (j = 0; j < n; j++) {
+                        s0 = buf[j + 1] - (SUINT)clip23(norm16(s0 * c0));
+                        buf[j + 1] = s0;
+                    }
+                    break;
+                }
+                case 2: {
+                    int64_t c0 = rcoeff[0], c1 = rcoeff[1];
+                    int32_t s0 = buf[0], s1 = buf[1];
+                    for (j = 0; j < n; j++) {
+                        int32_t s2 = buf[j + 2] - (SUINT)clip23(norm16(s0 * c0 + s1 * c1));
+                        buf[j + 2] = s2;
+                        s0 = s1; s1 = s2;
+                    }
+                    break;
+                }
+                case 3: {
+                    int64_t c0 = rcoeff[0], c1 = rcoeff[1], c2 = rcoeff[2];
+                    int32_t s0 = buf[0], s1 = buf[1], s2 = buf[2];
+                    for (j = 0; j < n; j++) {
+                        int32_t s3 = buf[j + 3] - (SUINT)clip23(norm16(s0 * c0 + s1 * c1 + s2 * c2));
+                        buf[j + 3] = s3;
+                        s0 = s1; s1 = s2; s2 = s3;
+                    }
+                    break;
+                }
+                case 4: {
+                    int64_t c0 = rcoeff[0], c1 = rcoeff[1], c2 = rcoeff[2], c3 = rcoeff[3];
+                    int32_t s0 = buf[0], s1 = buf[1], s2 = buf[2], s3 = buf[3];
+                    for (j = 0; j < n; j++) {
+                        int64_t err = (s0 * c0 + s1 * c1) + (s2 * c2 + s3 * c3);
+                        int32_t s4 = buf[j + 4] - (SUINT)clip23(norm16(err));
+                        buf[j + 4] = s4;
+                        s0 = s1; s1 = s2; s2 = s3; s3 = s4;
+                    }
+                    break;
+                }
+                default: {
+                    int ord4 = order & ~3;
+                    for (j = 0; j < n; j++) {
+                        const int32_t *p = buf + j;
+                        int64_t e0 = 0, e1 = 0, e2 = 0, e3 = 0;
+                        for (k = 0; k < ord4; k += 4) {
+                            e0 += (int64_t)p[k    ] * rcoeff[k    ];
+                            e1 += (int64_t)p[k + 1] * rcoeff[k + 1];
+                            e2 += (int64_t)p[k + 2] * rcoeff[k + 2];
+                            e3 += (int64_t)p[k + 3] * rcoeff[k + 3];
+                        }
+                        int64_t err = (e0 + e1) + (e2 + e3);
+                        for (; k < order; k++)
+                            err += (int64_t)p[k] * rcoeff[k];
+                        buf[j + order] -= (SUINT)clip23(norm16(err));
+                    }
+                    break;
+                }
+                }
             }
-        } else {
-            // Inverse fixed coefficient prediction
-            for (j = 0; j < b->fixed_pred_order[i]; j++)
-                for (k = 1; k < nsamples; k++)
-                    buf[k] += (unsigned)buf[k - 1];
+        } else if (nsamples > 0) {
+            // Inverse fixed coefficient prediction (fused single-pass)
+            switch (b->fixed_pred_order[i]) {
+            case 1: {
+                uint32_t s0 = buf[0];
+                for (k = 1; k < nsamples; k++) {
+                    s0 += (uint32_t)buf[k];
+                    buf[k] = s0;
+                }
+                break;
+            }
+            case 2: {
+                uint32_t s0 = buf[0], s1 = s0;
+                for (k = 1; k < nsamples; k++) {
+                    s0 += (uint32_t)buf[k];
+                    s1 += s0;
+                    buf[k] = s1;
+                }
+                break;
+            }
+            case 3: {
+                uint32_t s0 = buf[0], s1 = s0, s2 = s0;
+                for (k = 1; k < nsamples; k++) {
+                    s0 += (uint32_t)buf[k];
+                    s1 += s0;
+                    s2 += s1;
+                    buf[k] = s2;
+                }
+                break;
+            }
+            default:
+                for (j = 0; j < b->fixed_pred_order[i]; j++)
+                    for (k = 1; k < nsamples; k++)
+                        buf[k] += (unsigned)buf[k - 1];
+                break;
+            }
         }
     }
 

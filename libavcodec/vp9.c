@@ -1385,7 +1385,7 @@ static int decode_tiles(AVCodecContext *avctx,
                      uvoff2 += 64 * bytesperpixel >> s->ss_h, lflvl_ptr++) {
                     // FIXME integrate with lf code (i.e. zero after each
                     // use, similar to invtxfm coefficients, or similar)
-                    if (s->pass != 1) {
+                    if (s->pass >= 0 && s->pass != 1) {
                         memset(lflvl_ptr->mask, 0, sizeof(lflvl_ptr->mask));
                     }
 
@@ -1404,6 +1404,10 @@ static int decode_tiles(AVCodecContext *avctx,
 
             if (s->pass == 1)
                 continue;
+            if (s->pass < 0) {
+                ff_progress_frame_report(&s->s.frames[CUR_FRAME].tf, row >> 3);
+                continue;
+            }
 
             // backup pre-loopfilter reconstruction data for intra
             // prediction of next row of sb64s
@@ -1420,7 +1424,7 @@ static int decode_tiles(AVCodecContext *avctx,
             }
 
             // loopfilter one row
-            if (vp9_want_loopfilter(avctx, s)) {
+            if (s->pass >= 0 && vp9_want_loopfilter(avctx, s)) {
                 yoff2 = yoff;
                 uvoff2 = uvoff;
                 lflvl_ptr = s->lflvl;
@@ -1493,7 +1497,8 @@ int decode_tiles_mt(AVCodecContext *avctx, void *tdata, int jobnr,
                  uvoff2 += 64 * bytesperpixel >> s->ss_h, lflvl_ptr++) {
                 // FIXME integrate with lf code (i.e. zero after each
                 // use, similar to invtxfm coefficients, or similar)
-                memset(lflvl_ptr->mask, 0, sizeof(lflvl_ptr->mask));
+                if (s->pass >= 0)
+                    memset(lflvl_ptr->mask, 0, sizeof(lflvl_ptr->mask));
                 decode_sb(td, row, col, lflvl_ptr,
                             yoff2, uvoff2, BL_64X64);
             }
@@ -1501,7 +1506,7 @@ int decode_tiles_mt(AVCodecContext *avctx, void *tdata, int jobnr,
             // backup pre-loopfilter reconstruction data for intra
             // prediction of next row of sb64s
             tile_cols_len = tile_col_end - tile_col_start;
-            if (row + 8 < s->rows) {
+            if (s->pass >= 0 && row + 8 < s->rows) {
                 memcpy(s->intra_pred_data[0] + (tile_col_start * 8 * bytesperpixel),
                        f->data[0] + yoff + 63 * ls_y,
                        8 * tile_cols_len * bytesperpixel);
@@ -1535,7 +1540,7 @@ int loopfilter_proc(AVCodecContext *avctx)
     for (i = 0; i < s->sb_rows; i++) {
         vp9_await_tile_progress(s, i, s->s.h.tiling.tile_cols);
 
-        if (vp9_want_loopfilter(avctx, s)) {
+        if (s->pass >= 0 && vp9_want_loopfilter(avctx, s)) {
             yoff = (ls_y * 64)*i;
             uvoff =  (ls_uv * 64 >> s->ss_v)*i;
             lflvl_ptr = s->lflvl+s->sb_cols*i;
@@ -1629,6 +1634,7 @@ static int vp9_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     VP9Context *s = avctx->priv_data;
     int ret, i, j, ref;
     int use_cbs = 0;
+    int skip_recon = 0;
 
     int retain_segmap_ref = s->s.frames[REF_FRAME_SEGMAP].segmentation_map &&
                             (!s->s.h.segmentation.enabled || !s->s.h.segmentation.update_map);
@@ -1649,7 +1655,7 @@ static int vp9_decode_frame(AVCodecContext *avctx, AVFrame *frame,
         ff_thread_finish_setup(avctx);
 
         /* show_existing_frame never modifies refs or entropy state; skip await & output on discard */
-        if (avctx->skip_frame >= AVDISCARD_NONINTRA)
+        if (avctx->skip_frame >= AVDISCARD_NONREF)
             return pkt->size;
 
         ff_progress_frame_await(&s->s.refs[ref], INT_MAX);
@@ -1667,7 +1673,12 @@ static int vp9_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     }
     if (avctx->skip_frame >= AVDISCARD_ALL ||
         (avctx->skip_frame >= AVDISCARD_NONKEY && !s->s.h.keyframe) ||
-        (avctx->skip_frame >= AVDISCARD_NONINTRA && !(s->s.h.keyframe || s->s.h.intraonly))) {
+        (avctx->skip_frame >= AVDISCARD_NONINTRA && !(s->s.h.keyframe || s->s.h.intraonly)) ||
+        (avctx->skip_frame >= AVDISCARD_NONREF && !s->s.h.refreshrefmask &&
+         !s->s.h.refreshctx && s->s.h.invisible && !s->s.h.segmentation.update_map &&
+         !s->s.h.keyframe && !s->s.h.intraonly)) {
+        for (i = 0; i < 8; i++)
+            ff_progress_frame_replace(&s->next_refs[i], &s->s.refs[i]);
         ff_thread_finish_setup(avctx);
         return pkt->size;
     }
@@ -1773,8 +1784,16 @@ static int vp9_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     memset(s->above_uv_nnz_ctx[0], 0, s->sb_cols * 16 >> s->ss_h);
     memset(s->above_uv_nnz_ctx[1], 0, s->sb_cols * 16 >> s->ss_h);
     memset(s->above_segpred_ctx, 0, s->cols);
-    s->pass = s->s.frames[CUR_FRAME].uses_2pass =
-        avctx->active_thread_type == FF_THREAD_FRAME && s->s.h.refreshctx && !s->s.h.parallelmode;
+    skip_recon = avctx->skip_frame >= AVDISCARD_NONREF &&
+                 !s->s.h.refreshrefmask && !s->s.h.keyframe &&
+                 !s->s.h.intraonly && !avctx->hwaccel;
+    if (skip_recon) {
+        s->pass = -1;
+        s->s.frames[CUR_FRAME].uses_2pass = 0;
+    } else {
+        s->pass = s->s.frames[CUR_FRAME].uses_2pass =
+            avctx->active_thread_type == FF_THREAD_FRAME && s->s.h.refreshctx && !s->s.h.parallelmode;
+    }
     if ((ret = update_block_buffers(avctx)) < 0) {
         av_log(avctx, AV_LOG_ERROR,
                "Failed to allocate block buffers\n");
@@ -1822,7 +1841,7 @@ static int vp9_decode_frame(AVCodecContext *avctx, AVFrame *frame,
         if (avctx->active_thread_type == FF_THREAD_SLICE) {
             int tile_row, tile_col;
 
-            av_assert1(!s->pass);
+            av_assert1(s->pass <= 0);
 
             for (tile_row = 0; tile_row < s->s.h.tiling.tile_rows; tile_row++) {
                 for (tile_col = 0; tile_col < s->s.h.tiling.tile_cols; tile_col++) {
@@ -1871,7 +1890,15 @@ static int vp9_decode_frame(AVCodecContext *avctx, AVFrame *frame,
             ff_vp9_adapt_probs(s);
             ff_thread_finish_setup(avctx);
         }
-    } while (s->pass++ == 1);
+    } while (s->pass == 1 && (s->pass = 2));
+
+    if (skip_recon) {
+        int chroma_blocks = 64 * 64 >> (s->ss_h + s->ss_v);
+        size_t blk_bytes = (size_t)(64 * 64 + 2 * chroma_blocks) * s->bytesperpixel * sizeof(int16_t);
+        for (i = 0; i < s->active_tile_cols; i++)
+            memset(s->td[i].block_base, 0, blk_bytes);
+        s->pass = 0;
+    }
 
     if (s->td->error_info < 0) {
         av_log(avctx, AV_LOG_ERROR, "Failed to decode tile data\n");
@@ -1894,7 +1921,7 @@ finish:
     for (int i = 0; i < 8; i++)
         ff_progress_frame_replace(&s->s.refs[i], &s->next_refs[i]);
 
-    if (!s->s.h.invisible) {
+    if (!s->s.h.invisible && !skip_recon) {
         if ((ret = av_frame_ref(frame, s->s.frames[CUR_FRAME].tf.f)) < 0)
             return ret;
         *got_frame = 1;
@@ -1902,6 +1929,14 @@ finish:
 
     return pkt->size;
 fail:
+    if (skip_recon) {
+        int chroma_blocks = 64 * 64 >> (s->ss_h + s->ss_v);
+        size_t blk_bytes = (size_t)(64 * 64 + 2 * chroma_blocks) * s->bytesperpixel * sizeof(int16_t);
+        for (i = 0; i < s->active_tile_cols; i++)
+            if (s->td[i].block_base)
+                memset(s->td[i].block_base, 0, blk_bytes);
+        s->pass = 0;
+    }
     if (use_cbs)
         ff_cbs_fragment_reset(&s->current_frag);
     ff_progress_frame_report(&s->s.frames[CUR_FRAME].tf, INT_MAX);

@@ -1371,6 +1371,8 @@ void ff_vp9_decode_block(VP9TileData *td, int row, int col,
 
             return;
         }
+        if (s->pass < 0)
+            return;
     }
 
     // emulated overhangs if the stride of the target buffer can't hold. This

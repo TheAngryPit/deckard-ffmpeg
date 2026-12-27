@@ -106,6 +106,7 @@ static void FUNC(ff_vvc_itx_dsp_init)(VVCItxDSPContext *const itx)
     itx->add_residual                = FUNC(add_residual);
     itx->pred_residual_joint         = FUNC(pred_residual_joint);
     itx->transform_bdpcm             = FUNC(transform_bdpcm);
+    itx->itx_2d                      = ff_vvc_itx_2d_c;
     VVC_ITX(DCT2, dct2, 2)
     VVC_ITX(DCT2, dct2, 64)
     VVC_ITX_COMMON(DCT2, dct2)

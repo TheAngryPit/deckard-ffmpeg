@@ -25,6 +25,11 @@
 #include "libavutil/aarch64/cpu.h"
 #include "libavcodec/h264dsp.h"
 
+void ff_h264_loop_filter_strength_neon(int16_t bS[2][4][4], uint8_t nnz[40],
+                                       int8_t ref[2][40], int16_t mv[2][40][2],
+                                       int bidir, int edges, int step,
+                                       int mask_mv0, int mask_mv1, int field);
+
 void ff_h264_v_loop_filter_luma_neon(uint8_t *pix, ptrdiff_t stride, int alpha,
                                      int beta, int8_t *tc0);
 void ff_h264_h_loop_filter_luma_neon(uint8_t *pix, ptrdiff_t stride, int alpha,
@@ -148,6 +153,9 @@ av_cold void ff_h264dsp_init_aarch64(H264DSPContext *c, const int bit_depth,
                                      const int chroma_format_idc)
 {
     int cpu_flags = av_get_cpu_flags();
+
+    if (have_neon(cpu_flags) && chroma_format_idc <= 2)
+        c->loop_filter_strength = ff_h264_loop_filter_strength_neon;
 
     if (have_neon(cpu_flags) && bit_depth == 8) {
         c->v_loop_filter_luma   = ff_h264_v_loop_filter_luma_neon;

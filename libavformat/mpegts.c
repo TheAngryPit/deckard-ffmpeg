@@ -37,6 +37,7 @@
 #include "libavcodec/get_bits.h"
 #include "libavcodec/opus/opus.h"
 #include "avformat.h"
+#include "avformat_internal.h"
 #include "mpegts.h"
 #include "internal.h"
 #include "avio_internal.h"
@@ -106,6 +107,7 @@ struct MpegTSFilter {
     int last_cc; /* last cc code (-1 if first packet) */
     int64_t last_pcr;
     int discard;
+    int active_idx; /* index into MpegTSContext.active_pids[] */
     enum MpegTSFilterType type;
     union {
         MpegTSPESFilter pes_filter;
@@ -202,6 +204,8 @@ struct MpegTSContext {
     int8_t crc_validity[NB_PID_MAX];
     /** filters for various streams specified by PMT + for the PAT and PMT */
     MpegTSFilter *pids[NB_PID_MAX];
+    uint16_t active_pids[NB_PID_MAX];
+    int nb_active_pids;
     int current_pid;
 
     AVStream *epg_stream;
@@ -563,6 +567,8 @@ static MpegTSFilter *mpegts_open_filter(MpegTSContext *ts, unsigned int pid,
     if (!filter)
         return NULL;
     ts->pids[pid] = filter;
+    filter->active_idx = ts->nb_active_pids;
+    ts->active_pids[ts->nb_active_pids++] = (uint16_t)pid;
 
     filter->type    = type;
     filter->pid     = pid;
@@ -638,6 +644,16 @@ static void mpegts_close_filter(MpegTSContext *ts, MpegTSFilter *filter)
         }
     }
 
+    {
+        int idx  = filter->active_idx;
+        int last = --ts->nb_active_pids;
+        if (idx != last) {
+            uint16_t moved_pid = ts->active_pids[last];
+            ts->active_pids[idx] = moved_pid;
+            ts->pids[moved_pid]->active_idx = idx;
+        }
+    }
+
     av_free(filter);
     ts->pids[pid] = NULL;
 }
@@ -647,24 +663,25 @@ static int analyze(const uint8_t *buf, int size, int packet_size,
 {
     int stat[TS_MAX_PACKET_SIZE];
     int stat_all = 0;
-    int i;
     int best_score = 0;
+    const uint8_t *p = buf;
+    const uint8_t *end = buf + size - 3;
 
     memset(stat, 0, packet_size * sizeof(*stat));
 
-    for (i = 0; i < size - 3; i++) {
-        if (buf[i] == SYNC_BYTE) {
-            int pid = AV_RB16(buf+1) & 0x1FFF;
-            int asc = buf[i + 3] & 0x30;
-            if (!probe || pid == 0x1FFF || asc) {
-                int x = i % packet_size;
-                stat[x]++;
-                stat_all++;
-                if (stat[x] > best_score) {
-                    best_score = stat[x];
-                }
+    while (p < end && (p = memchr(p, SYNC_BYTE, end - p))) {
+        int i = p - buf;
+        int pid = AV_RB16(buf + 1) & 0x1FFF;
+        int asc = buf[i + 3] & 0x30;
+        if (!probe || pid == 0x1FFF || asc) {
+            int x = i % packet_size;
+            stat[x]++;
+            stat_all++;
+            if (stat[x] > best_score) {
+                best_score = stat[x];
             }
         }
+        p++;
     }
 
     return best_score - FFMAX(stat_all - 10*best_score, 0)/10;
@@ -1845,9 +1862,8 @@ static void m4sl_cb(MpegTSFilter *filter, const uint8_t *section,
     mp4_read_od(s, p, (unsigned) (p_end - p), mp4_descr, &mp4_descr_count,
                 MAX_MP4_DESCR_COUNT);
 
-    for (pid = 0; pid < NB_PID_MAX; pid++) {
-        if (!ts->pids[pid])
-            continue;
+    for (int idx = 0; idx < ts->nb_active_pids; idx++) {
+        pid = ts->active_pids[idx];
         for (i = 0; i < mp4_descr_count; i++) {
             PESContext *pes;
             AVStream *st;
@@ -3378,6 +3394,40 @@ static int mpegts_resync(AVFormatContext *s, int seekback, const uint8_t *curren
 
     avio_seek(pb, -back, SEEK_CUR);
 
+    /* Fast path: buffered stride-verified 0x47 sync scan avoids byte-by-byte
+     * avio_r8() + 8 KiB get_packet_size() on every aligned-stream seek/resync. */
+    if ((ts->raw_packet_size == TS_PACKET_SIZE ||
+         ts->raw_packet_size == TS_DVHS_PACKET_SIZE ||
+         ts->raw_packet_size == TS_FEC_PACKET_SIZE) &&
+        ts->resync_size > 0) {
+        const int pkt_sz    = ts->raw_packet_size;
+        const int fast_scan = FFMIN(ts->resync_size, 1024);
+        const int read_len  = fast_scan + 2 * pkt_sz;
+        uint8_t buf[1024 + 2 * TS_MAX_PACKET_SIZE];
+        int64_t start_pos   = avio_tell(pb);
+
+        if (ffio_ensure_seekback(pb, read_len) >= 0) {
+            int n = avio_read(pb, buf, read_len);
+            if (n > 2 * pkt_sz) {
+                int limit = FFMIN(fast_scan, n - 2 * pkt_sz);
+                const uint8_t *p = buf;
+                const uint8_t *end = buf + limit;
+                while (p < end && (p = memchr(p, SYNC_BYTE, end - p))) {
+                    if (p[pkt_sz] == SYNC_BYTE && p[2 * pkt_sz] == SYNC_BYTE &&
+                        ((p[3] & 0x30) || (AV_RB16(p + 1) & 0x1FFF) == 0x1FFF) &&
+                        ((p[pkt_sz + 3] & 0x30) || (AV_RB16(p + pkt_sz + 1) & 0x1FFF) == 0x1FFF) &&
+                        ((p[2 * pkt_sz + 3] & 0x30) || (AV_RB16(p + 2 * pkt_sz + 1) & 0x1FFF) == 0x1FFF)) {
+                        if (avio_seek(pb, start_pos + (p - buf), SEEK_SET) >= 0)
+                            return 0;
+                        break;
+                    }
+                    p++;
+                }
+            }
+            avio_seek(pb, start_pos, SEEK_SET);
+        }
+    }
+
     for (i = 0; i < ts->resync_size; i++) {
         c = avio_r8(pb);
         if (avio_feof(pb))
@@ -3460,19 +3510,18 @@ static int handle_packets(MpegTSContext *ts, int64_t nb_packets)
         int i;
         av_log(ts->stream, AV_LOG_TRACE, "Skipping after seek\n");
         /* seek detected, flush pes buffer */
-        for (i = 0; i < NB_PID_MAX; i++) {
-            if (ts->pids[i]) {
-                if (ts->pids[i]->type == MPEGTS_PES) {
-                    PESContext *pes = ts->pids[i]->u.pes_filter.opaque;
-                    av_buffer_unref(&pes->buffer);
-                    pes->data_index = 0;
-                    pes->state = MPEGTS_SKIP; /* skip until pes header */
-                } else if (ts->pids[i]->type == MPEGTS_SECTION) {
-                    ts->pids[i]->u.section_filter.last_ver = -1;
-                }
-                ts->pids[i]->last_cc = -1;
-                ts->pids[i]->last_pcr = -1;
+        for (i = 0; i < ts->nb_active_pids; i++) {
+            MpegTSFilter *f = ts->pids[ts->active_pids[i]];
+            if (f->type == MPEGTS_PES) {
+                PESContext *pes = f->u.pes_filter.opaque;
+                av_buffer_unref(&pes->buffer);
+                pes->data_index = 0;
+                pes->state = MPEGTS_SKIP; /* skip until pes header */
+            } else if (f->type == MPEGTS_SECTION) {
+                f->u.section_filter.last_ver = -1;
             }
+            f->last_cc = -1;
+            f->last_pcr = -1;
         }
     }
 
@@ -3615,7 +3664,33 @@ static int mpegts_read_header(AVFormatContext *s)
 
         av_log(ts->stream, AV_LOG_TRACE, "tuning done\n");
 
-        s->ctx_flags |= AVFMTCTX_NOHEADER;
+        /* Fast early open: if PAT + every program PMT was already discovered
+         * cleanly and scan_all_pmts is not forcing a full-probesize rescan
+         * (and no MPEG-4 SL OD table is still pending), headers are complete. */
+        {
+            int all_pmts_found = ts->nb_prg > 0 && s->nb_streams > 0;
+            if (all_pmts_found) {
+                for (unsigned int i = 0; i < ts->nb_prg; i++) {
+                    if (!ts->prg[i].pmt_found) {
+                        all_pmts_found = 0;
+                        break;
+                    }
+                }
+            }
+            if (all_pmts_found) {
+                for (int i = 0; i < ts->nb_active_pids; i++) {
+                    MpegTSFilter *f = ts->pids[ts->active_pids[i]];
+                    if (f->type == MPEGTS_SECTION &&
+                        f->u.section_filter.section_cb == m4sl_cb &&
+                        f->u.section_filter.last_ver == -1) {
+                        all_pmts_found = 0;
+                        break;
+                    }
+                }
+            }
+            if (ts->scan_all_pmts > 0 || !all_pmts_found)
+                s->ctx_flags |= AVFMTCTX_NOHEADER;
+        }
     } else {
         AVStream *st;
         int pcr_pid, pid, nb_packets, nb_pcrs, ret, pcr_l;
@@ -3738,19 +3813,29 @@ static int mpegts_read_packet(AVFormatContext *s, AVPacket *pkt)
     ret = handle_packets(ts, 0);
     if (ret < 0) {
         av_packet_unref(ts->pkt);
-        /* flush pes data left */
-        for (i = 0; i < NB_PID_MAX; i++)
-            if (ts->pids[i] && ts->pids[i]->type == MPEGTS_PES) {
-                PESContext *pes = ts->pids[i]->u.pes_filter.opaque;
-                if (pes->state == MPEGTS_PAYLOAD && pes->data_index > 0) {
-                    ret = new_pes_packet(pes, pkt);
-                    if (ret < 0)
-                        return ret;
-                    pes->state = MPEGTS_SKIP;
-                    ret = 0;
-                    break;
+        /* flush pes data left in ascending PID order (exact parity) */
+        {
+            PESContext *best_pes = NULL;
+            int best_pid = NB_PID_MAX;
+            for (i = 0; i < ts->nb_active_pids; i++) {
+                int pid = ts->active_pids[i];
+                MpegTSFilter *f = ts->pids[pid];
+                if (f->type == MPEGTS_PES && pid < best_pid) {
+                    PESContext *pes = f->u.pes_filter.opaque;
+                    if (pes->state == MPEGTS_PAYLOAD && pes->data_index > 0) {
+                        best_pid = pid;
+                        best_pes = pes;
+                    }
                 }
             }
+            if (best_pes) {
+                ret = new_pes_packet(best_pes, pkt);
+                if (ret < 0)
+                    return ret;
+                best_pes->state = MPEGTS_SKIP;
+                ret = 0;
+            }
+        }
     }
 
     if (!ret && pkt->size < 0)
@@ -3767,9 +3852,8 @@ static void mpegts_free(MpegTSContext *ts)
     for (i = 0; i < FF_ARRAY_ELEMS(ts->pools); i++)
         av_buffer_pool_uninit(&ts->pools[i]);
 
-    for (i = 0; i < NB_PID_MAX; i++)
-        if (ts->pids[i])
-            mpegts_close_filter(ts, ts->pids[i]);
+    while (ts->nb_active_pids > 0)
+        mpegts_close_filter(ts, ts->pids[ts->active_pids[ts->nb_active_pids - 1]]);
 }
 
 static int mpegts_read_close(AVFormatContext *s)
@@ -3819,8 +3903,143 @@ static int64_t mpegts_get_dts(AVFormatContext *s, int stream_index,
     MpegTSContext *ts = s->priv_data;
     AVPacket *pkt;
     int64_t pos;
-    int pos47 = ts->pos47_full % ts->raw_packet_size;
-    pos = ((*ppos  + ts->raw_packet_size - 1 - pos47) / ts->raw_packet_size) * ts->raw_packet_size + pos47;
+    const int pkt_sz = ts->raw_packet_size;
+    int pos47 = ts->pos47_full % pkt_sz;
+    pos = ((*ppos  + pkt_sz - 1 - pos47) / pkt_sz) * pkt_sz + pos47;
+
+    /* Fast zero-allocation PUSI/PES timestamp scanner for aligned MPEG-TS /
+     * Blu-ray .m2ts streams. Extracts DTS/PTS directly from PES headers without
+     * flushing parsers, allocating packets, or demuxing unrelated PIDs. */
+    if (s->iformat == &ff_mpegts_demuxer.p &&
+        (pkt_sz == TS_PACKET_SIZE ||
+         pkt_sz == TS_DVHS_PACKET_SIZE ||
+         pkt_sz == TS_FEC_PACKET_SIZE) &&
+        ts->pos47_full >= 0 &&
+        stream_index >= 0 && stream_index < (int)s->nb_streams) {
+        AVStream *st = s->streams[stream_index];
+        PESContext *pes = st->priv_data;
+
+        if (pes && pes->st == st && !pes->sub_st &&
+            pes->pid >= 0 && pes->pid < NB_PID_MAX &&
+            ts->pids[pes->pid] &&
+            ts->pids[pes->pid]->type == MPEGTS_PES &&
+            ts->pids[pes->pid]->u.pes_filter.opaque == pes &&
+            st->discard != AVDISCARD_ALL &&
+            st->time_base.num == 1 && st->time_base.den == 90000 &&
+            pes->stream_type != STREAM_TYPE_ISO_IEC_14496_PES &&
+            pes->stream_type != STREAM_TYPE_BLURAY_AUDIO_TRUEHD &&
+            st->codecpar->codec_id != AV_CODEC_ID_DVB_TELETEXT &&
+            st->codecpar->codec_id != AV_CODEC_ID_DVB_SUBTITLE &&
+            st->codecpar->codec_id != AV_CODEC_ID_TIMED_ID3) {
+            const int target_pid = pes->pid;
+            uint8_t buf[16384];
+            const int pkts_per_chunk = (int)(sizeof(buf) / pkt_sz);
+            const int chunk_bytes    = pkts_per_chunk * pkt_sz;
+            int64_t scan_pos = pos;
+
+            if (scan_pos >= pos_limit)
+                return AV_NOPTS_VALUE;
+            if (avio_seek(s->pb, scan_pos, SEEK_SET) < 0)
+                return AV_NOPTS_VALUE;
+
+            while (scan_pos < pos_limit) {
+                int64_t max_pkts = (pos_limit - scan_pos >= chunk_bytes)
+                                   ? pkts_per_chunk
+                                   : ((pos_limit - scan_pos + pkt_sz - 1) / pkt_sz);
+                int req_bytes, n;
+
+                if (max_pkts <= 0)
+                    return AV_NOPTS_VALUE;
+                if (max_pkts > pkts_per_chunk)
+                    max_pkts = pkts_per_chunk;
+                req_bytes = (int)max_pkts * pkt_sz;
+                n = avio_read(s->pb, buf, req_bytes);
+                if (n < TS_PACKET_SIZE)
+                    return AV_NOPTS_VALUE;
+
+                for (int off = 0; off + TS_PACKET_SIZE <= n; off += pkt_sz) {
+                    const uint8_t *pkt_buf = buf + off;
+                    int64_t sync_pos = scan_pos + off;
+                    int64_t pkt_pos;
+                    const uint8_t *p, *p_end;
+                    int afc, pid, pes_hdr_len;
+                    unsigned int flags;
+                    uint8_t stream_id;
+                    int64_t dts;
+
+                    if (sync_pos >= pos_limit)
+                        return AV_NOPTS_VALUE;
+                    if (pkt_buf[0] != SYNC_BYTE)
+                        goto fallback;
+
+                    pid = AV_RB16(pkt_buf + 1) & 0x1fff;
+                    if (pid != target_pid)
+                        continue;
+                    if (!(pkt_buf[1] & 0x40)) /* PUSI not set */
+                        continue;
+                    if ((pkt_buf[1] & 0x80) || (pkt_buf[3] & 0xc0)) /* TEI or scrambled */
+                        goto fallback;
+
+                    afc = (pkt_buf[3] >> 4) & 3;
+                    if (!(afc & 1)) /* no payload */
+                        continue;
+                    p     = pkt_buf + 4;
+                    p_end = pkt_buf + TS_PACKET_SIZE;
+                    if (afc & 2) /* adaptation field */
+                        p += p[0] + 1;
+                    if (p >= p_end)
+                        continue;
+
+                    pkt_pos = sync_pos + TS_PACKET_SIZE - pkt_sz;
+                    if (pkt_pos < *ppos || pkt_pos < 0)
+                        continue;
+
+                    if (p_end - p < PES_HEADER_SIZE)
+                        goto fallback;
+                    if (p[0] != 0x00 || p[1] != 0x00 || p[2] != 0x01)
+                        continue;
+
+                    stream_id = p[3];
+                    if (stream_id == STREAM_ID_PADDING_STREAM)
+                        continue;
+                    if (stream_id == STREAM_ID_PROGRAM_STREAM_MAP ||
+                        stream_id == STREAM_ID_PRIVATE_STREAM_2 ||
+                        stream_id == STREAM_ID_ECM_STREAM ||
+                        stream_id == STREAM_ID_EMM_STREAM ||
+                        stream_id == STREAM_ID_PROGRAM_STREAM_DIRECTORY ||
+                        stream_id == STREAM_ID_DSMCC_STREAM ||
+                        stream_id == STREAM_ID_TYPE_E_STREAM)
+                        goto fallback;
+
+                    pes_hdr_len = p[8];
+                    if (p_end - p < 9 + pes_hdr_len)
+                        goto fallback;
+
+                    flags = p[7];
+                    if ((flags & 0xc0) == 0x80 && pes_hdr_len >= 5) {
+                        dts = ff_parse_pes_pts(p + 9);
+                    } else if ((flags & 0xc0) == 0xc0 && pes_hdr_len >= 10) {
+                        dts = ff_parse_pes_pts(p + 14);
+                    } else {
+                        goto fallback;
+                    }
+
+                    dts = ff_wrap_timestamp(st, dts);
+                    ff_reduce_index(s, stream_index);
+                    av_add_index_entry(st, pkt_pos, dts, 0, 0, AVINDEX_KEYFRAME);
+                    *ppos = pkt_pos;
+                    return dts;
+                }
+
+                if (n < req_bytes)
+                    return AV_NOPTS_VALUE;
+                scan_pos += n;
+            }
+            return AV_NOPTS_VALUE;
+        }
+    }
+
+fallback:
     ff_read_frame_flush(s);
     if (avio_seek(s->pb, pos, SEEK_SET) < 0)
         return AV_NOPTS_VALUE;

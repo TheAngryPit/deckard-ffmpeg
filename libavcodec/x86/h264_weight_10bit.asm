@@ -293,3 +293,144 @@ INIT_XMM sse2
 BIWEIGHT_FUNC_HALF
 INIT_XMM sse4
 BIWEIGHT_FUNC_HALF
+
+%if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+;-----------------------------------------------------------------------------
+; AVX2 256-bit 10-bit H.264 weighted / biweighted prediction (w=16 and w=8)
+;-----------------------------------------------------------------------------
+INIT_YMM avx2
+
+%macro WEIGHT_SETUP_AVX2 0
+    movd            xm2, r3m
+    vpbroadcastw     m0, [pw_1]
+    psllw            m0, xm2            ; 1 << log2_denom
+    add             r4w, r4w
+    movzx           r4d, r4w
+    shl              r5, 19             ; offset<<3 in upper 16 bits
+    lea              r5, [r5+r4+0x10000]
+    movd            xm3, r5d            ; weight<<1 | (1 + (offset<<3))
+    vpbroadcastd     m3, xm3
+    vpbroadcastw     m4, [pw_pixel_max]
+    paddw           xm2, [sq_1]         ; log2_denom + 1
+%endmacro
+
+%macro WEIGHT_YMM_OP 0
+    punpckhwd        m1, m5, m0
+    punpcklwd        m5, m5, m0
+    pmaddwd          m5, m3
+    pmaddwd          m1, m3
+    psrad            m5, xm2
+    psrad            m1, xm2
+    packusdw         m5, m5, m1
+    pminuw           m5, m4
+%endmacro
+
+cglobal h264_weight_16_10, 0, 6, 6
+    movifnidn        r0, r0mp
+    movifnidn        r1, r1mp
+    movifnidn       r2d, r2m
+    movifnidn       r4d, r4m
+    movifnidn       r5d, r5m
+    WEIGHT_SETUP_AVX2
+.nextrow:
+    movu             m5, [r0]
+    WEIGHT_YMM_OP
+    movu           [r0], m5
+    add              r0, r1
+    dec             r2d
+    jnz .nextrow
+    RET
+
+cglobal h264_weight_8_10, 0, 6, 6
+    movifnidn        r0, r0mp
+    movifnidn        r1, r1mp
+    movifnidn       r2d, r2m
+    movifnidn       r4d, r4m
+    movifnidn       r5d, r5m
+    WEIGHT_SETUP_AVX2
+    lea              r3, [r1*2]
+    shr             r2d, 1
+.nextrow:
+    movu            xm5, [r0]
+    vinserti128      m5, m5, [r0+r1], 1
+    WEIGHT_YMM_OP
+    movu           [r0], xm5
+    vextracti128 [r0+r1], m5, 1
+    add              r0, r3
+    dec             r2d
+    jnz .nextrow
+    RET
+
+%macro BIWEIGHT_SETUP_AVX2 0
+    lea              r7, [r7*4+1]
+    or               r7, 1
+    and             r5d, 0xFFFF
+    shl              r6, 16
+    or               r5, r6
+    movd            xm4, r5d            ; weightd | weights
+    movd            xm5, r7d            ; (offset<<2)+1
+    movd            xm6, r4m            ; log2_denom
+    pslld           xm5, xm6
+    paddd           xm6, [sq_1]         ; log2_denom + 1
+    vpbroadcastd     m4, xm4
+    vpbroadcastd     m5, xm5
+    vpbroadcastw     m3, [pw_pixel_max]
+    movifnidn       r3d, r3m
+%endmacro
+
+%macro BIWEIGHT_YMM_OP 0
+    punpckhwd        m2, m0, m1
+    punpcklwd        m0, m0, m1
+    pmaddwd          m0, m4
+    pmaddwd          m2, m4
+    paddd            m0, m5
+    paddd            m2, m5
+    psrad            m0, xm6
+    psrad            m2, xm6
+    packusdw         m0, m0, m2
+    pminuw           m0, m3
+%endmacro
+
+cglobal h264_biweight_16_10, 0, 8, 7
+    movifnidn        r0, r0mp
+    movifnidn        r1, r1mp
+    movifnidn        r2, r2mp
+    movifnidn       r5d, r5m
+    movifnidn       r6d, r6m
+    movifnidn       r7d, r7m
+    BIWEIGHT_SETUP_AVX2
+.nextrow:
+    movu             m0, [r0]
+    movu             m1, [r1]
+    BIWEIGHT_YMM_OP
+    movu           [r0], m0
+    add              r0, r2
+    add              r1, r2
+    dec             r3d
+    jnz .nextrow
+    RET
+
+cglobal h264_biweight_8_10, 0, 8, 7
+    movifnidn        r0, r0mp
+    movifnidn        r1, r1mp
+    movifnidn        r2, r2mp
+    movifnidn       r5d, r5m
+    movifnidn       r6d, r6m
+    movifnidn       r7d, r7m
+    BIWEIGHT_SETUP_AVX2
+    lea              r4, [r2*2]
+    shr             r3d, 1
+.nextrow:
+    movu            xm0, [r0]
+    vinserti128      m0, m0, [r0+r2], 1
+    movu            xm1, [r1]
+    vinserti128      m1, m1, [r1+r2], 1
+    BIWEIGHT_YMM_OP
+    movu           [r0], xm0
+    vextracti128 [r0+r2], m0, 1
+    add              r0, r4
+    add              r1, r4
+    dec             r3d
+    jnz .nextrow
+    RET
+%endif ; ARCH_X86_64 && HAVE_AVX2_EXTERNAL

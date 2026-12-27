@@ -271,6 +271,122 @@ static void check_pred_angular(VVCDSPContext *c,
     report("pred_angular");
 }
 
+static void check_add_residual(VVCDSPContext *c, uint8_t *buf0, uint8_t *buf1, int bit_depth)
+{
+    LOCAL_ALIGNED_32(int, res, [64 * 64]);
+    declare_func(void, uint8_t *dst, const int *res, int width, int height, ptrdiff_t stride);
+
+    for (int log2_w = 0; log2_w <= 6; log2_w++) {
+        for (int log2_h = 0; log2_h <= 6; log2_h++) {
+            const int w = 1 << log2_w;
+            const int h = 1 << log2_h;
+            const ptrdiff_t stride = FFALIGN((w + (rnd() % 32)) * SIZEOF_PIXEL, 16);
+
+            if (check_func(c->itx.add_residual, "vvc_add_residual_%dx%d_%d", w, h, bit_depth)) {
+                uint32_t mask = pixel_mask[(bit_depth - 8) >> 1];
+                for (int i = 0; i < BUF_SIZE; i += 4) {
+                    uint32_t r = rnd() & mask;
+                    AV_WN32A(buf0 + i, r);
+                    AV_WN32A(buf1 + i, r);
+                }
+                for (int i = 0; i < w * h; i++)
+                    res[i] = (int)(rnd() % 8192) - 4096;
+                call_ref(buf0, res, w, h, stride);
+                call_new(buf1, res, w, h, stride);
+                if (memcmp(buf0, buf1, BUF_SIZE))
+                    fail();
+                if (w == h && w >= 4)
+                    bench_new(buf1, res, w, h, stride);
+            }
+        }
+    }
+    report("add_residual");
+}
+
+static void check_itx(VVCDSPContext *c)
+{
+    static const char *const tx_names[VVC_N_TX_TYPE] = { "dct2", "dst7", "dct8" };
+    static const int tx_sizes[VVC_N_TX_SIZE] = { 2, 4, 8, 16, 32, 64 };
+    static const size_t nz_vals[] = { 1, 2, 3, 4, 5, 8, 9, 16, 17, 32 };
+    LOCAL_ALIGNED_32(int, buf0, [64 * 64]);
+    LOCAL_ALIGNED_32(int, buf1, [64 * 64]);
+
+    {
+        declare_func(void, int *coeffs, ptrdiff_t step, size_t nz);
+        for (int t = 0; t < VVC_N_TX_TYPE; t++) {
+            for (int s = 0; s < VVC_N_TX_SIZE; s++) {
+                const int sz = tx_sizes[s];
+                const size_t max_nz = (t == VVC_DCT2) ? FFMIN(sz, 32) : FFMIN(sz, 16);
+                if (t != VVC_DCT2 && (sz < 4 || sz > 32))
+                    continue;
+                if (!c->itx.itx[t][s])
+                    continue;
+                if (check_func(c->itx.itx[t][s], "vvc_itx_1d_%s_%d", tx_names[t], sz)) {
+                    for (int st_idx = 0; st_idx < 2; st_idx++) {
+                        const ptrdiff_t step = st_idx ? 64 : 1;
+                        for (int k = 0; k < FF_ARRAY_ELEMS(nz_vals); k++) {
+                            const size_t nz = nz_vals[k];
+                            if (nz > max_nz)
+                                continue;
+                            for (int i = 0; i < 64 * 64; i++)
+                                buf0[i] = buf1[i] = (int16_t)(rnd() & 0xffff);
+                            call_ref(buf0, step, nz);
+                            call_new(buf1, step, nz);
+                            if (memcmp(buf0, buf1, sizeof(int) * 64 * 64))
+                                fail();
+                        }
+                    }
+                    bench_new(buf1, 1, max_nz);
+                }
+            }
+        }
+    }
+    report("itx_1d");
+
+    {
+        declare_func(void, int *coeffs, int w, int h, size_t nzw, size_t nzh,
+                     enum VVCTxType trh, enum VVCTxType trv,
+                     int shift0, int shift1, int log2_transform_range);
+        for (int log2_w = 1; log2_w <= 6; log2_w++) {
+            for (int log2_h = 1; log2_h <= 6; log2_h++) {
+                const int w = 1 << log2_w;
+                const int h = 1 << log2_h;
+                for (int trh = 0; trh < VVC_N_TX_TYPE; trh++) {
+                    if (trh != VVC_DCT2 && (w < 4 || w > 32))
+                        continue;
+                    for (int trv = 0; trv < VVC_N_TX_TYPE; trv++) {
+                        if (trv != VVC_DCT2 && (h < 4 || h > 32))
+                            continue;
+                        if (trh != trv && (w != h || w > 32))
+                            continue;
+                        if (check_func(c->itx.itx_2d, "vvc_itx_2d_%s_%s_%dx%d",
+                                       tx_names[trh], tx_names[trv], w, h)) {
+                            const size_t max_nzw = (trh == VVC_DCT2) ? FFMIN(w, 32) : FFMIN(w, 16);
+                            const size_t max_nzh = (trv == VVC_DCT2) ? FFMIN(h, 32) : FFMIN(h, 16);
+                            const size_t test_nzw[] = { 1, FFMIN(3, max_nzw), FFMIN(5, max_nzw), FFMIN(9, max_nzw), max_nzw };
+                            for (int ni = 0; ni < FF_ARRAY_ELEMS(test_nzw); ni++) {
+                                const size_t nzw = test_nzw[ni];
+                                const size_t nzh = (rnd() % max_nzh) + 1;
+                                const int log2_tr = (ni & 1) ? 16 : 15;
+                                const int shift1 = 5 + log2_tr - 10;
+                                for (int i = 0; i < w * h; i++)
+                                    buf0[i] = buf1[i] = (int16_t)(rnd() & 0xffff);
+                                call_ref(buf0, w, h, nzw, nzh, trh, trv, 7, shift1, log2_tr);
+                                call_new(buf1, w, h, nzw, nzh, trh, trv, 7, shift1, log2_tr);
+                                if (memcmp(buf0, buf1, sizeof(int) * w * h))
+                                    fail();
+                            }
+                            if (w == h && trh == trv && w >= 4)
+                                bench_new(buf1, w, h, max_nzw, max_nzh, trh, trv, 7, 10, 15);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    report("itx_2d");
+}
+
 void checkasm_check_vvc_pred(void)
 {
     LOCAL_ALIGNED_32(uint8_t, buf0, [BUF_SIZE]);
@@ -279,7 +395,7 @@ void checkasm_check_vvc_pred(void)
     LOCAL_ALIGNED_32(uint8_t, left_buf, [REF_BYTES + 16]);
 
     for (int bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
-        VVCDSPContext c;
+        VVCDSPContext c = { 0 };
 
         uint8_t *top  = top_buf  + REF_OFFSET * SIZEOF_PIXEL;
         uint8_t *left = left_buf + REF_OFFSET * SIZEOF_PIXEL;
@@ -290,5 +406,8 @@ void checkasm_check_vvc_pred(void)
         check_pred_vh(&c, buf0, buf1, top, left, bit_depth);
         check_pred_mip(&c, buf0, buf1, top, left, bit_depth);
         check_pred_angular(&c, buf0, buf1, top, left, bit_depth);
+        check_add_residual(&c, buf0, buf1, bit_depth);
+        if (bit_depth == 10)
+            check_itx(&c);
     }
 }

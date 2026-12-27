@@ -31,6 +31,11 @@ extern const int16_t ff_filters_16bpp[3][15][4][16];
 decl_mc_funcs(4, sse2, int16_t, 16, BPC);
 decl_mc_funcs(8, sse2, int16_t, 16, BPC);
 decl_mc_funcs(16, avx2, int16_t, 16, BPC);
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+decl_mc_funcs(8, avx2, int16_t, 16, BPC);
+decl_mc_funcs(4, avx2, int16_t, 16, BPC);
+decl_mc_hv_funcs(4, avx2, int16_t, 16, BPC);
+#endif
 
 mc_rep_funcs(16,  8, 16, sse2, int16_t, 16, BPC)
 mc_rep_funcs(32, 16, 32, sse2, int16_t, 16, BPC)
@@ -49,6 +54,12 @@ filters_8tap_2d_fn(put, 32, 32, BPC, 2, avx2, 16bpp)
 filters_8tap_2d_fn(avg, 32, 32, BPC, 2, avx2, 16bpp)
 filters_8tap_2d_fn(put, 16, 32, BPC, 2, avx2, 16bpp)
 filters_8tap_2d_fn(avg, 16, 32, BPC, 2, avx2, 16bpp)
+#if ARCH_X86_64
+filters_8tap_2d_fn(put,  8, 32, BPC, 2, avx2, 16bpp)
+filters_8tap_2d_fn(avg,  8, 32, BPC, 2, avx2, 16bpp)
+filters_8tap_2d_fused_fn(put, 4, BPC, avx2, 16bpp)
+filters_8tap_2d_fused_fn(avg, 4, BPC, avx2, 16bpp)
+#endif
 #endif
 
 filters_8tap_1d_fn4(put, BPC, sse2, 16bpp)
@@ -60,6 +71,12 @@ filters_8tap_1d_fn2(put, 32, BPC, avx2, 16bpp)
 filters_8tap_1d_fn2(avg, 32, BPC, avx2, 16bpp)
 filters_8tap_1d_fn2(put, 16, BPC, avx2, 16bpp)
 filters_8tap_1d_fn2(avg, 16, BPC, avx2, 16bpp)
+#if ARCH_X86_64
+filters_8tap_1d_fn2(put,  8, BPC, avx2, 16bpp)
+filters_8tap_1d_fn2(avg,  8, BPC, avx2, 16bpp)
+filters_8tap_1d_fn2(put,  4, BPC, avx2, 16bpp)
+filters_8tap_1d_fn2(avg,  4, BPC, avx2, 16bpp)
+#endif
 #endif
 
 #define decl_lpf_func(dir, wd, bpp, opt) \
@@ -244,6 +261,10 @@ av_cold void INIT_FUNC(VP9DSPContext *dsp, int bitexact)
         init_subpel2(2, 0, 16, put, BPC, avx2);
         init_subpel2(2, 1, 16, avg, BPC, avx2);
 #if ARCH_X86_64
+        init_subpel2(3, 0,  8, put, BPC, avx2);
+        init_subpel2(3, 1,  8, avg, BPC, avx2);
+        init_subpel2(4, 0,  4, put, BPC, avx2);
+        init_subpel2(4, 1,  4, avg, BPC, avx2);
 #define init_lpf_avx2_funcs(bpp) do { \
         dsp->loop_filter_16[0] = ff_vp9_loop_filter_h_16_16_##bpp##_avx2; \
         dsp->loop_filter_16[1] = ff_vp9_loop_filter_v_16_16_##bpp##_avx2; \

@@ -25,6 +25,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "dsp.h"
 
 #define vvc_itx_1d_fn(name) \
     void (name)(int *coeffs, ptrdiff_t stride, size_t nz)
@@ -48,5 +49,9 @@ vvc_itx_1d_fn(ff_vvc_inv_dct8_32);
 
 void ff_vvc_inv_lfnst_1d(int *v, const int *u, int no_zero_size, int n_tr_s,
     int pred_mode_intra, int lfnst_idx, int log2_transform_range);
+
+void ff_vvc_itx_2d_c(int *coeffs, int w, int h, size_t nzw, size_t nzh,
+    enum VVCTxType trh, enum VVCTxType trv,
+    int shift0, int shift1, int log2_transform_range);
 
 #endif // AVCODEC_VVC_ITX_1D_H

@@ -44,11 +44,21 @@ void ff_four_imdct36_float_sse(float *out, float *buf, float *in, float *win,
                                float *tmpbuf);
 void ff_four_imdct36_float_avx(float *out, float *buf, float *in, float *win,
                                float *tmpbuf);
+#if ARCH_X86_64
+void ff_eight_imdct36_float_fma3(float *out, float *buf, float *in, float *win,
+                                 float *tmpbuf);
+void ff_mpadsp_apply_window_float_avx2(float *in, float *win, int *unused,
+                                       float *out, ptrdiff_t incr);
+#endif
 
 void ff_dct32_float_sse2(float *out, const float *in);
 void ff_dct32_float_avx (float *out, const float *in);
+void ff_dct32_float_avx2(float *out, const float *in);
 
 DECLARE_ALIGNED(16, static float, mdct_win_sse)[2][4][4*40];
+#if ARCH_X86_64 && HAVE_FMA3_EXTERNAL
+DECLARE_ALIGNED(32, static float, mdct_win_fma3)[4][8*40];
+#endif
 
 #if HAVE_X86_6REGS && HAVE_SSE_INLINE
 
@@ -237,6 +247,45 @@ DECL_IMDCT_BLOCKS(ssse3,sse)
 #if HAVE_AVX_EXTERNAL
 DECL_IMDCT_BLOCKS(avx,avx)
 #endif
+#if ARCH_X86_64 && HAVE_FMA3_EXTERNAL && HAVE_AVX_EXTERNAL
+static void imdct36_blocks_fma3(float *out, float *buf, float *in,
+                                int count, int switch_point, int block_type)
+{
+    LOCAL_ALIGNED_32(float, tmpbuf, [64]);
+    int j = 0;
+
+    if (switch_point && count >= 4) {
+        ff_four_imdct36_float_avx(out, buf, in, mdct_win_sse[1][block_type], tmpbuf);
+        in  += 4 * 18;
+        buf += 4 * 18;
+        out += 4;
+        j    = 4;
+    }
+    for (; j + 8 <= count; j += 8) {
+        ff_eight_imdct36_float_fma3(out, buf, in, mdct_win_fma3[block_type], tmpbuf);
+        in  += 8 * 18;
+        buf += 8 * 18;
+        out += 8;
+    }
+    if (j + 4 <= count) {
+        ff_four_imdct36_float_avx(out, buf, in, mdct_win_sse[0][block_type], tmpbuf);
+        in  += 4 * 18;
+        buf += 4 * 18;
+        out += 4;
+        j   += 4;
+    }
+    for (; j < count; j++) {
+        int win_idx = (switch_point && j < 2) ? 0 : block_type;
+        float *win = ff_mdct_win_float[win_idx + (4 & -(j & 1))];
+
+        ff_imdct36_float_avx(out, buf, in, win);
+
+        in  += 18;
+        buf++;
+        out++;
+    }
+}
+#endif
 #endif /* HAVE_X86ASM */
 
 av_cold void ff_mpadsp_init_x86_tabs(void)
@@ -244,14 +293,26 @@ av_cold void ff_mpadsp_init_x86_tabs(void)
     int i, j;
     for (j = 0; j < 4; j++) {
         for (i = 0; i < 40; i ++) {
-            mdct_win_sse[0][j][4*i    ] = ff_mdct_win_float[j    ][i];
-            mdct_win_sse[0][j][4*i + 1] = ff_mdct_win_float[j + 4][i];
-            mdct_win_sse[0][j][4*i + 2] = ff_mdct_win_float[j    ][i];
-            mdct_win_sse[0][j][4*i + 3] = ff_mdct_win_float[j + 4][i];
+            float w0 = ff_mdct_win_float[j    ][i];
+            float w1 = ff_mdct_win_float[j + 4][i];
+            mdct_win_sse[0][j][4*i    ] = w0;
+            mdct_win_sse[0][j][4*i + 1] = w1;
+            mdct_win_sse[0][j][4*i + 2] = w0;
+            mdct_win_sse[0][j][4*i + 3] = w1;
             mdct_win_sse[1][j][4*i    ] = ff_mdct_win_float[0    ][i];
             mdct_win_sse[1][j][4*i + 1] = ff_mdct_win_float[4    ][i];
-            mdct_win_sse[1][j][4*i + 2] = ff_mdct_win_float[j    ][i];
-            mdct_win_sse[1][j][4*i + 3] = ff_mdct_win_float[j + 4][i];
+            mdct_win_sse[1][j][4*i + 2] = w0;
+            mdct_win_sse[1][j][4*i + 3] = w1;
+#if ARCH_X86_64 && HAVE_FMA3_EXTERNAL
+            mdct_win_fma3[j][8*i    ] = w0;
+            mdct_win_fma3[j][8*i + 1] = w1;
+            mdct_win_fma3[j][8*i + 2] = w0;
+            mdct_win_fma3[j][8*i + 3] = w1;
+            mdct_win_fma3[j][8*i + 4] = w0;
+            mdct_win_fma3[j][8*i + 5] = w1;
+            mdct_win_fma3[j][8*i + 6] = w0;
+            mdct_win_fma3[j][8*i + 7] = w1;
+#endif
         }
     }
 }
@@ -285,6 +346,19 @@ av_cold void ff_mpadsp_init_x86(MPADSPContext *s)
     }
     if (EXTERNAL_AVX_FAST(cpu_flags))
         s->dct32_float          = ff_dct32_float_avx;
+#endif
+#if ARCH_X86_64 && HAVE_FMA3_EXTERNAL && HAVE_AVX_EXTERNAL
+    if (EXTERNAL_FMA3_FAST(cpu_flags))
+        s->imdct36_blocks_float = imdct36_blocks_fma3;
+#endif
+#if HAVE_AVX2_EXTERNAL
+    if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+        s->dct32_float          = ff_dct32_float_avx2;
+#if ARCH_X86_64 && HAVE_FMA3_EXTERNAL
+        if (EXTERNAL_FMA3_FAST(cpu_flags))
+            s->apply_window_float = ff_mpadsp_apply_window_float_avx2;
+#endif
+    }
 #endif
 #endif /* HAVE_X86ASM */
 }

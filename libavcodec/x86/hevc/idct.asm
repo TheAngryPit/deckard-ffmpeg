@@ -28,6 +28,7 @@ SECTION_RODATA
 cextern pd_64
 pd_2048: times 4 dd 2048
 pd_512: times 4 dd 512
+pd_128: times 4 dd 128
 
 ; 4x4 transform coeffs
 cextern pw_64
@@ -434,6 +435,8 @@ cglobal hevc_transform_4x4_luma_%1, 1, 1, 6, coeffs
     TR_4x4_LUMA 12, pd_2048
 %elif %1 == 10
     TR_4x4_LUMA 10, pd_512
+%elif %1 == 12
+    TR_4x4_LUMA 8, pd_128
 %endif
 
     mova [coeffsq],      m0
@@ -917,8 +920,8 @@ INIT_IDCT 8, sse2
 INIT_IDCT 8, avx
 INIT_IDCT 10, sse2
 INIT_IDCT 10, avx
-;INIT_IDCT 12, sse2
-;INIT_IDCT 12, avx
+INIT_IDCT 12, sse2
+INIT_IDCT 12, avx
 
 %if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
 
@@ -1245,7 +1248,157 @@ cglobal hevc_idct_32x32_%1, 2, 6, 16, 512, coeffs, col_limit
 
 IDCT_16x16_AVX2 8
 IDCT_16x16_AVX2 10
+IDCT_16x16_AVX2 12
 IDCT_32x32_AVX2 8
 IDCT_32x32_AVX2 10
+IDCT_32x32_AVX2 12
+
+;*******************************************************************************
+; 256-bit YMM AVX2 8x8 HEVC IDCT (zero-spill, in-register 2D transform)
+;*******************************************************************************
+%macro E8_O8_PACK_YMM 5 ; coeffA, coeffB, e8_reg, dst_reg, shift
+    vbroadcasti128 m6, [%1]
+    vpmaddwd       m6, m4, m6
+    vbroadcasti128 m7, [%2]
+    vpmaddwd       m7, m5, m7
+    vpaddd         m6, m6, m7
+    vpaddd         m7, %3, m6
+    vpsubd         m6, %3, m6
+    vpsrad         m7, m7, %5
+    vpsrad         m6, m6, %5
+    vpackssdw      m7, m7, m6
+    vpermq         %4, m7, 0xD8
+%endmacro
+
+%macro IDCT_8x8_AVX2 1 ; bitdepth
+cglobal hevc_idct_8x8_%1, 2, 2, 12, coeffs, col_limit
+    ; Pass 1 (all 8 columns in parallel, zero stack)
+    LOAD_INTERLEAVE_YMM 0, r0 + 0 * 16, r0 + 4 * 16, 4, 5
+    LOAD_INTERLEAVE_YMM 1, r0 + 2 * 16, r0 + 6 * 16, 4, 5
+    TR_4x8_YMM
+    vbroadcasti128 m4, [pd_64]
+    vpaddd         m0, m0, m4
+    vpaddd         m1, m1, m4
+    vpaddd         m2, m2, m4
+    vpaddd         m3, m3, m4
+    LOAD_INTERLEAVE_YMM 4, r0 + 1 * 16, r0 + 3 * 16, 6, 7
+    LOAD_INTERLEAVE_YMM 5, r0 + 5 * 16, r0 + 7 * 16, 6, 7
+    E8_O8_PACK_YMM pw_89_75,  pw_50_18,   m0, m8,  7
+    E8_O8_PACK_YMM pw_75_m18, pw_m89_m50, m1, m9,  7
+    E8_O8_PACK_YMM pw_50_m89, pw_18_75,   m2, m10, 7
+    E8_O8_PACK_YMM pw_18_m50, pw_75_m89,  m3, m11, 7
+
+    ; Rearrange [r0|r7]..[r3|r4] -> [r0|r4]..[r3|r7] & in-register transpose
+    vperm2i128     m0, m8,  m11, 0x30
+    vperm2i128     m1, m9,  m10, 0x30
+    vperm2i128     m2, m10, m9,  0x30
+    vperm2i128     m3, m11, m8,  0x30
+    TRANSPOSE_8x8_REGS 0, 1, 2, 3, 4, 5, 6, 7
+
+    ; Pass 2 (rows, now in m0..m3 = [c0|c1], [c2|c3], [c4|c5], [c6|c7])
+    vmovdqa        m8,  m0
+    vmovdqa        m9,  m1
+    vmovdqa        m10, m2
+    vmovdqa        m11, m3
+    vpunpckhwd     xm4, xm8, xm10
+    vpunpcklwd     xm0, xm8, xm10
+    vinserti128    m0,  m0,  xm4, 1
+    vpunpckhwd     xm4, xm9, xm11
+    vpunpcklwd     xm1, xm9, xm11
+    vinserti128    m1,  m1,  xm4, 1
+    TR_4x8_YMM
+    DEFINE_BIAS %1
+    vbroadcasti128 m4, [arr_add]
+    vpaddd         m0, m0, m4
+    vpaddd         m1, m1, m4
+    vpaddd         m2, m2, m4
+    vpaddd         m3, m3, m4
+    vextracti128   xm4, m8,  1
+    vextracti128   xm6, m9,  1
+    vpunpckhwd     xm7, xm4, xm6
+    vpunpcklwd     xm4, xm4, xm6
+    vinserti128    m4,  m4,  xm7, 1
+    vextracti128   xm5, m10, 1
+    vextracti128   xm6, m11, 1
+    vpunpckhwd     xm7, xm5, xm6
+    vpunpcklwd     xm5, xm5, xm6
+    vinserti128    m5,  m5,  xm7, 1
+    E8_O8_PACK_YMM pw_89_75,  pw_50_18,   m0, m8,  shift
+    E8_O8_PACK_YMM pw_75_m18, pw_m89_m50, m1, m9,  shift
+    E8_O8_PACK_YMM pw_50_m89, pw_18_75,   m2, m10, shift
+    E8_O8_PACK_YMM pw_18_m50, pw_75_m89,  m3, m11, shift
+
+    vperm2i128     m0, m8,  m11, 0x30
+    vperm2i128     m1, m9,  m10, 0x30
+    vperm2i128     m2, m10, m9,  0x30
+    vperm2i128     m3, m11, m8,  0x30
+    TRANSPOSE_8x8_REGS 0, 1, 2, 3, 4, 5, 6, 7
+
+    vmovdqu        [r0 +  0], m0
+    vmovdqu        [r0 + 32], m1
+    vmovdqu        [r0 + 64], m2
+    vmovdqu        [r0 + 96], m3
+    RET
+%endmacro
+
+IDCT_8x8_AVX2 8
+IDCT_8x8_AVX2 10
+IDCT_8x8_AVX2 12
+
+;*******************************************************************************
+; 256-bit YMM AVX2 4x4 Luma DST-VII Transform (2 output rows per YMM, 5 YMMs)
+;*******************************************************************************
+SECTION_RODATA 32
+align 32
+pw_luma01_02_y: times 4 dw  29,  84
+                times 4 dw  55, -29
+pw_luma01_13_y: times 4 dw  74,  55
+                times 4 dw  74, -84
+pw_luma23_02_y: times 4 dw  74, -74
+                times 4 dw  84,  55
+pw_luma23_13_y: times 4 dw   0,  74
+                times 4 dw -74, -29
+
+SECTION .text
+
+%macro TR_4x4_LUMA_YMM 2 ; shift, bias_label (input xm0=[r0|r1], xm1=[r2|r3] -> output xm0=[c0|c1], xm1=[c2|c3])
+    vpunpcklwd     xm2, xm0, xm1
+    vpunpckhwd     xm3, xm0, xm1
+    vinserti128    m2,  m2,  xm2, 1
+    vinserti128    m3,  m3,  xm3, 1
+    vpmaddwd       m0,  m2,  [pw_luma01_02_y]
+    vpmaddwd       m4,  m3,  [pw_luma01_13_y]
+    vpaddd         m0,  m0,  m4
+    vpmaddwd       m1,  m2,  [pw_luma23_02_y]
+    vpmaddwd       m4,  m3,  [pw_luma23_13_y]
+    vpaddd         m1,  m1,  m4
+    vbroadcasti128 m4,  [%2]
+    vpaddd         m0,  m0,  m4
+    vpaddd         m1,  m1,  m4
+    vpsrad         m0,  m0,  %1
+    vpsrad         m1,  m1,  %1
+    vpackssdw      m0,  m0,  m1
+    vextracti128   xm1, m0,  1
+    vpunpcklwd     xm2, xm0, xm1
+    vpunpckhwd     xm3, xm0, xm1
+    vpunpckldq     xm0, xm2, xm3
+    vpunpckhdq     xm1, xm2, xm3
+%endmacro
+
+%macro TRANSFORM_4x4_LUMA_AVX2 1 ; bitdepth
+cglobal hevc_transform_4x4_luma_%1, 1, 1, 5, coeffs
+    vmovdqu        xm0, [coeffsq]
+    vmovdqu        xm1, [coeffsq + 16]
+    TR_4x4_LUMA_YMM 7, pd_64
+    DEFINE_BIAS %1
+    TR_4x4_LUMA_YMM shift, arr_add
+    vmovdqu        [coeffsq],      xm0
+    vmovdqu        [coeffsq + 16], xm1
+    RET
+%endmacro
+
+TRANSFORM_4x4_LUMA_AVX2 8
+TRANSFORM_4x4_LUMA_AVX2 10
+TRANSFORM_4x4_LUMA_AVX2 12
 
 %endif ; ARCH_X86_64 && HAVE_AVX2_EXTERNAL

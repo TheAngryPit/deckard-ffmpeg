@@ -125,6 +125,9 @@ typedef struct VVCItxDSPContext {
     void (*pred_residual_joint)(int *dst, const int *src, int width, int height, int c_sign, int shift);
 
     void (*itx[VVC_N_TX_TYPE][VVC_N_TX_SIZE])(int *coeffs, ptrdiff_t step, size_t nz);
+    void (*itx_2d)(int *coeffs, int w, int h, size_t nzw, size_t nzh,
+                   enum VVCTxType trh, enum VVCTxType trv,
+                   int shift0, int shift1, int log2_transform_range);
     void (*transform_bdpcm)(int *coeffs, int width, int height, int vertical, int log2_transform_range);
 
     void (*adaptive_color_transform)(int *y, int *u, int *v, int width, int height);

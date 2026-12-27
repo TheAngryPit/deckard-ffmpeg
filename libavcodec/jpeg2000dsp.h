@@ -80,6 +80,38 @@ typedef struct Jpeg2000DSPContext {
     void (*copy_plane_16)(int32_t *dst, const uint16_t *src,
                           ptrdiff_t src_linesize, int width, int height,
                           int bias);
+
+    void (*dequant_float)(float *dst, ptrdiff_t dst_stride,
+                          const int32_t *src, ptrdiff_t src_stride,
+                          int width, int height, const float *fscale);
+    void (*dequant_int_53)(int32_t *dst, ptrdiff_t dst_stride,
+                           const int32_t *src, ptrdiff_t src_stride,
+                           int width, int height, int downshift);
+    void (*dequant_int_97)(int32_t *dst, ptrdiff_t dst_stride,
+                           const int32_t *src, ptrdiff_t src_stride,
+                           int width, int height, int32_t scale);
+
+    void (*write_plane_8_float)(uint8_t *dst, const float *src, int len,
+                                int dc_shift, int max_val, int lshift);
+    void (*write_plane_8_int)(uint8_t *dst, const int32_t *src, int len,
+                              int dc_shift, int max_val, int lshift);
+    void (*write_plane_16_float)(uint16_t *dst, const float *src, int len,
+                                 int dc_shift, int max_val, int lshift);
+    void (*write_plane_16_int)(uint16_t *dst, const int32_t *src, int len,
+                               int dc_shift, int max_val, int lshift);
+
+    void (*write_packed3_8_float)(uint8_t *dst, const float *src0,
+                                  const float *src1, const float *src2,
+                                  int len, int dc_shift, int max_val, int lshift);
+    void (*write_packed3_8_int)(uint8_t *dst, const int32_t *src0,
+                                const int32_t *src1, const int32_t *src2,
+                                int len, int dc_shift, int max_val, int lshift);
+    void (*write_packed3_16_float)(uint16_t *dst, const float *src0,
+                                   const float *src1, const float *src2,
+                                   int len, int dc_shift, int max_val, int lshift);
+    void (*write_packed3_16_int)(uint16_t *dst, const int32_t *src0,
+                                 const int32_t *src1, const int32_t *src2,
+                                 int len, int dc_shift, int max_val, int lshift);
 } Jpeg2000DSPContext;
 
 extern const float ff_jpeg2000_f_ict_params[4];

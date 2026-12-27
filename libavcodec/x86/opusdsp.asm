@@ -323,3 +323,127 @@ cglobal opus_postfilter, 4, 4, 7, data, period, gains, len
     sub lend,  4
     jg .loop_small
     RET
+
+%if ARCH_X86_64 && HAVE_AVX512_EXTERNAL
+INIT_ZMM avx512
+cglobal opus_postfilter, 4, 4, 12, data, period, gains, len
+    vbroadcastss m0, [gainsq + 0]
+    vbroadcastss m1, [gainsq + 4]
+    vbroadcastss m2, [gainsq + 8]
+
+    cmp periodd, 15
+    je .period15
+    cmp periodd, 18
+    jl .small_period
+
+    shl periodd, 2
+    add periodq, 8
+    neg periodq
+
+    sub lend, 16
+    jl .tail8
+    align 16
+.loop16:
+    movu        m3, [dataq + periodq +  0]  ; x4 (16 floats)
+    movu        m5, [dataq + periodq +  8]  ; x2
+    movu        m6, [dataq + periodq + 16]  ; x0
+    vshufps     m4, m3, m5, 0x99            ; x3 (in-lane across all 4x128b!)
+    vaddps      m3, m3, m6                  ; x4 + x0
+    vshufps     m6, m5, m6, 0x99            ; x1
+    vaddps      m4, m4, m6                  ; x3 + x1
+    vfmadd213ps m5, m0, [dataq]             ; data + g0 * x2
+    vfmadd231ps m5, m4, m1                  ; + g1 * (x3 + x1)
+    vfmadd231ps m5, m3, m2                  ; + g2 * (x4 + x0)
+    movu   [dataq], m5
+
+    add dataq, 64
+    sub lend, 16
+    jge .loop16
+
+.tail8:
+    add lend, 8
+    jl .tail4
+    movu        ym3, [dataq + periodq +  0]
+    movu        ym5, [dataq + periodq +  8]
+    movu        ym6, [dataq + periodq + 16]
+    vshufps     ym4, ym3, ym5, 0x99
+    vaddps      ym3, ym3, ym6
+    vshufps     ym6, ym5, ym6, 0x99
+    vaddps      ym4, ym4, ym6
+    vfmadd213ps ym5, ym0, [dataq]
+    vfmadd231ps ym5, ym4, ym1
+    vfmadd231ps ym5, ym3, ym2
+    movu    [dataq], ym5
+    add dataq, 32
+    sub lend,  8
+
+.tail4:
+    add lend, 8
+    jz .done
+    movu        xm3, [dataq + periodq +  0]
+    movu        xm5, [dataq + periodq +  8]
+    movu        xm6, [dataq + periodq + 16]
+    vshufps     xm4, xm3, xm5, 0x99
+    vaddps      xm3, xm3, xm6
+    vshufps     xm6, xm5, xm6, 0x99
+    vaddps      xm4, xm4, xm6
+    vfmadd213ps xm5, xm0, [dataq]
+    vfmadd231ps xm5, xm4, xm1
+    vfmadd231ps xm5, xm3, xm2
+    movu    [dataq], xm5
+.done:
+    RET
+
+.period15:
+    vmovss      xm7,  [dataq - 68]
+    vshufps     xm7,  xm7, xm7, 0
+    movu        xm8,  [dataq - 64]
+    movu        xm9,  [dataq - 48]
+    movu        xm10, [dataq - 32]
+    movu        xm11, [dataq - 16]
+    align 16
+.loop15:
+    vpalignr    xm3,  xm8, xm7, 12
+    vpalignr    xm5,  xm9, xm8,  4
+    vpalignr    xm4,  xm9, xm8,  8
+    vpalignr    xm6,  xm9, xm8, 12
+    vaddps      xm3,  xm3, xm6
+    vaddps      xm4,  xm4, xm8
+    vfmadd213ps xm5,  xm0, [dataq]
+    vfmadd231ps xm5,  xm4, xm1
+    vfmadd231ps xm5,  xm3, xm2
+    movu    [dataq],  xm5
+    vmovaps     xm7,  xm8
+    vmovaps     xm8,  xm9
+    vmovaps     xm9,  xm10
+    vmovaps     xm10, xm11
+    vmovaps     xm11, xm5
+
+    add dataq, 16
+    sub lend,  4
+    jg .loop15
+    RET
+
+.small_period:
+    shl periodd, 2
+    add periodq, 8
+    neg periodq
+    align 16
+.loop_small:
+    movu        xm3, [dataq + periodq +  0]
+    movu        xm5, [dataq + periodq +  8]
+    movu        xm6, [dataq + periodq + 16]
+    vshufps     xm4, xm3, xm5, 0x99
+    vaddps      xm3, xm3, xm6
+    vshufps     xm6, xm5, xm6, 0x99
+    vaddps      xm4, xm4, xm6
+    vfmadd213ps xm5, xm0, [dataq]
+    vfmadd231ps xm5, xm4, xm1
+    vfmadd231ps xm5, xm3, xm2
+    movu    [dataq], xm5
+
+    add dataq, 16
+    sub lend,  4
+    jg .loop_small
+    RET
+%endif

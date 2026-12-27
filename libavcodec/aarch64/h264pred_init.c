@@ -76,6 +76,63 @@ void ff_pred8x8_0lt_dc_neon_10(uint8_t *src, ptrdiff_t stride);
 void ff_pred8x8_l00_dc_neon_10(uint8_t *src, ptrdiff_t stride);
 void ff_pred8x8_0l0_dc_neon_10(uint8_t *src, ptrdiff_t stride);
 
+void ff_pred8x16_vert_neon(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_hor_neon(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_plane_neon(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_dc_neon(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_128_dc_neon(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_left_dc_neon(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_top_dc_neon(uint8_t *src, ptrdiff_t stride);
+
+void ff_pred8x16_vert_neon_10(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_hor_neon_10(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_plane_neon_10(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_dc_neon_10(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_128_dc_neon_10(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_left_dc_neon_10(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x16_top_dc_neon_10(uint8_t *src, ptrdiff_t stride);
+
+void ff_pred4x4_dc_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_down_left_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_down_right_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_vertical_left_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_vertical_right_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_horizontal_down_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_horizontal_up_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+
+void ff_pred4x4_dc_neon_10(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_down_left_neon_10(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_down_right_neon_10(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_vertical_left_neon_10(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_vertical_right_neon_10(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_horizontal_down_neon_10(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_horizontal_up_neon_10(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+
+void ff_pred8x8l_vertical_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_horizontal_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_dc_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_top_dc_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_left_dc_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_down_left_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_down_right_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_vertical_left_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_vertical_right_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_horizontal_down_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_horizontal_up_neon(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+
+void ff_pred8x8l_vertical_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_horizontal_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_dc_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_top_dc_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_left_dc_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_128_dc_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_down_left_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_down_right_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_vertical_left_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_vertical_right_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_horizontal_down_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+void ff_pred8x8l_horizontal_up_neon_10(uint8_t *src, int has_topleft, int has_topright, ptrdiff_t stride);
+
 static av_cold void h264_pred_init_neon(H264PredContext *h, int codec_id,
                                         const int bit_depth,
                                         const int chroma_format_idc)
@@ -103,7 +160,43 @@ static av_cold void h264_pred_init_neon(H264PredContext *h, int codec_id,
                 h->pred8x8[ALZHEIMER_DC_L00_PRED8x8] = ff_pred8x8_l00_dc_neon;
                 h->pred8x8[ALZHEIMER_DC_0L0_PRED8x8] = ff_pred8x8_0l0_dc_neon;
             }
+        } else {
+            h->pred8x8[VERT_PRED8x8     ] = ff_pred8x16_vert_neon;
+            h->pred8x8[HOR_PRED8x8      ] = ff_pred8x16_hor_neon;
+            h->pred8x8[DC_128_PRED8x8   ] = ff_pred8x16_128_dc_neon;
+            if (codec_id != AV_CODEC_ID_VP7 && codec_id != AV_CODEC_ID_VP8)
+                h->pred8x8[PLANE_PRED8x8] = ff_pred8x16_plane_neon;
+            if (codec_id != AV_CODEC_ID_RV40 && codec_id != AV_CODEC_ID_VP7 &&
+                codec_id != AV_CODEC_ID_VP8) {
+                h->pred8x8[DC_PRED8x8     ] = ff_pred8x16_dc_neon;
+                h->pred8x8[LEFT_DC_PRED8x8] = ff_pred8x16_left_dc_neon;
+                h->pred8x8[TOP_DC_PRED8x8 ] = ff_pred8x16_top_dc_neon;
+            }
         }
+
+        h->pred4x4[DC_PRED             ] = ff_pred4x4_dc_neon;
+        h->pred4x4[DIAG_DOWN_RIGHT_PRED] = ff_pred4x4_down_right_neon;
+        h->pred4x4[VERT_RIGHT_PRED     ] = ff_pred4x4_vertical_right_neon;
+        h->pred4x4[HOR_DOWN_PRED       ] = ff_pred4x4_horizontal_down_neon;
+        if (codec_id == AV_CODEC_ID_SVQ3 || codec_id == AV_CODEC_ID_H264)
+            h->pred4x4[VERT_LEFT_PRED] = ff_pred4x4_vertical_left_neon;
+        if (codec_id != AV_CODEC_ID_RV40)
+            h->pred4x4[HOR_UP_PRED] = ff_pred4x4_horizontal_up_neon;
+        if (codec_id == AV_CODEC_ID_VP7 || codec_id == AV_CODEC_ID_VP8 ||
+            codec_id == AV_CODEC_ID_H264)
+            h->pred4x4[DIAG_DOWN_LEFT_PRED] = ff_pred4x4_down_left_neon;
+
+        h->pred8x8l[VERT_PRED           ] = ff_pred8x8l_vertical_neon;
+        h->pred8x8l[HOR_PRED            ] = ff_pred8x8l_horizontal_neon;
+        h->pred8x8l[DC_PRED             ] = ff_pred8x8l_dc_neon;
+        h->pred8x8l[TOP_DC_PRED         ] = ff_pred8x8l_top_dc_neon;
+        h->pred8x8l[LEFT_DC_PRED        ] = ff_pred8x8l_left_dc_neon;
+        h->pred8x8l[DIAG_DOWN_LEFT_PRED ] = ff_pred8x8l_down_left_neon;
+        h->pred8x8l[DIAG_DOWN_RIGHT_PRED] = ff_pred8x8l_down_right_neon;
+        h->pred8x8l[VERT_LEFT_PRED      ] = ff_pred8x8l_vertical_left_neon;
+        h->pred8x8l[VERT_RIGHT_PRED     ] = ff_pred8x8l_vertical_right_neon;
+        h->pred8x8l[HOR_DOWN_PRED       ] = ff_pred8x8l_horizontal_down_neon;
+        h->pred8x8l[HOR_UP_PRED         ] = ff_pred8x8l_horizontal_up_neon;
 
 #if ENABLE_INEFFICIENT_ASM
         h->pred16x16[DC_PRED8x8     ] = ff_pred16x16_dc_neon;
@@ -142,7 +235,40 @@ static av_cold void h264_pred_init_neon(H264PredContext *h, int codec_id,
                 h->pred8x8[ALZHEIMER_DC_L00_PRED8x8] = ff_pred8x8_l00_dc_neon_10;
                 h->pred8x8[ALZHEIMER_DC_0L0_PRED8x8] = ff_pred8x8_0l0_dc_neon_10;
             }
+        } else {
+            h->pred8x8[VERT_PRED8x8     ] = ff_pred8x16_vert_neon_10;
+            h->pred8x8[HOR_PRED8x8      ] = ff_pred8x16_hor_neon_10;
+            h->pred8x8[DC_128_PRED8x8   ] = ff_pred8x16_128_dc_neon_10;
+            if (codec_id != AV_CODEC_ID_VP7 && codec_id != AV_CODEC_ID_VP8)
+                h->pred8x8[PLANE_PRED8x8] = ff_pred8x16_plane_neon_10;
+            if (codec_id != AV_CODEC_ID_RV40 && codec_id != AV_CODEC_ID_VP7 &&
+                codec_id != AV_CODEC_ID_VP8) {
+                h->pred8x8[DC_PRED8x8     ] = ff_pred8x16_dc_neon_10;
+                h->pred8x8[LEFT_DC_PRED8x8] = ff_pred8x16_left_dc_neon_10;
+                h->pred8x8[TOP_DC_PRED8x8 ] = ff_pred8x16_top_dc_neon_10;
+            }
         }
+
+        h->pred4x4[DC_PRED             ] = ff_pred4x4_dc_neon_10;
+        h->pred4x4[DIAG_DOWN_LEFT_PRED ] = ff_pred4x4_down_left_neon_10;
+        h->pred4x4[DIAG_DOWN_RIGHT_PRED] = ff_pred4x4_down_right_neon_10;
+        h->pred4x4[VERT_LEFT_PRED      ] = ff_pred4x4_vertical_left_neon_10;
+        h->pred4x4[VERT_RIGHT_PRED     ] = ff_pred4x4_vertical_right_neon_10;
+        h->pred4x4[HOR_DOWN_PRED       ] = ff_pred4x4_horizontal_down_neon_10;
+        h->pred4x4[HOR_UP_PRED         ] = ff_pred4x4_horizontal_up_neon_10;
+
+        h->pred8x8l[VERT_PRED           ] = ff_pred8x8l_vertical_neon_10;
+        h->pred8x8l[HOR_PRED            ] = ff_pred8x8l_horizontal_neon_10;
+        h->pred8x8l[DC_PRED             ] = ff_pred8x8l_dc_neon_10;
+        h->pred8x8l[TOP_DC_PRED         ] = ff_pred8x8l_top_dc_neon_10;
+        h->pred8x8l[LEFT_DC_PRED        ] = ff_pred8x8l_left_dc_neon_10;
+        h->pred8x8l[DC_128_PRED         ] = ff_pred8x8l_128_dc_neon_10;
+        h->pred8x8l[DIAG_DOWN_LEFT_PRED ] = ff_pred8x8l_down_left_neon_10;
+        h->pred8x8l[DIAG_DOWN_RIGHT_PRED] = ff_pred8x8l_down_right_neon_10;
+        h->pred8x8l[VERT_LEFT_PRED      ] = ff_pred8x8l_vertical_left_neon_10;
+        h->pred8x8l[VERT_RIGHT_PRED     ] = ff_pred8x8l_vertical_right_neon_10;
+        h->pred8x8l[HOR_DOWN_PRED       ] = ff_pred8x8l_horizontal_down_neon_10;
+        h->pred8x8l[HOR_UP_PRED         ] = ff_pred8x8l_horizontal_up_neon_10;
 
         h->pred16x16[DC_PRED8x8     ] = ff_pred16x16_dc_neon_10;
         h->pred16x16[VERT_PRED8x8   ] = ff_pred16x16_vert_neon_10;

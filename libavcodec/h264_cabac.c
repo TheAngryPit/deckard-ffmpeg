@@ -1515,6 +1515,41 @@ static int decode_cabac_mb_mvd(H264SliceContext *sl, int ctxbase, int amvd, int 
 
     mvd= 1;
     ctxbase+= 3;
+#if defined(get_cabac_inline_reg) && defined(get_cabac_bypass_reg) && defined(get_cabac_bypass_sign_reg)
+    {
+        int cabac_low   = sl->cabac.low;
+        int cabac_range = sl->cabac.range;
+
+        while( mvd < 9 && get_cabac_inline_reg( &sl->cabac, &sl->cabac_state[ctxbase], &cabac_low, &cabac_range ) ) {
+            if( mvd < 4 )
+                ctxbase++;
+            mvd++;
+        }
+
+        if( mvd >= 9 ) {
+            int k = 3;
+            while( get_cabac_bypass_reg( &sl->cabac, &cabac_low, cabac_range ) ) {
+                mvd += 1 << k;
+                k++;
+                if(k>24){
+                    sl->cabac.low   = cabac_low;
+                    sl->cabac.range = cabac_range;
+                    av_log(sl->h264->avctx, AV_LOG_ERROR, "overflow in decode_cabac_mb_mvd\n");
+                    return INT_MIN;
+                }
+            }
+            while( k-- ) {
+                mvd += get_cabac_bypass_reg( &sl->cabac, &cabac_low, cabac_range )<<k;
+            }
+            *mvda=mvd < 70 ? mvd : 70;
+        }else
+            *mvda=mvd;
+        mvd = get_cabac_bypass_sign_reg( &sl->cabac, &cabac_low, cabac_range, -mvd );
+        sl->cabac.low   = cabac_low;
+        sl->cabac.range = cabac_range;
+        return mvd;
+    }
+#else
     while( mvd < 9 && get_cabac( &sl->cabac, &sl->cabac_state[ctxbase] ) ) {
         if( mvd < 4 )
             ctxbase++;
@@ -1538,6 +1573,7 @@ static int decode_cabac_mb_mvd(H264SliceContext *sl, int ctxbase, int amvd, int 
     }else
         *mvda=mvd;
     return get_cabac_bypass_sign( &sl->cabac, -mvd );
+#endif
 }
 
 #define DECODE_CABAC_MB_MVD(sl, list,  n )\

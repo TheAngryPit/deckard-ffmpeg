@@ -1246,6 +1246,25 @@ cglobal deblock_h_chroma_10, 5, 7, 8, 0-2*mmsize, pix_, stride_, alpha_, beta_, 
 RET
 
 ;-----------------------------------------------------------------------------
+; void ff_deblock_h_chroma_intra_10(uint16_t *pix, int stride, int alpha,
+;                                   int beta)
+;-----------------------------------------------------------------------------
+cglobal deblock_h_chroma_intra_10, 4, 7, 8, 0-2*mmsize, pix_, stride_, alpha_, beta_
+    shl alpha_d,  2
+    shl beta_d,   2
+    mov r5,       pix_q
+    lea r6,      [3*stride_q]
+    add r5,       r6
+
+        CHROMA_H_LOAD r5, r6, [rsp], [rsp + mmsize]
+        LOAD_AB          m4,  m5, alpha_d, beta_d
+        LOAD_MASK        m0,  m1, m2, m3, m4, m5, m7, m6, m4
+        CHROMA_DEBLOCK_P0_Q0_INTRA m1, m2, m0, m3, m7, m5, m6
+        CHROMA_H_STORE r5, r6, [rsp], [rsp + mmsize]
+
+RET
+
+;-----------------------------------------------------------------------------
 ; void ff_deblock_h_chroma422_10(uint16_t *pix, int stride, int alpha, int beta,
 ;                                int8_t *tc0)
 ;-----------------------------------------------------------------------------
@@ -1399,5 +1418,32 @@ cglobal deblock_h_chroma422_intra_10, 4, 8, 8, pix_, stride_, alpha_, beta_
     vextracti128  xm6, m2, 1
     vextracti128  xm7, m3, 1
     CHROMA_H_STORE_8ROWS_XMM r5, r7, r6, xm4, xm5, xm6, xm7
+    RET
+
+INIT_XMM avx2
+cglobal deblock_h_chroma_intra_10, 4, 7, 8, pix_, stride_, alpha_, beta_
+    shl       alpha_d, 2
+    shl        beta_d, 2
+    lea            r6, [3*stride_q]
+    lea            r4, [pix_q+r6]
+    movq           m0, [pix_q-4]
+    movhps         m0, [r4+stride_q-4]
+    movq           m1, [pix_q+stride_q-4]
+    movhps         m1, [r4+2*stride_q-4]
+    movq           m2, [pix_q+2*stride_q-4]
+    movhps         m2, [r4+r6-4]
+    movq           m3, [r4-4]
+    movhps         m3, [r4+4*stride_q-4]
+    SBUTTERFLY     wd, 0, 1, 4
+    SBUTTERFLY     wd, 2, 3, 4
+    SBUTTERFLY     dq, 0, 2, 4
+    SBUTTERFLY     dq, 1, 3, 4
+    SBUTTERFLY    qdq, 0, 1, 4
+    SBUTTERFLY    qdq, 2, 3, 4
+    LOAD_AB        m4, m5, alpha_d, beta_d
+    LOAD_MASK      m0, m1, m2, m3, m4, m5, m7, m6, m4
+    CHROMA_DEBLOCK_P0_Q0_INTRA_AVX2 m1, m2, m0, m3, m7, m5, m6
+    TRANSPOSE4x4W   0, 1, 2, 3, 4
+    CHROMA_H_STORE_8ROWS_XMM pix_q, r4, r6, m0, m1, m2, m3
     RET
 %endif ; ARCH_X86_64 && HAVE_AVX2_EXTERNAL

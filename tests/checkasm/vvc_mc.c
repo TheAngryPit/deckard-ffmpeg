@@ -468,6 +468,137 @@ static av_noinline void check_vvc_sad(void)
     report("sad");
 }
 
+static av_noinline void check_put_gpm(void)
+{
+    static const int widths[]  = { 2, 4, 8, 16, 32, 64 };
+    static const int heights[] = { 4, 8, 16 };
+    LOCAL_ALIGNED_32(uint8_t, dst0, [MAX_PB_SIZE * 64 * 2]);
+    LOCAL_ALIGNED_32(uint8_t, dst1, [MAX_PB_SIZE * 64 * 2]);
+    LOCAL_ALIGNED_32(int16_t, src0, [MAX_PB_SIZE * 64]);
+    LOCAL_ALIGNED_32(int16_t, src1, [MAX_PB_SIZE * 64]);
+    LOCAL_ALIGNED_32(uint8_t, weights, [128 * 64]);
+    const size_t dst_bytes = MAX_PB_SIZE * 64 * 2;
+    VVCDSPContext c;
+
+    declare_func(void, uint8_t *dst, ptrdiff_t dst_stride, int width, int height,
+                 const int16_t *src0, const int16_t *src1,
+                 const uint8_t *weights, int step_x, int step_y);
+
+    for (int i = 0; i < MAX_PB_SIZE * 64; i++) {
+        src0[i] = (int16_t)((rnd() % 32768) - 16384);
+        src1[i] = (int16_t)((rnd() % 32768) - 16384);
+    }
+    for (int i = 0; i < 128 * 64; i++)
+        weights[i] = rnd() % 9;
+
+    for (int bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
+        static const int step_xs[] = { 1, 2, -1, -2 };
+        const ptrdiff_t dst_stride = MAX_PB_SIZE * SIZEOF_PIXEL;
+        ff_vvc_dsp_init(&c, bit_depth);
+        for (int si = 0; si < FF_ARRAY_ELEMS(step_xs); si++) {
+            const int step_x = step_xs[si];
+            const int abs_sx = FFABS(step_x);
+            const int step_y = (si & 1) ? -(64 * abs_sx) : (64 * abs_sx);
+            for (int hi = 0; hi < FF_ARRAY_ELEMS(heights); hi++) {
+                const int h = heights[hi];
+                for (int wi = 0; wi < FF_ARRAY_ELEMS(widths); wi++) {
+                    const int w = widths[wi];
+                    const uint8_t *wgt = weights
+                        + (step_y < 0 ? (h - 1) * (-step_y) : 0)
+                        + (step_x < 0 ? (w - 1) * abs_sx : 0);
+                    if (check_func(c.inter.put_gpm, "put_gpm_%dx%d_sx%d_%d", w, h, step_x, bit_depth)) {
+                        memset(dst0, 0xaa, dst_bytes);
+                        memset(dst1, 0xaa, dst_bytes);
+                        call_ref(dst0, dst_stride, w, h, src0, src1, wgt, step_x, step_y);
+                        call_new(dst1, dst_stride, w, h, src0, src1, wgt, step_x, step_y);
+                        if (memcmp(dst0, dst1, dst_bytes))
+                            fail();
+                        if (w == 32 && h == 16 && step_x > 0)
+                            bench_new(dst1, dst_stride, w, h, src0, src1, wgt, step_x, step_y);
+                    }
+                }
+            }
+        }
+    }
+    report("put_gpm");
+}
+
+static av_noinline void check_prof(void)
+{
+    LOCAL_ALIGNED_32(int16_t, src_buf, [MAX_PB_SIZE * 8]);
+    LOCAL_ALIGNED_32(int16_t, dst0_16, [MAX_PB_SIZE * 6]);
+    LOCAL_ALIGNED_32(int16_t, dst1_16, [MAX_PB_SIZE * 6]);
+    LOCAL_ALIGNED_32(uint8_t, dst0, [MAX_PB_SIZE * 6 * 2]);
+    LOCAL_ALIGNED_32(uint8_t, dst1, [MAX_PB_SIZE * 6 * 2]);
+    LOCAL_ALIGNED_32(int16_t, dmx, [16]);
+    LOCAL_ALIGNED_32(int16_t, dmy, [16]);
+    const size_t dst16_bytes = MAX_PB_SIZE * 6 * sizeof(int16_t);
+    const size_t dst8_bytes  = MAX_PB_SIZE * 6 * 2;
+    const int16_t *src = src_buf + MAX_PB_SIZE + 8;
+    VVCDSPContext c;
+
+    for (int i = 0; i < MAX_PB_SIZE * 8; i++)
+        src_buf[i] = (int16_t)((rnd() % 32768) - 16384);
+    for (int i = 0; i < 16; i++) {
+        dmx[i] = (i & 3) == 3 ? (int16_t)((rnd() % 1024) - 512) : (int16_t)((rnd() % 64) - 32);
+        dmy[i] = (i & 3) == 3 ? (int16_t)((rnd() % 1024) - 512) : (int16_t)((rnd() % 64) - 32);
+    }
+
+    for (int bit_depth = 8; bit_depth <= 12; bit_depth += 2) {
+        const ptrdiff_t dst_stride = MAX_PB_SIZE * SIZEOF_PIXEL;
+        ff_vvc_dsp_init(&c, bit_depth);
+        {
+            declare_func(void, int16_t *dst, const int16_t *src, const int16_t *diff_mv_x, const int16_t *diff_mv_y);
+            if (check_func(c.inter.apply_prof, "apply_prof_%d", bit_depth)) {
+                memset(dst0_16, 0xaa, dst16_bytes);
+                memset(dst1_16, 0xaa, dst16_bytes);
+                call_ref(dst0_16, src, dmx, dmy);
+                call_new(dst1_16, src, dmx, dmy);
+                if (memcmp(dst0_16, dst1_16, dst16_bytes))
+                    fail();
+                bench_new(dst1_16, src, dmx, dmy);
+            }
+        }
+        {
+            declare_func(void, uint8_t *dst, ptrdiff_t dst_stride, const int16_t *src,
+                         const int16_t *diff_mv_x, const int16_t *diff_mv_y);
+            if (check_func(c.inter.apply_prof_uni, "apply_prof_uni_%d", bit_depth)) {
+                memset(dst0, 0xaa, dst8_bytes);
+                memset(dst1, 0xaa, dst8_bytes);
+                call_ref(dst0, dst_stride, src, dmx, dmy);
+                call_new(dst1, dst_stride, src, dmx, dmy);
+                if (memcmp(dst0, dst1, dst8_bytes))
+                    fail();
+                bench_new(dst1, dst_stride, src, dmx, dmy);
+            }
+        }
+        {
+            static const int denoms[] = { 0, 3, 7 };
+            static const int wxs[]    = { -64, 0, 1, 64, 127 };
+            static const int oxs[]    = { -128, 0, 127 };
+            declare_func(void, uint8_t *dst, ptrdiff_t dst_stride, const int16_t *src,
+                         const int16_t *diff_mv_x, const int16_t *diff_mv_y,
+                         int denom, int wx, int ox);
+            if (check_func(c.inter.apply_prof_uni_w, "apply_prof_uni_w_%d", bit_depth)) {
+                for (int di = 0; di < FF_ARRAY_ELEMS(denoms); di++) {
+                    for (int wi = 0; wi < FF_ARRAY_ELEMS(wxs); wi++) {
+                        for (int oi = 0; oi < FF_ARRAY_ELEMS(oxs); oi++) {
+                            memset(dst0, 0xaa, dst8_bytes);
+                            memset(dst1, 0xaa, dst8_bytes);
+                            call_ref(dst0, dst_stride, src, dmx, dmy, denoms[di], wxs[wi], oxs[oi]);
+                            call_new(dst1, dst_stride, src, dmx, dmy, denoms[di], wxs[wi], oxs[oi]);
+                            if (memcmp(dst0, dst1, dst8_bytes))
+                                fail();
+                        }
+                    }
+                }
+                bench_new(dst1, dst_stride, src, dmx, dmy, 3, 64, 16);
+            }
+        }
+    }
+    report("apply_prof");
+}
+
 void checkasm_check_vvc_mc(void)
 {
     check_dmvr();
@@ -478,4 +609,6 @@ void checkasm_check_vvc_mc(void)
     check_put_vvc_chroma();
     check_put_vvc_chroma_uni();
     check_avg();
+    check_put_gpm();
+    check_prof();
 }

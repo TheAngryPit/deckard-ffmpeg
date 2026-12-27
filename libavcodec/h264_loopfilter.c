@@ -357,7 +357,7 @@ static av_always_inline void h264_filter_mb_fast_internal(const H264Context *h,
     } else {
         LOCAL_ALIGNED(8, int16_t, bS, [2], [4][4]);
         int edges;
-        if( IS_8x8DCT(mb_type) && (sl->cbp&7) == 7 && !chroma444 ) {
+        if( IS_8x8DCT(mb_type) && (sl->cbp&7) == 7 && !chroma444 && !chroma422 ) {
             edges = 4;
             AV_WN64A(bS[0][0], 0x0002000200020002ULL);
             AV_WN64A(bS[0][2], 0x0002000200020002ULL);
@@ -366,7 +366,7 @@ static av_always_inline void h264_filter_mb_fast_internal(const H264Context *h,
         } else {
             int mask_edge1 = (3*(((5*mb_type)>>5)&1)) | (mb_type>>4); //(mb_type & (MB_TYPE_16x16 | MB_TYPE_8x16)) ? 3 : (mb_type & MB_TYPE_16x8) ? 1 : 0;
             int mask_edge0 = 3*((mask_edge1>>1) & ((5*left_type)>>5)&1); // (mb_type & (MB_TYPE_16x16 | MB_TYPE_8x16)) && (h->left_type[LTOP] & (MB_TYPE_16x16 | MB_TYPE_8x16)) ? 3 : 0;
-            int step =  1+(mb_type>>24); //IS_8x8DCT(mb_type) ? 2 : 1;
+            int step =  1 + (chroma422 ? 0 : (mb_type>>24)); //IS_8x8DCT(mb_type) ? 2 : 1;
             edges = 4 - 3*((mb_type>>3) & !(sl->cbp & 15)); //(mb_type & MB_TYPE_16x16) && !(h->cbp & 15) ? 1 : 4;
             h->h264dsp.loop_filter_strength(bS, sl->non_zero_count_cache, sl->ref_cache, sl->mv_cache,
                                             sl->list_count==2, edges, step, mask_edge0, mask_edge1, FIELD_PICTURE(h));
@@ -383,11 +383,19 @@ static av_always_inline void h264_filter_mb_fast_internal(const H264Context *h,
                 if(chroma444){\
                     filter_mb_edge##hv( &img_cb[4*edge*(dir?linesize:1<<pixel_shift)], linesize, bS[dir][edge], edge ? qpc : qpc##dir, a, b, h, intra );\
                     filter_mb_edge##hv( &img_cr[4*edge*(dir?linesize:1<<pixel_shift)], linesize, bS[dir][edge], edge ? qpc : qpc##dir, a, b, h, intra );\
+                } else if(chroma422 && dir) {\
+                    filter_mb_edgech( &img_cb[4*edge*uvlinesize], uvlinesize, bS[dir][edge], edge ? qpc : qpc##dir, a, b, h, intra );\
+                    filter_mb_edgech( &img_cr[4*edge*uvlinesize], uvlinesize, bS[dir][edge], edge ? qpc : qpc##dir, a, b, h, intra );\
                 } else if(!(edge&1)) {\
                     filter_mb_edgec##hv( &img_cb[2*edge*(dir?uvlinesize:1<<pixel_shift)], uvlinesize, bS[dir][edge], edge ? qpc : qpc##dir, a, b, h, intra );\
                     filter_mb_edgec##hv( &img_cr[2*edge*(dir?uvlinesize:1<<pixel_shift)], uvlinesize, bS[dir][edge], edge ? qpc : qpc##dir, a, b, h, intra );\
                 }\
             }\
+        }
+#define FILTER_CHROMA422_H(edge)\
+        if(chroma && AV_RN64A(bS[1][edge])) {                           \
+            filter_mb_edgech( &img_cb[4*edge*uvlinesize], uvlinesize, bS[1][edge], qpc, a, b, h, 0 );\
+            filter_mb_edgech( &img_cr[4*edge*uvlinesize], uvlinesize, bS[1][edge], qpc, a, b, h, 0 );\
         }
         if(left_type)
             FILTER(v,0,0,1);
@@ -398,7 +406,11 @@ static av_always_inline void h264_filter_mb_fast_internal(const H264Context *h,
             FILTER(v,0,2,0);
             if(top_type)
                 FILTER(h,1,0,1);
+            if(chroma422)
+                FILTER_CHROMA422_H(1);
             FILTER(h,1,2,0);
+            if(chroma422)
+                FILTER_CHROMA422_H(3);
         } else {
             FILTER(v,0,1,0);
             FILTER(v,0,2,0);
@@ -410,6 +422,7 @@ static av_always_inline void h264_filter_mb_fast_internal(const H264Context *h,
             FILTER(h,1,3,0);
         }
 #undef FILTER
+#undef FILTER_CHROMA422_H
     }
 }
 

@@ -61,7 +61,7 @@ static void compare_add_res(int size, ptrdiff_t stride, int overflow_test, int m
 
     call_ref(dst0, res0, stride);
     call_new(dst1, res1, stride);
-    if (memcmp(dst0, dst1, size))
+    if (memcmp(dst0, dst1, size * (mask == 0xFFFF ? 1 : 2)))
         fail();
     bench_new(dst1, res1, stride);
 }
@@ -69,7 +69,7 @@ static void compare_add_res(int size, ptrdiff_t stride, int overflow_test, int m
 static void check_add_res(HEVCDSPContext *h, int bit_depth)
 {
     int i;
-    int mask = bit_depth == 8 ? 0xFFFF : bit_depth == 10 ? 0x03FF : 0x07FF;
+    int mask = bit_depth == 8 ? 0xFFFF : ((1 << bit_depth) - 1);
 
     for (i = 2; i <= 5; i++) {
         int block_size = 1 << i;

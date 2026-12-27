@@ -22,13 +22,6 @@
 
 #include "rc.h"
 
-#define OPUS_RC_BITS 32
-#define OPUS_RC_SYM  8
-#define OPUS_RC_CEIL ((1 << OPUS_RC_SYM) - 1)
-#define OPUS_RC_TOP (1u << 31)
-#define OPUS_RC_BOT (OPUS_RC_TOP >> OPUS_RC_SYM)
-#define OPUS_RC_SHIFT (OPUS_RC_BITS - OPUS_RC_SYM - 1)
-
 static av_always_inline void opus_rc_enc_carryout(OpusRangeCoder *rc, int cbuf)
 {
     const int cb = cbuf >> OPUS_RC_SYM, mb = (OPUS_RC_CEIL + cb) & OPUS_RC_CEIL;
@@ -42,15 +35,6 @@ static av_always_inline void opus_rc_enc_carryout(OpusRangeCoder *rc, int cbuf)
         *rc->rng_cur++ = mb;
     av_assert0(rc->rng_cur < rc->rb.position);
     rc->rem = cbuf & OPUS_RC_CEIL; /* Propagate */
-}
-
-static av_always_inline void opus_rc_dec_normalize(OpusRangeCoder *rc)
-{
-    while (rc->range <= OPUS_RC_BOT) {
-        rc->value = ((rc->value << OPUS_RC_SYM) | (get_bits(&rc->gb, OPUS_RC_SYM) ^ OPUS_RC_CEIL)) & (OPUS_RC_TOP - 1);
-        rc->range     <<= OPUS_RC_SYM;
-        rc->total_bits += OPUS_RC_SYM;
-    }
 }
 
 static av_always_inline void opus_rc_enc_normalize(OpusRangeCoder *rc)
@@ -89,21 +73,17 @@ static av_always_inline void opus_rc_enc_update(OpusRangeCoder *rc, uint32_t b, 
 
 uint32_t ff_opus_rc_dec_cdf(OpusRangeCoder *rc, const uint16_t *cdf)
 {
-    unsigned int k, scale, total, symbol, low, high;
+    unsigned int total = *cdf++;
+    unsigned int scale;
 
-    total = *cdf++;
+    if (total == 256)
+        scale = rc->range >> 8;
+    else if (!(total & (total - 1)))
+        scale = rc->range >> av_log2(total);
+    else
+        scale = rc->range / total;
 
-    scale   = rc->range / total;
-    symbol = rc->value / scale + 1;
-    symbol = total - FFMIN(symbol, total);
-
-    for (k = 0; cdf[k] <= symbol; k++);
-    high = cdf[k];
-    low  = k ? cdf[k-1] : 0;
-
-    opus_rc_dec_update(rc, scale, low, high, total);
-
-    return k;
+    return opus_rc_dec_cdf_common(rc, cdf, total, scale);
 }
 
 void ff_opus_rc_enc_cdf(OpusRangeCoder *rc, int val, const uint16_t *cdf)
@@ -187,7 +167,8 @@ uint32_t ff_opus_rc_dec_uint(OpusRangeCoder *rc, uint32_t size)
     bits  = opus_ilog(size - 1);
     total = (bits > 8) ? ((size - 1) >> (bits - 8)) + 1 : size;
 
-    scale  = rc->range / total;
+    scale  = !(total & (total - 1)) ? (rc->range >> av_log2(total))
+                                    : (rc->range / total);
     k      = rc->value / scale + 1;
     k      = total - FFMIN(k, total);
     opus_rc_dec_update(rc, scale, k, k + 1, total);
