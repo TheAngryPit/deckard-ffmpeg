@@ -3,7 +3,7 @@
 Deckard FFmpeg Dual-Floor Zero-Regression Performance Gate & High-Water Ratchet.
 
 Enforces TWO hard invariants on every CI run (Linux x86-64 and macOS ARM64):
-  1. Never slower than upstream FFmpeg 9.1 / libdav1d 1.5.5 (absolute floor).
+  1. Never slower than upstream FFmpeg 9.1 / libdav1d 1.6.0 (absolute floor).
   2. Never lose hard-won Deckard speedups (per-CPU + cross-CPU high-water floor
      from bench/highwater.json).
 

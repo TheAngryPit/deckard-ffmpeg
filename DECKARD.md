@@ -20,7 +20,7 @@ This repository contains the customized FFmpeg source code (`deckard-ffmpeg`, br
 - **Upstream Base:** `release/9.1` (`0cad0744d7`)
 - **Release Tag:** `deckard-9.1-p10`
 - **Statically Linked / Header-Only Third-Party Dependencies:**
-  - `dav1d` (commit `12da134`, BSD-2-Clause): https://code.videolan.org/videolan/dav1d (built with 22 standalone BSD-2-Clause patches under [`patches/dav1d/`](patches/dav1d/README.md), applied automatically by `scripts/build_win64_msvc.ps1`)
+  - `dav1d` (`1.6.0` "Concorde", commit `fea5342874`, BSD-2-Clause): https://code.videolan.org/videolan/dav1d (built with 25 standalone BSD-2-Clause patches under [`patches/dav1d/`](patches/dav1d/README.md), applied automatically by `scripts/build_win64_msvc.ps1`)
   - `dav2d` (commit `3a55fdf`, BSD-2-Clause, open-standard AV2 decoding): https://code.videolan.org/videolan/dav2d (built with 16 standalone BSD-2-Clause patches under [`patches/dav2d/`](patches/dav2d/README.md) · [`UPSTREAMING.md`](patches/dav2d/UPSTREAMING.md), applied automatically by `scripts/build_win64_msvc.ps1`)
   - `zlib-ng` (`2.3.3`, zlib License): https://github.com/zlib-ng/zlib-ng
   - `nv-codec-headers` (`n12.2.72.0`, MIT License, opt-in via `-EnableNvidiaCuda` for standalone Win64 CLI releases; pure runtime dynamic loading, zero static NVIDIA DLL dependencies): https://github.com/FFmpeg/nv-codec-headers
@@ -215,7 +215,7 @@ Building on Phases 1–9 (`deckard-9.1-p9`), **Waves 4 through 7** plus the **AR
 Prerequisites: Visual Studio 2022 (MSVC x64 C/C++ tools + CMake + Ninja), Git Bash (`bash.exe`), Python 3 + `meson`, `nasm`, and GNU `make`.
 
 ```powershell
-# Standard LTO Release build (fetches pinned dav1d 12da134 + applies patches/dav1d + zlib-ng 2.3.3 automatically)
+# Standard LTO Release build (fetches pinned dav1d 1.6.0 / fea5342874 + applies patches/dav1d + zlib-ng 2.3.3 automatically)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_win64_msvc.ps1 -Jobs 6
 
 # Optional 2-step Profile-Guided Optimization (PGO-AGGRESSIVE enabled by default on PgoUse; pass -NoPgoAggressive for size-biased PGO)

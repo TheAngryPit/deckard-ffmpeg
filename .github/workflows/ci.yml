@@ -242,11 +242,11 @@ jobs:
               print(f"::notice title=Linux GCC Zero-PGO {label}::{msg}")
           PYEOF
           git worktree remove --force /tmp/upstream-9.1
-      - name: "Final Boss #1 — libdav1d 1.5.5 x86-64 AVX2 Controlled A/B Proof (Zero PGO)"
+      - name: "Final Boss #1 — libdav1d 1.6.0 x86-64 AVX2 Controlled A/B Proof (Zero PGO)"
         run: |
           CPU_MODEL=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)
           git clone https://github.com/videolan/dav1d.git /tmp/dav1d-up || git clone https://code.videolan.org/videolan/dav1d.git /tmp/dav1d-up
-          git -C /tmp/dav1d-up checkout 12da134
+          git -C /tmp/dav1d-up checkout fea5342874
           cp -a /tmp/dav1d-up /tmp/dav1d-dk
           for pf in patches/dav1d/*.patch; do
             echo "Applying $pf ..."
@@ -276,7 +276,7 @@ jobs:
             fi
             tail -n 5 /tmp/dav1d_chk.log
           done
-          echo "=== libdav1d 1.5.5 x86-64 CI CPU: $CPU_MODEL ==="
+          echo "=== libdav1d 1.6.0 x86-64 CI CPU: $CPU_MODEL ==="
           python3 bench/perf_gate.py \
             --mode dav1d-x86 \
             --upstream /tmp/dav1d-up/build/tests/checkasm \
@@ -705,10 +705,10 @@ jobs:
           fetch-depth: 1
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y nasm pkg-config zlib1g-dev meson ninja-build
-      - name: Build identical-toolchain Stock vs Deckard libdav1d 1.5.5 (Zero PGO, Zero LTO)
+      - name: Build identical-toolchain Stock vs Deckard libdav1d 1.6.0 (Zero PGO, Zero LTO)
         run: |
           git clone https://github.com/videolan/dav1d.git /tmp/dav1d-up || git clone https://code.videolan.org/videolan/dav1d.git /tmp/dav1d-up
-          git -C /tmp/dav1d-up checkout 12da134
+          git -C /tmp/dav1d-up checkout fea5342874
           cp -a /tmp/dav1d-up /tmp/dav1d-dk
           for pf in patches/dav1d/*.patch; do
             git -C /tmp/dav1d-dk apply "$PWD/$pf"
@@ -1389,11 +1389,11 @@ jobs:
           print(f"::notice title=Apple Silicon 3-Way GIF SOTA ({cpu})::{' | '.join(gnotes)}")
           MPY
           git worktree remove --force /tmp/upstream-9.1
-      - name: "Final Boss #2b — libdav1d 1.5.5 ARM64 Same-ISA NEON-vs-NEON Controlled A/B Proof (Apple Silicon, Zero PGO)"
+      - name: "Final Boss #2b — libdav1d 1.6.0 ARM64 Same-ISA NEON-vs-NEON Controlled A/B Proof (Apple Silicon, Zero PGO)"
         run: |
           CPU_BRAND=$(sysctl -n machdep.cpu.brand_string)
           git clone https://github.com/videolan/dav1d.git /tmp/dav1d-up || git clone https://code.videolan.org/videolan/dav1d.git /tmp/dav1d-up
-          git -C /tmp/dav1d-up checkout 12da134
+          git -C /tmp/dav1d-up checkout fea5342874
           cp -a /tmp/dav1d-up /tmp/dav1d-dk
           for pf in patches/dav1d/*.patch; do
             echo "Applying $pf ..."

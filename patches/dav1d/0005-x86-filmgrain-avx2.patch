@@ -1,8 +1,8 @@
 diff --git a/src/x86/filmgrain16_avx2.asm b/src/x86/filmgrain16_avx2.asm
-index 128d178..ba9516d 100644
+index f2034abc..ddb51bb4 100644
 --- a/src/x86/filmgrain16_avx2.asm
 +++ b/src/x86/filmgrain16_avx2.asm
-@@ -87,71 +87,82 @@ SECTION .text
+@@ -86,71 +86,82 @@ SECTION .text
  %define m(x) mangle(private_prefix %+ _ %+ x %+ SUFFIX)
  
  INIT_YMM avx2
@@ -136,7 +136,7 @@ index 128d178..ba9516d 100644
      paddw           xm2, xm2            ; otherwise bpc=12 w/ grain_scale_shift=0
      pmulhrsw        xm2, xm7            ; shifts by 0, which pmulhrsw does not support
      mova      [bufq+r3], xm2
-@@ -173,6 +184,7 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
+@@ -172,6 +183,7 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
      pshufd          xm5, xm4, q1111
      pshufd          xm4, xm4, q0000
      vpbroadcastw    xm3, [base+round_vals+shiftq*2-12]    ; rnd
@@ -144,7 +144,7 @@ index 128d178..ba9516d 100644
      sub            bufq, 2*(82*73-(82*3+79))
      mov              hd, 70
      sar            maxd, 1
-@@ -189,27 +201,29 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
+@@ -188,27 +200,29 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
      punpcklwd       xm1, xm3
      pmaddwd         xm0, xm4
      pmaddwd         xm1, xm5
@@ -186,7 +186,7 @@ index 128d178..ba9516d 100644
      add            bufq, 82*2
      dec              hd
      jg .y_loop_ar1
-@@ -229,57 +243,63 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
+@@ -228,57 +242,63 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
      vpermq           m1, m0, q3333                          ; cf4
      vbroadcasti128  m11, [base+gen_shufA]
      pshufd           m6, m0, q0000                          ; cf[5,6], cf[0-1]
@@ -281,7 +281,7 @@ index 128d178..ba9516d 100644
      add            bufq, 82*2
      dec              hd
      jg .y_loop_ar2
-@@ -293,30 +313,33 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
+@@ -292,30 +312,33 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
      movd            xm0, [fg_dataq+FGData.ar_coeffs_y+14]    ; cf14-16
      pinsrb          xm7, [fg_dataq+FGData.ar_coeffs_y+13], 7 ; cf0-6,13
      pinsrb          xm0, [base+pb_1], 3                      ; cf14-16,pb_1
@@ -324,7 +324,7 @@ index 128d178..ba9516d 100644
  .x_loop_ar3:
      movu            xm0, [bufq+xq*2-82*6-6+ 0]      ; y=-3,x=[-3,+4]
      vinserti128      m0, [bufq+xq*2-82*4-6+ 0], 1   ; y=-3/-2,x=[-3,+4]
-@@ -349,28 +372,36 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
+@@ -348,28 +371,36 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
      paddd            m0, m3
      vextracti128    xm2, m0, 1
      paddd           xm0, xm1
@@ -382,7 +382,7 @@ index 128d178..ba9516d 100644
      add            bufq, 82*2
      dec              hd
      jg .y_loop_ar3
-@@ -378,65 +409,134 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
+@@ -377,65 +408,134 @@ cglobal generate_grain_y_16bpc, 3, 9, 14, buf, fg_data, bdmax
  
  %macro GEN_GRAIN_UV_FN 3 ; ss_name, ss_x, ss_y
  INIT_XMM avx2
@@ -552,7 +552,7 @@ index 128d178..ba9516d 100644
  %endif
  
      ; auto-regression code
-@@ -579,6 +679,7 @@ INIT_XMM avx2
+@@ -578,6 +678,7 @@ INIT_XMM avx2
      pmovsxwd        xm3, [base+round_vals+shiftq*2-12]    ; rnd
      vpbroadcastw    xm6, [base+hmul_bits+2+%3*2]
      vpbroadcastd    xm3, xm3
@@ -560,7 +560,7 @@ index 128d178..ba9516d 100644
  %if %2
      sub            bufq, 2*(82*(73-35*%3)+44-(82*3+41))
  %else
-@@ -615,27 +716,34 @@ INIT_XMM avx2
+@@ -614,27 +715,34 @@ INIT_XMM avx2
      punpcklwd       xm0, xm2
      pmaddwd         xm1, xm5
      pmaddwd         xm0, xm4
@@ -606,7 +606,7 @@ index 128d178..ba9516d 100644
  .x_loop_ar1_end:
      add            bufq, 82*2
      add           bufyq, 82*2<<%3
-@@ -659,29 +767,32 @@ INIT_YMM avx2
+@@ -658,29 +766,32 @@ INIT_YMM avx2
      movd            xm7, [fg_dataq+FGData.ar_coeffs_uv+uvq+ 5]
      pinsrb          xm7, [fg_dataq+FGData.ar_coeffs_uv+uvq+12], 4
      pinsrb          xm7, [base+pb_1], 5
@@ -645,7 +645,7 @@ index 128d178..ba9516d 100644
  .x_loop_ar2:
      vbroadcasti128   m3, [bufq+xq*2-82*2-4]        ; y=-1,x=[-2,+5]
      vinserti128      m2, m3, [bufq+xq*2-82*4-4], 1 ; y=-2,x=[-2,+5]
-@@ -704,31 +815,38 @@ INIT_YMM avx2
+@@ -703,31 +814,38 @@ INIT_YMM avx2
      vpblendd         m2, m3, 0x0f
      pmaddwd          m2, m6
      paddd            m1, m0
@@ -706,7 +706,7 @@ index 128d178..ba9516d 100644
  .x_loop_ar2_end:
      add            bufq, 82*2
      add           bufyq, 82*2<<%3
-@@ -738,7 +856,7 @@ INIT_YMM avx2
+@@ -737,7 +855,7 @@ INIT_YMM avx2
  
  .ar3:
  %if WIN64
@@ -715,7 +715,7 @@ index 128d178..ba9516d 100644
      %assign stack_size_padded 152
      SUB             rsp, stack_size_padded
      WIN64_PUSH_XMM 14 + %2, 8
-@@ -761,26 +879,30 @@ INIT_YMM avx2
+@@ -760,26 +878,30 @@ INIT_YMM avx2
      pshufd           m7, m7, q3333
      movd            xm0, [fg_dataq+FGData.ar_coeffs_uv+uvq+14]
      pinsrb          xm0, [base+pb_1], 3
@@ -753,7 +753,7 @@ index 128d178..ba9516d 100644
  .x_loop_ar3:
      movu            xm2, [bufq+xq*2-82*6-6+ 0]    ; y=-3,x=[-3,+4]
      vinserti128      m2, [bufq+xq*2-82*4-6+ 0], 1 ; y=-3/-2,x=[-3,+4]
-@@ -820,29 +942,42 @@ INIT_YMM avx2
+@@ -819,29 +941,42 @@ INIT_YMM avx2
      punpcklwd        m2, m3                       ; y=-1,x=[-3/-2,-2/-1,-1/+0,+0/+1]
      pmaddwd          m2, m8                       ;      x=[+0/+1,+1/+2,+2/+3,+3/+4]
      paddd            m0, m1
@@ -817,11 +817,11 @@ index 128d178..ba9516d 100644
      add            bufq, 82*2
      add           bufyq, 82*2<<%3
 diff --git a/src/x86/filmgrain_avx2.asm b/src/x86/filmgrain_avx2.asm
-index 91d8ca5..0d4735d 100644
+index 54df8f2e..f477a2f7 100644
 --- a/src/x86/filmgrain_avx2.asm
 +++ b/src/x86/filmgrain_avx2.asm
-@@ -78,68 +78,79 @@ JMP_TABLE generate_grain_uv_444, avx2, 0, 1, 2, 3
- SECTION .text
+@@ -79,68 +79,79 @@ SECTION .text
+ %define m(x) mangle(private_prefix %+ _ %+ x %+ SUFFIX)
  
  INIT_YMM avx2
 -cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
@@ -951,7 +951,7 @@ index 91d8ca5..0d4735d 100644
      pmulhrsw        xm2, xm7
      packsswb        xm2, xm2
      movq      [bufq+r7], xm2
-@@ -159,6 +170,7 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
+@@ -160,6 +171,7 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
      DEFINE_ARGS buf, h, cf3, shift, val3, min, max, x, val0
      pinsrb          xm5, [base+pb_1], 3
      vpbroadcastw    xm3, [base+round_vals+shiftq*2-12]    ; rnd
@@ -959,7 +959,7 @@ index 91d8ca5..0d4735d 100644
      pmovsxbw        xm5, xm5
      pshufd          xm4, xm5, q0000
      pshufd          xm5, xm5, q1111
-@@ -175,27 +187,29 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
+@@ -176,27 +188,29 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
      punpckhwd       xm1, xm3
      pmaddwd         xm0, xm4
      pmaddwd         xm1, xm5
@@ -1003,7 +1003,7 @@ index 91d8ca5..0d4735d 100644
      add            bufq, 82
      dec              hd
      jg .y_loop_ar1
-@@ -213,7 +227,6 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
+@@ -214,7 +228,6 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
      pmovsxbw        xm7, [fg_dataq+FGData.ar_coeffs_y+0]    ; cf0-7
      movd            xm9, [fg_dataq+FGData.ar_coeffs_y+8]    ; cf8-11
      vpbroadcastd   xm10, [base+round_vals-14+r6*2]
@@ -1011,7 +1011,7 @@ index 91d8ca5..0d4735d 100644
      pmovsxbw        xm9, xm9
      pshufd          xm4, xm7, q0000
      mova           xm12, [base+gen_shufA]
-@@ -225,11 +238,18 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
+@@ -226,11 +239,18 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
      mova           xm15, [base+gen_shufD]
      pshufd          xm8, xm9, q0000
      psrld          xm10, 16
@@ -1031,7 +1031,7 @@ index 91d8ca5..0d4735d 100644
  .x_loop_ar2:
      pmovsxbw        xm0, [bufq+xq-82*2-2]   ; y=-2,x=[-2,+5]
      pmovsxbw        xm1, [bufq+xq-82*1-2]   ; y=-1,x=[-2,+5]
-@@ -248,28 +268,32 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
+@@ -249,28 +269,32 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
      paddd           xm2, xm10
      paddd           xm2, xm3
      paddd           xm0, xm1
@@ -1085,7 +1085,7 @@ index 91d8ca5..0d4735d 100644
      add            bufq, 82
      dec              hd
      jg .y_loop_ar2
-@@ -277,6 +301,7 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
+@@ -278,6 +302,7 @@ cglobal generate_grain_y_8bpc, 2, 9, 8, buf, fg_data
  
  INIT_YMM avx2
  .ar3:
@@ -1093,7 +1093,7 @@ index 91d8ca5..0d4735d 100644
  %if WIN64
      ALLOC_STACK   16*14
      %assign stack_size stack_size - 16*4
-@@ -285,7 +310,6 @@ INIT_YMM avx2
+@@ -286,7 +311,6 @@ INIT_YMM avx2
      ALLOC_STACK   16*12
  %endif
      mov             r6d, [fg_dataq+FGData.ar_coeff_shift]
@@ -1101,7 +1101,7 @@ index 91d8ca5..0d4735d 100644
      pmovsxbw         m1, [fg_dataq+FGData.ar_coeffs_y+ 0]   ; cf0-15
      pmovsxbw        xm2, [fg_dataq+FGData.ar_coeffs_y+16]   ; cf16-23
      pshufd           m0, m1, q0000
-@@ -300,20 +324,27 @@ INIT_YMM avx2
+@@ -301,20 +325,27 @@ INIT_YMM avx2
      mova    [rsp+16* 8], xm0
      pshufd          xm0, xm2, q1111
      mova    [rsp+16* 9], xm0
@@ -1132,7 +1132,7 @@ index 91d8ca5..0d4735d 100644
  .x_loop_ar3:
      movu            xm5, [bufq+xq-82*3-3]    ; y=-3,x=[-3,+12]
      vinserti128      m5, [bufq+xq-82*2-3], 1 ; y=-2,x=[-3,+12]
-@@ -350,30 +381,37 @@ INIT_YMM avx2
+@@ -351,30 +382,37 @@ INIT_YMM avx2
      pmaddwd         xm4, [rsp+16*10]
      vextracti128    xm3, m0, 1
      paddd           xm0, xm1
@@ -1191,7 +1191,7 @@ index 91d8ca5..0d4735d 100644
      add            bufq, 82
      dec              hd
      jg .y_loop_ar3
-@@ -381,61 +419,127 @@ INIT_YMM avx2
+@@ -382,61 +420,127 @@ INIT_YMM avx2
  
  %macro GEN_GRAIN_UV_FN 3 ; ss_name, ss_x, ss_y
  INIT_XMM avx2
@@ -1354,7 +1354,7 @@ index 91d8ca5..0d4735d 100644
  %endif
  
      ; auto-regression code
-@@ -590,6 +694,7 @@ INIT_XMM avx2
+@@ -591,6 +695,7 @@ INIT_XMM avx2
      vpbroadcastw    xm6, [base+hmul_bits+2+%3*2]
  %endif
      vpbroadcastd    xm3, xm3
@@ -1362,7 +1362,7 @@ index 91d8ca5..0d4735d 100644
  %if %2
      sub            bufq, 82*(73-35*%3)+44-(82*3+41)
  %else
-@@ -626,28 +731,34 @@ INIT_XMM avx2
+@@ -627,28 +732,34 @@ INIT_XMM avx2
      punpcklwd       xm1, xm8
      pmaddwd         xm0, xm4
      pmaddwd         xm1, xm5
@@ -1411,7 +1411,7 @@ index 91d8ca5..0d4735d 100644
  .x_loop_ar1_end:
      add            bufq, 82
      add           bufyq, 82<<%3
-@@ -667,24 +778,29 @@ INIT_XMM avx2
+@@ -668,24 +779,29 @@ INIT_XMM avx2
      vpbroadcastw   xm12, [base+hmul_bits+2+%3*2]
      vpbroadcastd   xm11, [base+pb_1]
  %endif
@@ -1444,7 +1444,7 @@ index 91d8ca5..0d4735d 100644
  .x_loop_ar2:
      pmovsxbw        xm0, [bufq+xq-82*2-2]   ; y=-2,x=[-2,+5]
      pmovsxbw        xm1, [bufq+xq-82*1-2]   ; y=-1,x=[-2,+5]
-@@ -698,12 +814,11 @@ INIT_XMM avx2
+@@ -699,12 +815,11 @@ INIT_XMM avx2
      punpckhqdq      xm0, xm0                 ; y=-2,x=[+2,+5]
      punpcklwd       xm0, xm1
      pmaddwd         xm0, xm7
@@ -1458,7 +1458,7 @@ index 91d8ca5..0d4735d 100644
  %if %2
      movq            xm0, [bufyq+xq*2]
  %if %3
-@@ -720,27 +835,36 @@ INIT_XMM avx2
+@@ -721,27 +836,36 @@ INIT_XMM avx2
  %endif
      punpcklwd       xm0, xm13
      pmaddwd         xm0, xm10
@@ -1515,7 +1515,7 @@ index 91d8ca5..0d4735d 100644
  .x_loop_ar2_end:
      add            bufq, 82
      add           bufyq, 82<<%3
-@@ -756,7 +880,6 @@ INIT_YMM avx2
+@@ -757,7 +881,6 @@ INIT_YMM avx2
      pmovsxbw         m0, [fg_dataq+FGData.ar_coeffs_uv+uvq+ 0] ; cf0-15
      pmovsxbw        xm1, [fg_dataq+FGData.ar_coeffs_uv+uvq+16] ; cf16-23
      vpbroadcastb    xm2, [fg_dataq+FGData.ar_coeffs_uv+uvq+24] ; cf24 [luma]
@@ -1523,7 +1523,7 @@ index 91d8ca5..0d4735d 100644
      vpbroadcastd   xm14, [base+round_vals-14+shiftq*2]
      pshufd           m6, m0, q0000
      pshufd           m7, m0, q1111
-@@ -766,24 +889,32 @@ INIT_YMM avx2
+@@ -767,24 +890,32 @@ INIT_YMM avx2
      pshufd         xm11, xm1, q1111
      pshufhw        xm12, xm1, q0000
      psraw           xm2, 8
@@ -1559,7 +1559,7 @@ index 91d8ca5..0d4735d 100644
      vpblendd         m3, m1, 0x0f
      pxor             m0, m0
      pcmpgtb          m2, m0, m3
-@@ -828,31 +959,43 @@ INIT_YMM avx2
+@@ -829,31 +960,43 @@ INIT_YMM avx2
  %endif
      punpcklwd       xm4, xm1
      pmaddwd         xm4, xm12

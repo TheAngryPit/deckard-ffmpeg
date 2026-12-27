@@ -20,7 +20,7 @@ $ErrorActionPreference = "Stop"
 #
 # Pinned LGPL-2.1+ compatible static dependencies:
 #   - zlib-ng  tag    2.3.3   (Zlib License)   https://github.com/zlib-ng/zlib-ng.git
-#   - dav1d    commit 12da134 (BSD-2-Clause)   https://code.videolan.org/videolan/dav1d.git
+#   - dav1d    tag    1.6.0 (fea5342874) (BSD-2-Clause) https://code.videolan.org/videolan/dav1d.git
 #   - dav2d    commit 3a55fdf (BSD-2-Clause)   https://code.videolan.org/videolan/dav2d.git
 # ============================================================================
 
@@ -73,8 +73,8 @@ if (-not (Test-Path (Join-Path $dav1dSrc "meson.build"))) {
         & git clone https://github.com/videolan/dav1d.git $dav1dSrc
         if ($LASTEXITCODE -ne 0) { throw "Failed to clone dav1d" }
     }
-    & git -C $dav1dSrc checkout 12da134
-    if ($LASTEXITCODE -ne 0) { throw "Failed to checkout pinned dav1d 12da134" }
+    & git -C $dav1dSrc checkout fea5342874
+    if ($LASTEXITCODE -ne 0) { throw "Failed to checkout pinned dav1d 1.6.0 (fea5342874)" }
 }
 $dav2dSrc = Join-Path $depsDir "dav2d"
 if (-not (Test-Path (Join-Path $dav2dSrc "meson.build"))) {
@@ -413,7 +413,7 @@ matching source code and build scripts are available at
 https://github.com/timsoret/deckard-ffmpeg.
 
 --------------------------------------------------------------------------------
-1. VideoLAN dav1d (commit 12da134) — BSD-2-Clause License
+1. VideoLAN dav1d 1.6.0 (commit fea5342874) — BSD-2-Clause License
 --------------------------------------------------------------------------------
 $dav1dNotice
 --------------------------------------------------------------------------------

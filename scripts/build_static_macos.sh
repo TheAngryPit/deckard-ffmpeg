@@ -94,7 +94,7 @@ DAV1D_SRC="${WORK_DIR}/deps/dav1d"
 if [[ ! -f "${DAV1D_SRC}/meson.build" ]]; then
     git clone https://code.videolan.org/videolan/dav1d.git "${DAV1D_SRC}" \
         || git clone https://github.com/videolan/dav1d.git "${DAV1D_SRC}"
-    git -C "${DAV1D_SRC}" checkout 12da134
+    git -C "${DAV1D_SRC}" checkout fea5342874
 fi
 if [[ -d "${FFMPEG_SRC}/patches/dav1d" ]]; then
     git -C "${DAV1D_SRC}" checkout -- .
@@ -323,7 +323,7 @@ matching source code and build scripts are available at
 https://github.com/timsoret/deckard-ffmpeg.
 
 --------------------------------------------------------------------------------
-1. VideoLAN dav1d (commit 12da134) — BSD-2-Clause License
+1. VideoLAN dav1d 1.6.0 (commit fea5342874) — BSD-2-Clause License
 --------------------------------------------------------------------------------
 EOF
     cat "${DAV1D_SRC}/COPYING"

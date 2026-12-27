@@ -2,7 +2,7 @@
   "schema_version": 1,
   "deckard_commit": "3785df4f07",
   "upstream_ffmpeg_base": "0cad0744d7",
-  "upstream_dav1d_base": "12da134",
+  "upstream_dav1d_base": "fea5342874",
   "updated_utc": "2026-12-18T17:10:00Z",
   "policy": {
     "x86_64_abs_floor_ffmpeg": 0.95,
