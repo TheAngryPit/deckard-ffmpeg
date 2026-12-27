@@ -1,0 +1,1239 @@
+diff --git a/src/x86/mc16_avx2.asm b/src/x86/mc16_avx2.asm
+index 5f4ee83..6e8ac27 100644
+--- a/src/x86/mc16_avx2.asm
++++ b/src/x86/mc16_avx2.asm
+@@ -1405,7 +1405,7 @@ cglobal put_6tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     cmp                  hd, 6
+     cmovs               myd, mxd
+     vpbroadcastq         m0, [base+subpel_filters+1+myq*8]
+-    WIN64_SPILL_XMM      10, 12
++    WIN64_SPILL_XMM      10, 16
+     vpbroadcastd         m5, [pd_32]
+     vpbroadcastw         m6, r8m
+     punpcklbw            m0, m0
+@@ -1415,6 +1415,8 @@ cglobal put_6tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     pshufd               m7, m0, q0000
+     pshufd               m8, m0, q1111
+     pshufd               m9, m0, q2222
++    cmp                  wd, 8
++    jg .v_w16
+     cmp                  wd, 4
+     jg .v_w8
+     je .v_w4
+@@ -1545,6 +1547,89 @@ cglobal put_6tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     sub                  wd, 1<<8
+     jg .v_w8_loop0
+     RET
++.v_w16:
++    shl                  wd, 4
++    WIN64_PUSH_XMM       16, 10
++    lea                  wd, [hq+wq-256]
++    mova                m12, m6 ; max
++    mova                m11, m9 ; f45
++    mova                m10, m8 ; f23
++    mova                 m9, m7 ; f01
++.v_w16_loop0:
++    movu                m13, [srcq+r6 *2] ; r0
++    movu                m14, [srcq+r6 *1] ; r1
++    movu                m15, [srcq+ssq*0] ; r2
++    punpcklwd            m0, m13, m14     ; 01_lo
++    punpckhwd            m4, m13, m14     ; 01_hi
++    movu                m13, [srcq+ssq*1] ; r3
++    punpcklwd            m1, m14, m15     ; 12_lo
++    punpckhwd            m5, m14, m15     ; 12_hi
++    lea                  r7, [srcq+ssq*2]
++    movu                 m8, [r7+ssq*0]   ; r4
++    punpcklwd            m2, m15, m13     ; 23_lo
++    punpckhwd            m6, m15, m13     ; 23_hi
++    punpcklwd            m3, m13, m8      ; 34_lo
++    punpckhwd            m7, m13, m8      ; 34_hi
++    mov                  r8, dstq
++.v_w16_loop:
++    movu                m13, [r7+ssq*1]   ; r5
++    pmaddwd              m0, m0, m9       ; a_lo
++    pmaddwd             m14, m2, m10
++    paddd                m0, m14
++    pmaddwd              m4, m4, m9       ; a_hi
++    pmaddwd             m14, m6, m10
++    paddd                m4, m14
++    punpcklwd           m14, m8, m13      ; 45_lo
++    punpckhwd           m15, m8, m13      ; 45_hi
++    pmaddwd              m8, m14, m11
++    paddd                m0, m8
++    pmaddwd              m8, m15, m11
++    paddd                m4, m8
++    psrad                m0, 5
++    psrad                m4, 5
++    packusdw             m0, m4
++    pxor                 m8, m8
++    pavgw                m0, m8
++    pminsw               m0, m12
++    mova         [r8+dsq*0], m0
++    mova                 m0, m2
++    mova                 m2, m14
++    mova                 m4, m6
++    mova                 m6, m15
++    lea                  r7, [r7+ssq*2]
++    movu                 m8, [r7+ssq*0]   ; r6 (next r4)
++    pmaddwd              m1, m1, m9       ; b_lo
++    pmaddwd             m14, m3, m10
++    paddd                m1, m14
++    pmaddwd              m5, m5, m9       ; b_hi
++    pmaddwd             m14, m7, m10
++    paddd                m5, m14
++    punpcklwd           m14, m13, m8      ; 56_lo
++    punpckhwd           m15, m13, m8      ; 56_hi
++    pmaddwd             m13, m14, m11
++    paddd                m1, m13
++    pmaddwd             m13, m15, m11
++    paddd                m5, m13
++    psrad                m1, 5
++    psrad                m5, 5
++    packusdw             m1, m5
++    pxor                m13, m13
++    pavgw                m1, m13
++    pminsw               m1, m12
++    mova         [r8+dsq*1], m1
++    mova                 m1, m3
++    mova                 m3, m14
++    mova                 m5, m7
++    mova                 m7, m15
++    lea                  r8, [r8+dsq*2]
++    sub                  hd, 2
++    jg .v_w16_loop
++    add                srcq, 32
++    add                dstq, 32
++    movzx                hd, wb
++    sub                  wd, 1<<8
++    jg .v_w16_loop0
++    RET
+ .hv:
+     WIN64_SPILL_XMM      12, 16
+     vpbroadcastd        m10, [pd_512]
+@@ -1844,7 +1929,7 @@ cglobal put_8tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     cmp                  hd, 6
+     cmovs               myd, mxd
+     vpbroadcastq         m0, [base+subpel_filters+myq*8]
+-    WIN64_SPILL_XMM      12, 15
++    WIN64_SPILL_XMM      12, 16
+     vpbroadcastd         m6, [pd_32]
+     vpbroadcastw         m7, r8m
+     lea                  r6, [ssq*3]
+@@ -1855,6 +1940,8 @@ cglobal put_8tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     pshufd               m9, m0, q1111
+     pshufd              m10, m0, q2222
+     pshufd              m11, m0, q3333
++    cmp                  wd, 8
++    jg .v_w16
+     cmp                  wd, 4
+     jg .v_w8
+     je .v_w4
+@@ -2015,6 +2102,116 @@ cglobal put_8tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     sub                  wd, 1<<8
+     jg .v_w8_loop0
+     RET
++.v_w16:
++    shl                  wd, 4
++    WIN64_PUSH_XMM       16, 12
++    lea                  wd, [hq+wq-256]
++    mov                  r6, rsp
++    sub                 rsp, 168
++    and                 rsp, -32
++    mov           [rsp+160], r6
++    mova        [rsp+32*0], m8
++    mova        [rsp+32*1], m9
++    mova        [rsp+32*2], m10
++    mova        [rsp+32*3], m11
++    mova        [rsp+32*4], m7
++.v_w16_loop0:
++    movu                m13, [srcq+ssq*0] ; r0
++    movu                m14, [srcq+ssq*1] ; r1
++    lea                  r7, [srcq+ssq*2]
++    movu                m15, [r7+ssq*0]   ; r2
++    punpcklwd            m0, m13, m14     ; 01_lo
++    punpckhwd            m6, m13, m14     ; 01_hi
++    movu                m13, [r7+ssq*1]   ; r3
++    punpcklwd            m1, m14, m15     ; 12_lo
++    punpckhwd            m7, m14, m15     ; 12_hi
++    lea                  r7, [r7+ssq*2]
++    movu                m14, [r7+ssq*0]   ; r4
++    punpcklwd            m2, m15, m13     ; 23_lo
++    punpckhwd            m8, m15, m13     ; 23_hi
++    movu                m15, [r7+ssq*1]   ; r5
++    punpcklwd            m3, m13, m14     ; 34_lo
++    punpckhwd            m9, m13, m14     ; 34_hi
++    lea                  r7, [r7+ssq*2]
++    movu                m12, [r7+ssq*0]   ; r6
++    punpcklwd            m4, m14, m15     ; 45_lo
++    punpckhwd           m10, m14, m15     ; 45_hi
++    punpcklwd            m5, m15, m12     ; 56_lo
++    punpckhwd           m11, m15, m12     ; 56_hi
++    mov                  r8, dstq
++ALIGN 16
++.v_w16_loop:
++    movu                m13, [r7+ssq*1]      ; r7
++    pmaddwd              m0, m0,  [rsp+32*0] ; a_lo
++    pmaddwd             m14, m2,  [rsp+32*1]
++    paddd                m0, m14
++    pmaddwd             m15, m4,  [rsp+32*2]
++    paddd                m0, m15
++    pmaddwd              m6, m6,  [rsp+32*0] ; a_hi
++    pmaddwd             m14, m8,  [rsp+32*1]
++    paddd                m6, m14
++    pmaddwd             m15, m10, [rsp+32*2]
++    paddd                m6, m15
++    punpcklwd           m14, m12, m13        ; 67_lo
++    punpckhwd           m15, m12, m13        ; 67_hi
++    pmaddwd             m12, m14, [rsp+32*3]
++    paddd                m0, m12
++    pmaddwd             m12, m15, [rsp+32*3]
++    paddd                m6, m12
++    psrad                m0, 5
++    psrad                m6, 5
++    packusdw             m0, m6
++    pxor                m12, m12
++    pavgw                m0, m12
++    pminsw               m0, [rsp+32*4]
++    mova         [r8+dsq*0], m0
++    mova                 m0, m2
++    mova                 m2, m4
++    mova                 m4, m14
++    mova                 m6, m8
++    mova                 m8, m10
++    mova                m10, m15
++    lea                  r7, [r7+ssq*2]
++    movu                m12, [r7+ssq*0]      ; r8 (next r6)
++    pmaddwd              m1, m1,  [rsp+32*0] ; b_lo
++    pmaddwd             m14, m3,  [rsp+32*1]
++    paddd                m1, m14
++    pmaddwd             m15, m5,  [rsp+32*2]
++    paddd                m1, m15
++    pmaddwd              m7, m7,  [rsp+32*0] ; b_hi
++    pmaddwd             m14, m9,  [rsp+32*1]
++    paddd                m7, m14
++    pmaddwd             m15, m11, [rsp+32*2]
++    paddd                m7, m15
++    punpcklwd           m14, m13, m12        ; 78_lo
++    punpckhwd           m15, m13, m12        ; 78_hi
++    pmaddwd             m13, m14, [rsp+32*3]
++    paddd                m1, m13
++    pmaddwd             m13, m15, [rsp+32*3]
++    paddd                m7, m13
++    psrad                m1, 5
++    psrad                m7, 5
++    packusdw             m1, m7
++    pxor                m13, m13
++    pavgw                m1, m13
++    pminsw               m1, [rsp+32*4]
++    mova         [r8+dsq*1], m1
++    mova                 m1, m3
++    mova                 m3, m5
++    mova                 m5, m14
++    mova                 m7, m9
++    mova                 m9, m11
++    mova                m11, m15
++    lea                  r8, [r8+dsq*2]
++    sub                  hd, 2
++    jg .v_w16_loop
++    add                srcq, 32
++    add                dstq, 32
++    movzx                hd, wb
++    sub                  wd, 1<<8
++    jg .v_w16_loop0
++    mov                 rsp, [rsp+160]
++    RET
+ .h:
+     RESET_STACK_STATE
+     test                myd, 0xf00
+@@ -2026,12 +2223,10 @@ cglobal put_8tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     cmp                  wd, 4
+     jl mangle(private_prefix %+ _put_6tap_16bpc_avx2).h_w2
+     je mangle(private_prefix %+ _put_6tap_16bpc_avx2).h_w4
+-    WIN64_SPILL_XMM      13
++    WIN64_SPILL_XMM      12, 13
+     shr                 mxd, 16
+     sub                srcq, 6
+     vpbroadcastq         m0, [base+subpel_filters+mxq*8]
+-    vbroadcasti128       m6, [subpel_h_shufA]
+-    vbroadcasti128       m7, [subpel_h_shufB]
+     punpcklbw            m0, m0
+     psraw                m0, 8 ; sign-extend
+     pshufd               m8, m0, q0000
+@@ -2039,8 +2234,47 @@ cglobal put_8tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     pshufd              m10, m0, q2222
+     pshufd              m11, m0, q3333
+     sub                  wd, 16
+-    jge .h_w16
++    jl .h_w8
++.h_w16:
++    vbroadcasti128       m6, [base+subpel_s_shuf8]
++ALIGN 16
++.h_w16_loop0:
++    mov                 r6d, wd
++.h_w16_loop:
++    lea                  r7, [srcq+r6*2]
++    pmaddwd              m0, m8,  [r7+ 0]
++    pmaddwd              m2, m9,  [r7+ 4]
++    pmaddwd              m3, m10, [r7+ 8]
++    pmaddwd              m7, m11, [r7+12]
++    paddd                m0, m2
++    paddd                m3, m7
++    paddd                m0, m4
++    paddd                m0, m3
++    pmaddwd              m1, m8,  [r7+ 2]
++    pmaddwd              m2, m9,  [r7+ 6]
++    pmaddwd              m3, m10, [r7+10]
++    pmaddwd              m7, m11, [r7+14]
++    paddd                m1, m2
++    paddd                m3, m7
++    paddd                m1, m4
++    paddd                m1, m3
++    psrad                m0, 6
++    psrad                m1, 6
++    packusdw             m0, m1
++    pminsw               m0, m5
++    pshufb               m0, m6
++    mova        [dstq+r6*2], m0
++    sub                 r6d, 16
++    jge .h_w16_loop
++    add                srcq, ssq
++    add                dstq, dsq
++    dec                  hd
++    jg .h_w16_loop0
++    RET
+ .h_w8:
++    WIN64_PUSH_XMM       13
++    vbroadcasti128       m6, [subpel_h_shufA]
++    vbroadcasti128       m7, [subpel_h_shufB]
+ %macro PUT_8TAP_H 5 ; dst/src+0, src+8, src+16, tmp[1-2]
+     pshufb              m%4, m%1, m7   ; 2 3 3 4 4 5 5 6
+     pshufb              m%1, m6        ; 0 1 1 2 2 3 3 4
+@@ -2069,6 +2303,7 @@ cglobal put_8tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     packusdw            m%1, m%2
+     pminsw              m%1, m5
+ %endmacro
++.h_w8_loop:
+     movu                xm0, [srcq+ssq*0+ 0]
+     vinserti128          m0, [srcq+ssq*1+ 0], 1
+     movu                xm2, [srcq+ssq*0+16]
+@@ -2080,22 +2315,7 @@ cglobal put_8tap_16bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my
+     vextracti128 [dstq+dsq*1], m0, 1
+     lea                dstq, [dstq+dsq*2]
+     sub                  hd, 2
+-    jg .h_w8
+-    RET
+-.h_w16:
+-    mov                 r6d, wd
+-.h_w16_loop:
+-    movu                 m0, [srcq+r6*2+ 0]
+-    movu                 m1, [srcq+r6*2+ 8]
+-    movu                 m2, [srcq+r6*2+16]
+-    PUT_8TAP_H            0, 1, 2, 3, 12
+-    mova        [dstq+r6*2], m0
+-    sub                 r6d, 16
+-    jge .h_w16_loop
+-    add                srcq, ssq
+-    add                dstq, dsq
+-    dec                  hd
+-    jg .h_w16
++    jg .h_w8_loop
+     RET
+ .hv:
+     WIN64_SPILL_XMM      16
+@@ -2612,7 +2832,7 @@ cglobal prep_6tap_16bpc, 4, 8, 0, tmp, src, ss, w, h, mx, my
+     cmp                  hd, 4
+     cmove               myd, mxd
+     vpbroadcastq         m0, [base+subpel_filters+1+myq*8]
+-    WIN64_SPILL_XMM       9, 12
++    WIN64_SPILL_XMM       9, 16
+     vpbroadcastd         m5, [prep_8tap_1d_rnd]
+     mov                  r6, ssq
+     punpcklbw            m0, m0
+@@ -2625,6 +2845,8 @@ cglobal prep_6tap_16bpc, 4, 8, 0, tmp, src, ss, w, h, mx, my
+     pshufd               m6, m0, q0000
+     pshufd               m7, m0, q1111
+     pshufd               m8, m0, q2222
++    cmp                  wd, 8
++    jg .v_w16
+     cmp                  wd, 4
+     jg .v_w8
+ .v_w4:
+@@ -2725,6 +2947,94 @@ cglobal prep_6tap_16bpc, 4, 8, 0, tmp, src, ss, w, h, mx, my
+     pop                  r8
+ %endif
+     RET
++.v_w16:
++    WIN64_PUSH_XMM       16, 9
++%if WIN64
++    push                 r8
++%endif
++    mov                 r8d, wd
++    shl                  wd, 4
++    lea                  wd, [hq+wq-256]
++    mova                m12, m5 ; rnd
++    mova                m11, m8 ; f45
++    mova                m10, m7 ; f23
++    mova                 m9, m6 ; f01
++.v_w16_loop0:
++    movu                m13, [srcq+r6 *2] ; r0
++    movu                m14, [srcq+r6 *1] ; r1
++    movu                m15, [srcq+ssq*0] ; r2
++    punpcklwd            m0, m13, m14     ; 01_lo
++    punpckhwd            m4, m13, m14     ; 01_hi
++    movu                m13, [srcq+ssq*1] ; r3
++    punpcklwd            m1, m14, m15     ; 12_lo
++    punpckhwd            m5, m14, m15     ; 12_hi
++    lea                  r5, [srcq+ssq*2]
++    movu                 m8, [r5+ssq*0]   ; r4
++    punpcklwd            m2, m15, m13     ; 23_lo
++    punpckhwd            m6, m15, m13     ; 23_hi
++    punpcklwd            m3, m13, m8      ; 34_lo
++    punpckhwd            m7, m13, m8      ; 34_hi
++    mov                  r7, tmpq
++.v_w16_loop:
++    movu                m13, [r5+ssq*1]   ; r5
++    pmaddwd              m0, m0, m9       ; a_lo
++    pmaddwd             m14, m2, m10
++    paddd                m0, m12
++    paddd                m0, m14
++    pmaddwd              m4, m4, m9       ; a_hi
++    pmaddwd             m14, m6, m10
++    paddd                m4, m12
++    paddd                m4, m14
++    punpcklwd           m14, m8, m13      ; 45_lo
++    punpckhwd           m15, m8, m13      ; 45_hi
++    pmaddwd              m8, m14, m11
++    paddd                m0, m8
++    pmaddwd              m8, m15, m11
++    paddd                m4, m8
++    psrad                m0, 4
++    psrad                m4, 4
++    packssdw             m0, m4
++    mova          [r7+r8*0], m0
++    mova                 m0, m2
++    mova                 m2, m14
++    mova                 m4, m6
++    mova                 m6, m15
++    lea                  r5, [r5+ssq*2]
++    movu                 m8, [r5+ssq*0]   ; r6 (next r4)
++    pmaddwd              m1, m1, m9       ; b_lo
++    pmaddwd             m14, m3, m10
++    paddd                m1, m12
++    paddd                m1, m14
++    pmaddwd              m5, m5, m9       ; b_hi
++    pmaddwd             m14, m7, m10
++    paddd                m5, m12
++    paddd                m5, m14
++    punpcklwd           m14, m13, m8      ; 56_lo
++    punpckhwd           m15, m13, m8      ; 56_hi
++    pmaddwd             m13, m14, m11
++    paddd                m1, m13
++    pmaddwd             m13, m15, m11
++    paddd                m5, m13
++    psrad                m1, 4
++    psrad                m5, 4
++    packssdw             m1, m5
++    mova          [r7+r8*2], m1
++    mova                 m1, m3
++    mova                 m3, m14
++    mova                 m5, m7
++    mova                 m7, m15
++    lea                  r7, [r7+r8*4]
++    sub                  hd, 2
++    jg .v_w16_loop
++    add                srcq, 32
++    add                tmpq, 32
++    movzx                hd, wb
++    sub                  wd, 1<<8
++    jg .v_w16_loop0
++%if WIN64
++    pop                  r8
++%endif
++    RET
+ .hv:
+     WIN64_SPILL_XMM      13, 15
+     vpbroadcastd         m7, [prep_8tap_2d_rnd]
+@@ -2967,7 +3277,7 @@ cglobal prep_8tap_16bpc, 4, 8, 0, tmp, src, stride, w, h, mx, my
+     cmp                  hd, 4
+     cmove               myd, mxd
+     vpbroadcastq         m0, [base+subpel_filters+myq*8]
+-    WIN64_SPILL_XMM      12, 15
++    WIN64_SPILL_XMM      12, 16
+     vpbroadcastd         m7, [prep_8tap_1d_rnd]
+     lea                  r6, [strideq*3]
+     punpcklbw            m0, m0
+@@ -2981,6 +3291,8 @@ cglobal prep_8tap_16bpc, 4, 8, 0, tmp, src, stride, w, h, mx, my
+     pshufd               m9, m0, q1111
+     pshufd              m10, m0, q2222
+     pshufd              m11, m0, q3333
++    cmp                  wd, 8
++    jg .v_w16
+     cmp                  wd, 4
+     jg .v_w8
+ .v_w4:
+@@ -3102,7 +3414,123 @@ cglobal prep_8tap_16bpc, 4, 8, 0, tmp, src, stride, w, h, mx, my
+     pop                  r8
+ %endif
+     RET
++.v_w16:
++    WIN64_PUSH_XMM       16, 12
++%if WIN64
++    push                 r8
++%endif
++    mov                 r8d, wd
++    shl                  wd, 4
++    lea                  wd, [hq+wq-256]
++    mov                  r5, rsp
++    sub                 rsp, 168
++    and                 rsp, -32
++    mov           [rsp+160], r5
++    mova        [rsp+32*0], m8
++    mova        [rsp+32*1], m9
++    mova        [rsp+32*2], m10
++    mova        [rsp+32*3], m11
++    mova        [rsp+32*4], m7
++.v_w16_loop0:
++    movu                m13, [srcq+strideq*0] ; r0
++    movu                m14, [srcq+strideq*1] ; r1
++    lea                  r5, [srcq+strideq*2]
++    movu                m15, [r5+strideq*0]   ; r2
++    punpcklwd            m0, m13, m14         ; 01_lo
++    punpckhwd            m6, m13, m14         ; 01_hi
++    movu                m13, [r5+strideq*1]   ; r3
++    punpcklwd            m1, m14, m15         ; 12_lo
++    punpckhwd            m7, m14, m15         ; 12_hi
++    lea                  r5, [r5+strideq*2]
++    movu                m14, [r5+strideq*0]   ; r4
++    punpcklwd            m2, m15, m13         ; 23_lo
++    punpckhwd            m8, m15, m13         ; 23_hi
++    movu                m15, [r5+strideq*1]   ; r5
++    punpcklwd            m3, m13, m14         ; 34_lo
++    punpckhwd            m9, m13, m14         ; 34_hi
++    lea                  r5, [r5+strideq*2]
++    movu                m12, [r5+strideq*0]   ; r6
++    punpcklwd            m4, m14, m15         ; 45_lo
++    punpckhwd           m10, m14, m15         ; 45_hi
++    punpcklwd            m5, m15, m12         ; 56_lo
++    punpckhwd           m11, m15, m12         ; 56_hi
++    mov                  r7, tmpq
++ALIGN 16
++.v_w16_loop:
++    movu                m13, [r5+strideq*1]   ; r7
++    pmaddwd              m0, m0,  [rsp+32*0]  ; a_lo
++    pmaddwd             m14, m2,  [rsp+32*1]
++    paddd                m0, [rsp+32*4]
++    paddd                m0, m14
++    pmaddwd             m15, m4,  [rsp+32*2]
++    paddd                m0, m15
++    pmaddwd              m6, m6,  [rsp+32*0]  ; a_hi
++    pmaddwd             m14, m8,  [rsp+32*1]
++    paddd                m6, [rsp+32*4]
++    paddd                m6, m14
++    pmaddwd             m15, m10, [rsp+32*2]
++    paddd                m6, m15
++    punpcklwd           m14, m12, m13         ; 67_lo
++    punpckhwd           m15, m12, m13         ; 67_hi
++    pmaddwd             m12, m14, [rsp+32*3]
++    paddd                m0, m12
++    pmaddwd             m12, m15, [rsp+32*3]
++    paddd                m6, m12
++    psrad                m0, 4
++    psrad                m6, 4
++    packssdw             m0, m6
++    mova          [r7+r8*0], m0
++    mova                 m0, m2
++    mova                 m2, m4
++    mova                 m4, m14
++    mova                 m6, m8
++    mova                 m8, m10
++    mova                m10, m15
++    lea                  r5, [r5+strideq*2]
++    movu                m12, [r5+strideq*0]   ; r8 (next r6)
++    pmaddwd              m1, m1,  [rsp+32*0]  ; b_lo
++    pmaddwd             m14, m3,  [rsp+32*1]
++    paddd                m1, [rsp+32*4]
++    paddd                m1, m14
++    pmaddwd             m15, m5,  [rsp+32*2]
++    paddd                m1, m15
++    pmaddwd              m7, m7,  [rsp+32*0]  ; b_hi
++    pmaddwd             m14, m9,  [rsp+32*1]
++    paddd                m7, [rsp+32*4]
++    paddd                m7, m14
++    pmaddwd             m15, m11, [rsp+32*2]
++    paddd                m7, m15
++    punpcklwd           m14, m13, m12         ; 78_lo
++    punpckhwd           m15, m13, m12         ; 78_hi
++    pmaddwd             m13, m14, [rsp+32*3]
++    paddd                m1, m13
++    pmaddwd             m13, m15, [rsp+32*3]
++    paddd                m7, m13
++    psrad                m1, 4
++    psrad                m7, 4
++    packssdw             m1, m7
++    mova          [r7+r8*2], m1
++    mova                 m1, m3
++    mova                 m3, m5
++    mova                 m5, m14
++    mova                 m7, m9
++    mova                 m9, m11
++    mova                m11, m15
++    lea                  r7, [r7+r8*4]
++    sub                  hd, 2
++    jg .v_w16_loop
++    add                srcq, 32
++    add                tmpq, 32
++    movzx                hd, wb
++    sub                  wd, 1<<8
++    jg .v_w16_loop0
++    mov                 rsp, [rsp+160]
++%if WIN64
++    pop                  r8
++%endif
++    RET
+ .h:
++    RESET_STACK_STATE
+     test                myd, 0xf00
+     jnz .hv
+     vpbroadcastd         m5, [prep_8tap_1d_rnd] ; 8 - (8192 << 4)
+@@ -3112,8 +3540,6 @@ cglobal prep_8tap_16bpc, 4, 8, 0, tmp, src, stride, w, h, mx, my
+     sub                srcq, 6
+     vpbroadcastq         m0, [base+subpel_filters+mxq*8]
+     WIN64_SPILL_XMM      12
+-    vbroadcasti128       m6, [subpel_h_shufA]
+-    vbroadcasti128       m7, [subpel_h_shufB]
+     punpcklbw            m0, m0
+     psraw                m0, 8 ; sign-extend
+     test          dword r7m, 0x800
+@@ -3127,6 +3553,8 @@ cglobal prep_8tap_16bpc, 4, 8, 0, tmp, src, stride, w, h, mx, my
+     cmp                  wd, 8
+     jg .h_w16
+ .h_w8:
++    vbroadcasti128       m6, [subpel_h_shufA]
++    vbroadcasti128       m7, [subpel_h_shufB]
+ %macro PREP_8TAP_H 5 ; dst/src+0, src+8, src+16, tmp[1-2]
+     pshufb              m%4, m%1, m7   ; 2 3 3 4 4 5 5 6
+     pshufb              m%1, m6        ; 0 1 1 2 2 3 3 4
+@@ -3154,6 +3582,7 @@ cglobal prep_8tap_16bpc, 4, 8, 0, tmp, src, stride, w, h, mx, my
+     psrad               m%2, 4
+     packssdw            m%1, m%2
+ %endmacro
++.h_w8_loop:
+     movu                xm0, [srcq+strideq*0+ 0]
+     vinserti128          m0, [srcq+strideq*1+ 0], 1
+     movu                xm2, [srcq+strideq*0+16]
+@@ -3164,17 +3593,36 @@ cglobal prep_8tap_16bpc, 4, 8, 0, tmp, src, stride, w, h, mx, my
+     mova             [tmpq], m0
+     add                tmpq, 32
+     sub                  hd, 2
+-    jg .h_w8
++    jg .h_w8_loop
+     RET
+ .h_w16:
++    vbroadcasti128       m6, [base+subpel_s_shuf8]
+     add                  wd, wd
++ALIGN 16
+ .h_w16_loop0:
+     mov                 r6d, wd
+ .h_w16_loop:
+-    movu                 m0, [srcq+r6-32]
+-    movu                 m1, [srcq+r6-24]
+-    movu                 m2, [srcq+r6-16]
+-    PREP_8TAP_H           0, 1, 2, 3, 4
++    lea                  r5, [srcq+r6-32]
++    pmaddwd              m0, m8,  [r5+ 0]
++    pmaddwd              m2, m9,  [r5+ 4]
++    pmaddwd              m3, m10, [r5+ 8]
++    pmaddwd              m4, m11, [r5+12]
++    paddd                m0, m2
++    paddd                m3, m4
++    paddd                m0, m5
++    paddd                m0, m3
++    pmaddwd              m1, m8,  [r5+ 2]
++    pmaddwd              m2, m9,  [r5+ 6]
++    pmaddwd              m3, m10, [r5+10]
++    pmaddwd              m4, m11, [r5+14]
++    paddd                m1, m2
++    paddd                m3, m4
++    paddd                m1, m5
++    paddd                m1, m3
++    psrad                m0, 4
++    psrad                m1, 4
++    packssdw             m0, m1
++    pshufb               m0, m6
+     mova       [tmpq+r6-32], m0
+     sub                 r6d, 32
+     jg .h_w16_loop
+diff --git a/src/x86/mc_avx2.asm b/src/x86/mc_avx2.asm
+index 9538706..ca4e86d 100644
+--- a/src/x86/mc_avx2.asm
++++ b/src/x86/mc_avx2.asm
+@@ -70,6 +70,7 @@ resize_shuf:    db  0,  0,  0,  0,  0,  1,  2,  3,  4,  5,  6,  7,  7,  7,  7,
+ shuf_rel_01_45: db  0,  0,  0,  0,  0,  0,  0,  0,  4,  4,  4,  4,  4,  4,  4,  4
+ shuf_rel_23_67: db  8,  8,  8,  8,  8,  8,  8,  8, 12, 12, 12, 12, 12, 12, 12, 12
+ pb_0to7_0to7:   db  0,  1,  2,  3,  4,  5,  6,  7,  0,  1,  2,  3,  4,  5,  6,  7
++deint_eo_b:     db  0,  8,  1,  9,  2, 10,  3, 11,  4, 12,  5, 13,  6, 14,  7, 15
+ pd_m4:          dd -4
+ pd_4:           dd  4
+ rescale_mul:    dd  0,  1,  2,  3,  4,  5,  6,  7
+@@ -1620,7 +1621,7 @@ cglobal put_6tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ns
+     jg .h_loop
+     RET
+ .v:
+-    WIN64_SPILL_XMM       9, 12
++    WIN64_SPILL_XMM       9, 16
+     movzx               mxd, myb
+     shr                 myd, 16
+     cmp                  hd, 6
+@@ -1734,9 +1735,6 @@ cglobal put_6tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ns
+     jg .v_w8_loop
+     RET
+ .v_w16:
+-.v_w32:
+-.v_w64:
+-.v_w128:
+     lea                 r6d, [wq*8-128]
+     WIN64_PUSH_XMM       12
+     lea                 r6d, [hq+r6*2]
+@@ -1790,6 +1788,85 @@ cglobal put_6tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ns
+     sub                 r6d, 1<<8
+     jg .v_w16_loop0
+     RET
++.v_w32:
++.v_w64:
++.v_w128:
++    lea                 r6d, [wq*8-256]
++    WIN64_PUSH_XMM       16, 9
++    lea                 r6d, [hq+r6]
++    mova                m12, m8 ; pw_512
++    mova                m11, m7 ; f45
++    mova                m10, m6 ; f23
++    mova                 m9, m5 ; f01
++.v_w32_loop0:
++    movu                m13, [srcq+nsq*2] ; r0
++    movu                m14, [srcq+nsq*1] ; r1
++    movu                m15, [srcq+ssq*0] ; r2
++    punpcklbw            m0, m13, m14     ; 01_lo
++    punpckhbw            m4, m13, m14     ; 01_hi
++    movu                m13, [srcq+ssq*1] ; r3
++    punpcklbw            m1, m14, m15     ; 12_lo
++    punpckhbw            m5, m14, m15     ; 12_hi
++    lea                  r4, [srcq+ssq*2]
++    movu                 m8, [r4+ssq*0]   ; r4
++    punpcklbw            m2, m15, m13     ; 23_lo
++    punpckhbw            m6, m15, m13     ; 23_hi
++    punpcklbw            m3, m13, m8      ; 34_lo
++    punpckhbw            m7, m13, m8      ; 34_hi
++    mov                  r7, dstq
++.v_w32_loop:
++    movu                m13, [r4+ssq*1]   ; r5
++    pmaddubsw            m0, m0, m9       ; a_lo
++    pmaddubsw           m14, m2, m10
++    paddw                m0, m14
++    pmaddubsw            m4, m4, m9       ; a_hi
++    pmaddubsw           m14, m6, m10
++    paddw                m4, m14
++    punpcklbw           m14, m8, m13      ; 45_lo
++    punpckhbw           m15, m8, m13      ; 45_hi
++    pmaddubsw            m8, m14, m11
++    paddw                m0, m8
++    pmaddubsw            m8, m15, m11
++    paddw                m4, m8
++    pmulhrsw             m0, m12
++    pmulhrsw             m4, m12
++    packuswb             m0, m4
++    mova         [r7+dsq*0], m0
++    mova                 m0, m2
++    mova                 m2, m14
++    mova                 m4, m6
++    mova                 m6, m15
++    lea                  r4, [r4+ssq*2]
++    movu                 m8, [r4+ssq*0]   ; r6 (next r4)
++    pmaddubsw            m1, m1, m9       ; b_lo
++    pmaddubsw           m14, m3, m10
++    paddw                m1, m14
++    pmaddubsw            m5, m5, m9       ; b_hi
++    pmaddubsw           m14, m7, m10
++    paddw                m5, m14
++    punpcklbw           m14, m13, m8      ; 56_lo
++    punpckhbw           m15, m13, m8      ; 56_hi
++    pmaddubsw           m13, m14, m11
++    paddw                m1, m13
++    pmaddubsw           m13, m15, m11
++    paddw                m5, m13
++    pmulhrsw             m1, m12
++    pmulhrsw             m5, m12
++    packuswb             m1, m5
++    mova         [r7+dsq*1], m1
++    mova                 m1, m3
++    mova                 m3, m14
++    mova                 m5, m7
++    mova                 m7, m15
++    lea                  r7, [r7+dsq*2]
++    sub                  hd, 2
++    jg .v_w32_loop
++    add                srcq, 32
++    add                dstq, 32
++    movzx                hd, r6b
++    sub                 r6d, 1<<8
++    jg .v_w32_loop0
++    RET
+ .hv:
+     WIN64_SPILL_XMM      12, 16
+     cmp                  wd, 4
+@@ -2034,7 +2111,7 @@ cglobal put_8tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ss3
+     test                myd, 0xf00
+     jz mangle(private_prefix %+ _put_6tap_8bpc_avx2).put
+ .v:
+-    WIN64_SPILL_XMM      12, 15
++    WIN64_SPILL_XMM      12, 16
+     movzx               mxd, myb
+     shr                 myd, 16
+     cmp                  hd, 6
+@@ -2176,9 +2253,6 @@ cglobal put_8tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ss3
+     jg .v_w8_loop
+     RET
+ .v_w16:
+-.v_w32:
+-.v_w64:
+-.v_w128:
+     lea                 r6d, [wq*8-128]
+     WIN64_PUSH_XMM       15
+     lea                 r6d, [hq+r6*2]
+@@ -2244,6 +2318,110 @@ cglobal put_8tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ss3
+     sub                 r6d, 1<<8
+     jg .v_w16_loop0
+     RET
++.v_w32:
++.v_w64:
++.v_w128:
++    lea                 r6d, [wq*8-256]
++    WIN64_PUSH_XMM       16, 12
++    lea                 r6d, [hq+r6]
++    sub                 rsp, 192
++    lea                 myq, [rsp+31]
++    and                 myq, -32
++    mova        [myq+32*0], m8
++    mova        [myq+32*1], m9
++    mova        [myq+32*2], m10
++    mova        [myq+32*3], m11
++    mova        [myq+32*4], m7
++.v_w32_loop0:
++    movu                m13, [srcq+ssq*0] ; r0
++    movu                m14, [srcq+ssq*1] ; r1
++    lea                  r4, [srcq+ssq*2]
++    movu                m15, [r4+ssq*0]   ; r2
++    punpcklbw            m0, m13, m14     ; 01_lo
++    punpckhbw            m6, m13, m14     ; 01_hi
++    movu                m13, [r4+ssq*1]   ; r3
++    punpcklbw            m1, m14, m15     ; 12_lo
++    punpckhbw            m7, m14, m15     ; 12_hi
++    lea                  r4, [r4+ssq*2]
++    movu                m14, [r4+ssq*0]   ; r4
++    punpcklbw            m2, m15, m13     ; 23_lo
++    punpckhbw            m8, m15, m13     ; 23_hi
++    movu                m15, [r4+ssq*1]   ; r5
++    punpcklbw            m3, m13, m14     ; 34_lo
++    punpckhbw            m9, m13, m14     ; 34_hi
++    lea                  r4, [r4+ssq*2]
++    movu                m12, [r4+ssq*0]   ; r6
++    punpcklbw            m4, m14, m15     ; 45_lo
++    punpckhbw           m10, m14, m15     ; 45_hi
++    punpcklbw            m5, m15, m12     ; 56_lo
++    punpckhbw           m11, m15, m12     ; 56_hi
++    mov                  r8, dstq
++.v_w32_loop:
++    movu                m13, [r4+ssq*1]      ; r7
++    pmaddubsw            m0, m0,  [myq+32*0] ; a_lo
++    pmaddubsw           m14, m2,  [myq+32*1]
++    paddw                m0, m14
++    pmaddubsw           m15, m4,  [myq+32*2]
++    paddw                m0, m15
++    pmaddubsw            m6, m6,  [myq+32*0] ; a_hi
++    pmaddubsw           m14, m8,  [myq+32*1]
++    paddw                m6, m14
++    pmaddubsw           m15, m10, [myq+32*2]
++    paddw                m6, m15
++    punpcklbw           m14, m12, m13        ; 67_lo
++    punpckhbw           m15, m12, m13        ; 67_hi
++    pmaddubsw           m12, m14, [myq+32*3]
++    paddw                m0, m12
++    pmaddubsw           m12, m15, [myq+32*3]
++    paddw                m6, m12
++    pmulhrsw             m0, [myq+32*4]
++    pmulhrsw             m6, [myq+32*4]
++    packuswb             m0, m6
++    mova         [r8+dsq*0], m0
++    mova                 m0, m2
++    mova                 m2, m4
++    mova                 m4, m14
++    mova                 m6, m8
++    mova                 m8, m10
++    mova                m10, m15
++    lea                  r4, [r4+ssq*2]
++    movu                m12, [r4+ssq*0]      ; r8 (next r6)
++    pmaddubsw            m1, m1,  [myq+32*0] ; b_lo
++    pmaddubsw           m14, m3,  [myq+32*1]
++    paddw                m1, m14
++    pmaddubsw           m15, m5,  [myq+32*2]
++    paddw                m1, m15
++    pmaddubsw            m7, m7,  [myq+32*0] ; b_hi
++    pmaddubsw           m14, m9,  [myq+32*1]
++    paddw                m7, m14
++    pmaddubsw           m15, m11, [myq+32*2]
++    paddw                m7, m15
++    punpcklbw           m14, m13, m12        ; 78_lo
++    punpckhbw           m15, m13, m12        ; 78_hi
++    pmaddubsw           m13, m14, [myq+32*3]
++    paddw                m1, m13
++    pmaddubsw           m13, m15, [myq+32*3]
++    paddw                m7, m13
++    pmulhrsw             m1, [myq+32*4]
++    pmulhrsw             m7, [myq+32*4]
++    packuswb             m1, m7
++    mova         [r8+dsq*1], m1
++    mova                 m1, m3
++    mova                 m3, m5
++    mova                 m5, m14
++    mova                 m7, m9
++    mova                 m9, m11
++    mova                m11, m15
++    lea                  r8, [r8+dsq*2]
++    sub                  hd, 2
++    jg .v_w32_loop
++    add                srcq, 32
++    add                dstq, 32
++    movzx                hd, r6b
++    sub                 r6d, 1<<8
++    jg .v_w32_loop0
++    add                 rsp, 192
++    RET
+ .h:
+ .h_w2:
+ .h_w4:
+@@ -2252,16 +2430,12 @@ cglobal put_8tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ss3
+     vpbroadcastd         m5, [pw_34] ; 2 + (8 << 2)
+     cmp                  wd, 4
+     jle mangle(private_prefix %+ _put_6tap_8bpc_avx2).h_w2
+-    WIN64_SPILL_XMM      11
++    WIN64_SPILL_XMM      12
+     tzcnt                wd, wd
+-    vbroadcasti128       m6, [subpel_h_shufA]
+     shr                 mxd, 16
+-    vbroadcasti128       m7, [subpel_h_shufB]
++    lea                 mxq, [r8+mxq*8+subpel_filters-put_avx2]
+     sub                srcq, 3
+-    vbroadcasti128       m8, [subpel_h_shufC]
+     movzx                wd, word [r8+wq*2+table_offset(put, _8tap_h)]
+-    vpbroadcastd         m9, [r8+mxq*8+subpel_filters-put_avx2+0]
+-    vpbroadcastd        m10, [r8+mxq*8+subpel_filters-put_avx2+4]
+     add                  wq, r8
+     jmp                  wq
+ .h_w8:
+@@ -2279,6 +2453,12 @@ cglobal put_8tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ss3
+     paddw               m%1, m5
+     psraw               m%1, 6
+ %endmacro
++    vbroadcasti128       m6, [subpel_h_shufA]
++    vbroadcasti128       m7, [subpel_h_shufB]
++    vbroadcasti128       m8, [subpel_h_shufC]
++    vpbroadcastd         m9, [mxq+0]
++    vpbroadcastd        m10, [mxq+4]
++.h_w8_loop:
+     movu                xm0, [srcq+ssq*0]
+     vinserti128          m0, [srcq+ssq*1], 1
+     lea                srcq, [srcq+ssq*2]
+@@ -2289,9 +2469,15 @@ cglobal put_8tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ss3
+     movhps     [dstq+dsq*1], xm0
+     lea                dstq, [dstq+dsq*2]
+     sub                  hd, 2
+-    jg .h_w8
++    jg .h_w8_loop
+     RET
+ .h_w16:
++    vbroadcasti128       m6, [subpel_h_shufA]
++    vbroadcasti128       m7, [subpel_h_shufB]
++    vbroadcasti128       m8, [subpel_h_shufC]
++    vpbroadcastd         m9, [mxq+0]
++    vpbroadcastd        m10, [mxq+4]
++.h_w16_loop:
+     movu                xm0, [srcq+ssq*0+8*0]
+     vinserti128          m0, [srcq+ssq*1+8*0], 1
+     movu                xm1, [srcq+ssq*0+8*1]
+@@ -2304,26 +2490,55 @@ cglobal put_8tap_8bpc, 4, 9, 0, dst, ds, src, ss, w, h, mx, my, ss3
+     vextracti128 [dstq+dsq*1], m0, 1
+     lea                dstq, [dstq+dsq*2]
+     sub                  hd, 2
+-    jg .h_w16
++    jg .h_w16_loop
+     RET
+ .h_w32:
+-    xor                 r6d, r6d
++    xor                 r4d, r4d
+     jmp .h_start
+ .h_w64:
+-    mov                  r6, -32*1
++    mov                  r4, -32*1
+     jmp .h_start
+ .h_w128:
+-    mov                  r6, -32*3
++    mov                  r4, -32*3
+ .h_start:
+-    sub                srcq, r6
+-    sub                dstq, r6
+-    mov                  r4, r6
++    vbroadcasti128       m6, [deint_eo_b]
++    vpbroadcastw         m8, [mxq+0]
++    vpbroadcastw         m9, [mxq+2]
++    vpbroadcastw        m10, [mxq+4]
++    vpbroadcastw        m11, [mxq+6]
++    sub                srcq, r4
++    sub                dstq, r4
++    mov                  r6, r4
++ALIGN 16
+ .h_loop:
+-    movu                 m0, [srcq+r6+8*0]
+-    movu                 m1, [srcq+r6+8*1]
+-    PUT_8TAP_H            0, 2, 3, 4
+-    PUT_8TAP_H            1, 2, 3, 4
++    movu                 m0, [srcq+r6+0]
++    pmaddubsw            m0, m8
++    movu                 m1, [srcq+r6+1]
++    pmaddubsw            m1, m8
++    movu                 m2, [srcq+r6+2]
++    pmaddubsw            m2, m9
++    paddw                m0, m2
++    movu                 m3, [srcq+r6+3]
++    pmaddubsw            m3, m9
++    paddw                m1, m3
++    movu                 m2, [srcq+r6+4]
++    pmaddubsw            m2, m10
++    paddw                m0, m2
++    movu                 m3, [srcq+r6+5]
++    pmaddubsw            m3, m10
++    paddw                m1, m3
++    movu                 m2, [srcq+r6+6]
++    pmaddubsw            m2, m11
++    paddw                m0, m5
++    paddw                m0, m2
++    movu                 m3, [srcq+r6+7]
++    pmaddubsw            m3, m11
++    paddw                m1, m5
++    paddw                m1, m3
++    psraw                m0, 6
++    psraw                m1, 6
+     packuswb             m0, m1
++    pshufb               m0, m6
+     mova          [dstq+r6], m0
+     add                  r6, 32
+     jle .h_loop
+@@ -2632,7 +2847,7 @@ cglobal prep_6tap_8bpc, 3, 8, 0, tmp, src, ss, w, h, mx, my, ns
+ %endif
+     jmp                  wq
+ .v:
+-    WIN64_SPILL_XMM      10, 12
++    WIN64_SPILL_XMM      10, 16
+     movzx               mxd, myb
+     shr                 myd, 16
+     cmp                  hd, 4
+@@ -2644,6 +2859,8 @@ cglobal prep_6tap_8bpc, 3, 8, 0, tmp, src, ss, w, h, mx, my, ns
+     vpbroadcastw         m7, [myq+2]
+     neg                 nsq
+     vpbroadcastw         m8, [myq+4]
++    cmp                  wd, 16
++    jg .v_w32
+     cmp                  wd, 8
+     jg .v_w16
+     je .v_w8
+@@ -2777,6 +2994,89 @@ cglobal prep_6tap_8bpc, 3, 8, 0, tmp, src, ss, w, h, mx, my, ns
+     sub                 r6d, 1<<8
+     jg .v_w16_loop0
+     RET
++.v_w32:
++    lea                 r6d, [wq*8-256]
++    lea                srcq, [srcq+nsq*2]
++    WIN64_PUSH_XMM       16, 10
++    lea                 r6d, [hq+r6]
++    mova                m12, m9 ; pw_8192
++    mova                m11, m8 ; f45
++    mova                m10, m7 ; f23
++    mova                 m9, m6 ; f01
++.v_w32_loop0:
++    movu                m13, [srcq+ssq*0] ; r0
++    movu                m14, [srcq+ssq*1] ; r1
++    lea                  r5, [srcq+ssq*2]
++    movu                m15, [r5+ssq*0]   ; r2
++    punpcklbw            m0, m13, m14     ; 01_lo
++    punpckhbw            m4, m13, m14     ; 01_hi
++    movu                m13, [r5+ssq*1]   ; r3
++    punpcklbw            m1, m14, m15     ; 12_lo
++    punpckhbw            m5, m14, m15     ; 12_hi
++    lea                  r5, [r5+ssq*2]
++    movu                 m8, [r5+ssq*0]   ; r4
++    punpcklbw            m2, m15, m13     ; 23_lo
++    punpckhbw            m6, m15, m13     ; 23_hi
++    punpcklbw            m3, m13, m8      ; 34_lo
++    punpckhbw            m7, m13, m8      ; 34_hi
++    mov                  r7, tmpq
++.v_w32_loop:
++    movu                m13, [r5+ssq*1]   ; r5
++    pmaddubsw            m0, m0, m9       ; a_lo
++    pmaddubsw           m14, m2, m10
++    paddw                m0, m14
++    pmaddubsw            m4, m4, m9       ; a_hi
++    pmaddubsw           m14, m6, m10
++    paddw                m4, m14
++    punpcklbw           m14, m8, m13      ; 45_lo
++    punpckhbw           m15, m8, m13      ; 45_hi
++    pmaddubsw            m8, m14, m11
++    paddw                m0, m8
++    pmaddubsw            m8, m15, m11
++    paddw                m4, m8
++    pmulhrsw             m0, m12
++    pmulhrsw             m4, m12
++    vperm2i128           m8, m0, m4, 0x20
++    vperm2i128           m4, m0, m4, 0x31
++    mova          [r7+32*0], m8
++    mova          [r7+32*1], m4
++    mova                 m0, m2
++    mova                 m2, m14
++    mova                 m4, m6
++    mova                 m6, m15
++    lea                  r5, [r5+ssq*2]
++    movu                 m8, [r5+ssq*0]   ; r6 (next r4)
++    pmaddubsw            m1, m1, m9       ; b_lo
++    pmaddubsw           m14, m3, m10
++    paddw                m1, m14
++    pmaddubsw            m5, m5, m9       ; b_hi
++    pmaddubsw           m14, m7, m10
++    paddw                m5, m14
++    punpcklbw           m14, m13, m8      ; 56_lo
++    punpckhbw           m15, m13, m8      ; 56_hi
++    pmaddubsw           m13, m14, m11
++    paddw                m1, m13
++    pmaddubsw           m13, m15, m11
++    paddw                m5, m13
++    pmulhrsw             m1, m12
++    pmulhrsw             m5, m12
++    vperm2i128          m13, m1, m5, 0x20
++    vperm2i128           m5, m1, m5, 0x31
++    mova     [r7+wq*2+32*0], m13
++    mova     [r7+wq*2+32*1], m5
++    mova                 m1, m3
++    mova                 m3, m14
++    mova                 m5, m7
++    mova                 m7, m15
++    lea                  r7, [r7+wq*4]
++    sub                  hd, 2
++    jg .v_w32_loop
++    add                srcq, 32
++    add                tmpq, 64
++    movzx                hd, r6b
++    sub                 r6d, 1<<8
++    jg .v_w32_loop0
++    RET
+ .h_w4:
+     RESET_STACK_STATE
+     movzx               mxd, mxb
+@@ -3266,18 +3566,20 @@ cglobal prep_8tap_8bpc, 3, 8, 0, tmp, src, stride, w, h, mx, my, stride3
+     cmp                  wd, 4
+     je mangle(private_prefix %+ _prep_6tap_8bpc_avx2).h_w4
+     WIN64_SPILL_XMM      10
+-    vbroadcasti128       m5, [subpel_h_shufA]
+     tzcnt                wd, wd
+-    vbroadcasti128       m6, [subpel_h_shufB]
+-    vbroadcasti128       m7, [subpel_h_shufC]
+     shr                 mxd, 16
++    lea                 mxq, [r7+mxq*8+subpel_filters-prep%+SUFFIX]
+     sub                srcq, 3
+     movzx                wd, word [r7+wq*2+table_offset(prep, _8tap_h)]
+-    vpbroadcastd         m8, [r7+mxq*8+subpel_filters-prep%+SUFFIX+0]
+-    vpbroadcastd         m9, [r7+mxq*8+subpel_filters-prep%+SUFFIX+4]
+     add                  wq, r7
+     jmp                  wq
+ .h_w8:
++    vbroadcasti128       m5, [subpel_h_shufA]
++    vbroadcasti128       m6, [subpel_h_shufB]
++    vbroadcasti128       m7, [subpel_h_shufC]
++    vpbroadcastd         m8, [mxq+0]
++    vpbroadcastd         m9, [mxq+4]
++.h_w8_loop:
+     movu                xm0, [srcq+strideq*0]
+     vinserti128          m0, [srcq+strideq*1], 1
+     lea                srcq, [srcq+strideq*2]
+@@ -3298,9 +3600,15 @@ cglobal prep_8tap_8bpc, 3, 8, 0, tmp, src, stride, w, h, mx, my, stride3
+     mova             [tmpq], m0
+     add                tmpq, 32
+     sub                  hd, 2
+-    jg .h_w8
++    jg .h_w8_loop
+     RET
+ .h_w16:
++    vbroadcasti128       m5, [subpel_h_shufA]
++    vbroadcasti128       m6, [subpel_h_shufB]
++    vbroadcasti128       m7, [subpel_h_shufC]
++    vpbroadcastd         m8, [mxq+0]
++    vpbroadcastd         m9, [mxq+4]
++.h_w16_loop:
+     movu                xm0, [srcq+strideq*0+8*0]
+     vinserti128          m0, [srcq+strideq*0+8*1], 1
+     PREP_8TAP_H
+@@ -3312,7 +3620,7 @@ cglobal prep_8tap_8bpc, 3, 8, 0, tmp, src, stride, w, h, mx, my, stride3
+     mova        [tmpq+32*1], m0
+     add                tmpq, 32*2
+     sub                  hd, 2
+-    jg .h_w16
++    jg .h_w16_loop
+     RET
+ .h_w32:
+     xor                 r6d, r6d
+@@ -3323,16 +3631,43 @@ cglobal prep_8tap_8bpc, 3, 8, 0, tmp, src, stride, w, h, mx, my, stride3
+ .h_w128:
+     mov                  r6, -32*3
+ .h_start:
++    vpbroadcastw         m6, [mxq+0]
++    vpbroadcastw         m7, [mxq+2]
++    vpbroadcastw         m8, [mxq+4]
++    vpbroadcastw         m9, [mxq+6]
+     sub                srcq, r6
+     mov                  r5, r6
++ALIGN 16
+ .h_loop:
+-    movu                xm0, [srcq+r6+8*0]
+-    vinserti128          m0, [srcq+r6+8*1], 1
+-    PREP_8TAP_H
+-    mova        [tmpq+32*0], m0
+-    movu                xm0, [srcq+r6+8*2]
+-    vinserti128          m0, [srcq+r6+8*3], 1
+-    PREP_8TAP_H
++    movu                 m0, [srcq+r6+0]
++    pmaddubsw            m0, m6
++    movu                 m1, [srcq+r6+1]
++    pmaddubsw            m1, m6
++    movu                 m2, [srcq+r6+2]
++    pmaddubsw            m2, m7
++    paddw                m0, m2
++    movu                 m3, [srcq+r6+3]
++    pmaddubsw            m3, m7
++    paddw                m1, m3
++    movu                 m2, [srcq+r6+4]
++    pmaddubsw            m2, m8
++    paddw                m0, m2
++    movu                 m3, [srcq+r6+5]
++    pmaddubsw            m3, m8
++    paddw                m1, m3
++    movu                 m2, [srcq+r6+6]
++    pmaddubsw            m2, m9
++    paddw                m0, m2
++    movu                 m3, [srcq+r6+7]
++    pmaddubsw            m3, m9
++    paddw                m1, m3
++    pmulhrsw             m0, m4
++    pmulhrsw             m1, m4
++    punpcklwd            m2, m0, m1
++    punpckhwd            m0, m1
++    vperm2i128           m3, m2, m0, 0x20
++    vperm2i128           m0, m2, m0, 0x31
++    mova        [tmpq+32*0], m3
+     mova        [tmpq+32*1], m0
+     add                tmpq, 32*2
+     add                  r6, 32

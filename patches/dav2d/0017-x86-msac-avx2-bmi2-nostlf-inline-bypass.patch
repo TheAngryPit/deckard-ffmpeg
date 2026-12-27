@@ -1,0 +1,446 @@
+diff --git a/src/msac.c b/src/msac.c
+index e4e28d55..c3f06853 100644
+--- a/src/msac.c
++++ b/src/msac.c
+@@ -58,6 +58,10 @@ static inline void ctx_refill(MsacContext *const s) {
+     s->buf_pos = buf_pos;
+ }
+ 
++void dav2d_msac_refill_c(MsacContext *const s) {
++    ctx_refill(s);
++}
++
+ unsigned dav2d_msac_decode_bools_bypass_c(MsacContext *const s,
+                                           const unsigned n_bits)
+ {
+diff --git a/src/msac.h b/src/msac.h
+index 9e7f9f5e..9b8ea6d2 100644
+--- a/src/msac.h
++++ b/src/msac.h
+@@ -31,6 +31,7 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ 
++#include "common/attributes.h"
+ #include "common/intops.h"
+ 
+ typedef struct MsacContext {
+@@ -49,6 +50,21 @@ typedef struct MsacContext {
+ 
+ EXTERN const uint16_t dav2d_msac_min_prob[7 /* n_symbols*/][8];
+ 
++void dav2d_msac_refill_c(MsacContext *s);
++
++static ALWAYS_INLINE unsigned dav2d_msac_decode_bool_bypass_inline(MsacContext *const s) {
++    const uint64_t vw = (uint64_t)s->rng << 47;
++    uint64_t dif = s->dif;
++    const unsigned bit = dif < vw;
++    dif -= bit ? 0 : vw;
++    const int cnt = s->cnt;
++    s->dif = (dif << 1) | 1;
++    s->cnt = cnt - 1;
++    if (!cnt)
++        dav2d_msac_refill_c(s);
++    return bit;
++}
++
+ #if HAVE_ASM
+ #if ARCH_AARCH64 || ARCH_ARM
+ #include "src/arm/msac.h"
+diff --git a/src/x86/cpu.c b/src/x86/cpu.c
+index 9e9178ab..4c744494 100644
+--- a/src/x86/cpu.c
++++ b/src/x86/cpu.c
+@@ -35,6 +35,23 @@
+ #include "src/cpu.h"
+ #include "src/x86/cpu.h"
+ 
++#if HAVE_ASM && ARCH_X86_64
++struct MsacContext;
++unsigned dav2d_msac_decode_symbol_adapt4_sse2(struct MsacContext *s, uint16_t *cdf, size_t n_symbols);
++unsigned dav2d_msac_decode_symbol_adapt8_sse2(struct MsacContext *s, uint16_t *cdf, size_t n_symbols);
++unsigned dav2d_msac_decode_bool_adapt_sse2(struct MsacContext *s, uint16_t *cdf);
++unsigned dav2d_msac_decode_symbol_adapt4_avx2(struct MsacContext *s, uint16_t *cdf, size_t n_symbols);
++unsigned dav2d_msac_decode_symbol_adapt8_avx2(struct MsacContext *s, uint16_t *cdf, size_t n_symbols);
++unsigned dav2d_msac_decode_bool_adapt_avx2(struct MsacContext *s, uint16_t *cdf);
++
++unsigned (*dav2d_msac_decode_symbol_adapt4_fn)(struct MsacContext *s, uint16_t *cdf, size_t n_symbols) =
++    dav2d_msac_decode_symbol_adapt4_sse2;
++unsigned (*dav2d_msac_decode_symbol_adapt8_fn)(struct MsacContext *s, uint16_t *cdf, size_t n_symbols) =
++    dav2d_msac_decode_symbol_adapt8_sse2;
++unsigned (*dav2d_msac_decode_bool_adapt_fn)(struct MsacContext *s, uint16_t *cdf) =
++    dav2d_msac_decode_bool_adapt_sse2;
++#endif
++
+ typedef struct {
+     uint32_t eax, ebx, edx, ecx;
+ } CpuidRegisters;
+@@ -77,6 +94,11 @@ COLD unsigned dav2d_get_cpu_flags_x86(void) {
+                     dav2d_cpu_cpuid(&r, 7, 0);
+                     if (X(r.ebx, 0x00000128)) /* BMI1/BMI2/AVX2 */ {
+                         flags |= DAV2D_X86_CPU_FLAG_AVX2;
++#if HAVE_ASM
++                        dav2d_msac_decode_symbol_adapt4_fn = dav2d_msac_decode_symbol_adapt4_avx2;
++                        dav2d_msac_decode_symbol_adapt8_fn = dav2d_msac_decode_symbol_adapt8_avx2;
++                        dav2d_msac_decode_bool_adapt_fn    = dav2d_msac_decode_bool_adapt_avx2;
++#endif
+                         if (X(xcr0, 0x000000e0)) /* ZMM/OPMASK */ {
+                             if (X(r.ebx, 0xd0230000) && X(r.ecx, 0x00005f42))
+                                 flags |= DAV2D_X86_CPU_FLAG_AVX512ICL;
+diff --git a/src/x86/msac.asm b/src/x86/msac.asm
+index 7b408382..a2bd55f8 100644
+--- a/src/x86/msac.asm
++++ b/src/x86/msac.asm
+@@ -33,6 +33,16 @@ unary_mul32: dd 0x8000, 0xc000, 0xe000, 0xf000, 0xf800, 0xfc00, 0xfe00, 0xff00
+ unary_mul64: dq 0xffff8000, 0xffffc000, 0xffffe000, 0xfffff000, 0xfffff800, 0
+ 
+ pw_127: times 8 dw 127
++pw_0xff00: times 8 dw 0xff00
++pb_dif_bcast: times 8 db 6, 7
++pb_shuf_w:    db  0,  1, -1, -1
++              db  2,  3, -1, -1
++              db  4,  5, -1, -1
++              db  6,  7, -1, -1
++              db  8,  9, -1, -1
++              db 10, 11, -1, -1
++              db 12, 13, -1, -1
++              db 14, 15, -1, -1
+ 
+ struc msac
+     .buf:        resq 1
+@@ -296,6 +306,250 @@ cglobal msac_decode_bools_bypass, 2, 7, 0, s, n
+ .refill:
+     REFILL         r2, r6, 1
+ 
++%macro REFILL_BMI2 2 ; cnt, tmp
++    mov            %2, [t0+msac.buf]
++    mov           rcx, [t0+msac.end]
++    lea            r5, [%2+8]
++    cmp            r5, rcx
++    ja %%refill_eob
++    mov            %2, [%2]
++    lea           ecx, [%1+23]
++    add           %1d, 16
++    shr           ecx, 3   ; shift_bytes
++    bswap          %2
++    sub            r5, rcx
++    shl           ecx, 3   ; shift_bits
++    shrx           %2, %2, rcx
++    sub           ecx, %1d ; shift_bits - 16 - cnt
++    mov           %1d, 48
++    shlx           %2, %2, rcx
++    mov [t0+msac.buf], r5
++    sub           %1d, ecx ; cnt + 64 - shift_bits
++    xor            r4, %2
++.end:
++    mov [t0+msac.cnt], %1d
++    mov [t0+msac.dif], r4
++    RET
++%%refill_eob:
++    mov            r5, rcx
++    mov           ecx, 40
++    sub           ecx, %1d ; c
++%%refill_eob_loop:
++    cmp            %2, r5
++    jae %%refill_eob_end
++    movzx         %1d, byte [%2]
++    inc            %2
++    shlx           %1, %1, rcx
++    xor            r4, %1
++    sub           ecx, 8
++    jge %%refill_eob_loop
++%%refill_eob_end:
++    mov           %1d, 40
++    sub           %1d, ecx
++    mov [t0+msac.buf], %2
++    mov [t0+msac.dif], r4
++    mov [t0+msac.cnt], %1d
++    RET
++%endmacro
++
++INIT_XMM avx2
++ALIGN 32
++cglobal msac_decode_symbol_adapt4, 3, 6, 6, s, cdf, ns
++    movd           m2, [sq+msac.rng]
++    lea           rax, [msac_min_prob-16]
++    movq           m0, [cdfq]
++    add           nsd, nsd
++    movq           m3, [sq+msac.dif]
++    movifnidn      t0, sq
++    mov           ecx, [sq+msac.update_cdf]
++    vpbroadcastw   m2, m2
++    pand           m4, m2, [pw_0xff00]
++    por            m1, m0, [pw_127]
++    psrlw          m4, 2
++    psubusw        m1, [rax+nsq*8]
++    pmulhuw        m1, m4
++    pshufb         m3, [pb_dif_bcast]
++    psllw          m5, m1, 3          ; V = [v0..v3, 0, ...]
++    vpalignr       m4, m5, m2, 14     ; U = [rng, v0..v3, 0, ...]
++    psubw          m4, m5             ; D = U - V = [d0..d3, v3, 0, ...]
++    pmaxuw         m1, m5, m3
++    pcmpeqw        m1, m3             ; c >= v
++    pmovmskb      r5d, m1
++    tzcnt         r5d, r5d            ; 2 * val (0, 2, 4, 6, 8)
++    test          ecx, ecx
++    jz .renorm
++    movzx         eax, word [cdfq+nsq]
++    pcmpeqw        m2, m2
++    mov           r4d, eax
++    shr            al, 4              ; idx
++    cmp           r4b, 32
++    lea           ecx, [rax*3+18]
++    adc           r4d, 0              ; count + (count < 32)
++    rol           eax, cl
++    and           eax, 7              ; rate
++    cmp           nsd, 3*2
++    sbb           eax, -3             ; rate + (n_symbols > 2) + 2
++    movd           m3, eax
++    pavgw          m2, m1
++    psrlw          m1, m3             ; clobbers m1, leaves m4 (D) & m5 (V) intact
++    psubw          m2, m0
++    psubw          m0, m1
++    psrlw          m2, m3
++    paddw          m0, m2
++    movq       [cdfq], m0
++    mov    [cdfq+nsq], r4w
++.renorm:
++    movq           r2, m4             ; D_lo = [d3:d2:d1:d0]
++    movq           r1, m5             ; V_lo = [v3:v2:v1:v0]
++    lea           ecx, [r5*8]         ; 16 * val (mod 64: 0, 16, 32, 48, 0)
++    mov            r4, r1
++    shr            r4, 48             ; D_hi_lo16 = v3 (d4)
++    xor           eax, eax            ; V_hi = 0 (v4)
++    cmp           r5d, 8
++    cmovae         r2, r4
++    cmovae         r1, rax
++    mov            r4, [t0+msac.dif]
++    shrx           r2, r2, rcx        ; low16 = new_rng
++    shrx           r1, r1, rcx        ; low16 = v
++    mov           eax, r5d
++    movzx         r2d, r2w            ; new_rng
++    shl            r1, 48             ; v << 48
++    not            r4
++    xor           ecx, ecx
++    lzcnt          cx, r2w            ; d = clz16(new_rng)
++    add            r4, r1             ; ~dif
++    mov           r1d, [t0+msac.cnt]
++    shr           eax, 1              ; val
++.renorm3:
++    shlx          r2d, r2d, ecx
++    shlx           r4, r4, rcx
++    mov [t0+msac.rng], r2d
++    not            r4
++    sub           r1d, ecx
++    jae .end
++.refill:
++    REFILL_BMI2    r1, r2
++.renorm2:
++    mov           r1d, [t0+msac.cnt]
++    xor           ecx, ecx
++    lzcnt          cx, r2w
++    jmp .renorm3
++
++ALIGN 32
++cglobal msac_decode_symbol_adapt8, 3, 6, 6, s, cdf, ns
++    movd           m2, [sq+msac.rng]
++    lea           rax, [msac_min_prob-16]
++    mova           m0, [cdfq]
++    add           nsd, nsd
++    movq           m3, [sq+msac.dif]
++    movifnidn      t0, sq
++    mov           ecx, [sq+msac.update_cdf]
++    vpbroadcastw   m2, m2
++    pand           m4, m2, [pw_0xff00]
++    por            m1, m0, [pw_127]
++    psrlw          m4, 2
++    psubusw        m1, [rax+nsq*8]
++    pmulhuw        m1, m4
++    pshufb         m3, [pb_dif_bcast]
++    psllw          m5, m1, 3          ; V = [v0..v6, 0]
++    vpalignr       m4, m5, m2, 14     ; U = [rng, v0..v6]
++    pmaxuw         m1, m5, m3
++    psubw          m4, m5             ; D = U - V (preserved across update_cdf!)
++    pcmpeqw        m1, m3             ; c >= v
++    pmovmskb      r5d, m1
++    tzcnt         r5d, r5d            ; 2 * val (0..14)
++    test          ecx, ecx
++    jz .renorm
++    movzx         eax, word [cdfq+nsq]
++    pcmpeqw        m2, m2
++    mov           r4d, eax
++    shr            al, 4
++    cmp           r4b, 32
++    lea           ecx, [rax*3+18]
++    adc           r4d, 0
++    rol           eax, cl
++    and           eax, 7
++    cmp           nsd, 3*2
++    sbb           eax, -3
++    movd           m3, eax
++    pavgw          m2, m1
++    psrlw          m1, m3             ; clobbers m1, leaves m4 (D) & m5 (V) untouched
++    psubw          m2, m0
++    psubw          m0, m1
++    psrlw          m2, m3
++    paddw          m0, m2
++    mova       [cdfq], m0
++    mov    [cdfq+nsq], r4w
++.renorm:
++    lea            r2, [pb_shuf_w]
++    movd           m3, [r2+r5*2]
++    mov           eax, r5d
++    pshufb         m4, m3             ; dword 0 = zero-ext new_rng
++    pshufb         m5, m3             ; dword 0 = zero-ext v
++    mov            r4, [t0+msac.dif]
++    movd          r2d, m4             ; new_rng
++    movd          r1d, m5             ; v (zero-ext 64-bit)
++    not            r4
++    shl            r1, 48
++    xor           ecx, ecx
++    lzcnt          cx, r2w
++    add            r4, r1             ; ~dif
++    mov           r1d, [t0+msac.cnt]
++    shr           eax, 1
++    shlx          r2d, r2d, ecx
++    shlx           r4, r4, rcx
++    mov [t0+msac.rng], r2d
++    not            r4
++    sub           r1d, ecx
++    jb m(msac_decode_symbol_adapt4).refill
++    mov [t0+msac.cnt], r1d
++    mov [t0+msac.dif], r4
++    RET
++
++cglobal msac_decode_bool_adapt, 2, 6, 0, s, cdf
++    movzx         eax, word [cdfq]
++    mov           r2d, [sq+msac.rng]
++    mov            r4, [sq+msac.dif]
++    mov           r3d, r2d
++    shr           r3d, 8
++    shr           eax, 7
++    imul          eax, r3d
++    shr           r3d, 1
++    mov            r5, r4
++    add           eax, r3d
++    and           eax, ~7             ; v
++    mov           r3d, eax
++    shl           rax, 48             ; vw
++    sub           r2d, r3d            ; r - v
++    sub            r4, rax            ; dif - vw
++    setb           al
++    cmovb         r2d, r3d
++    movifnidn      t0, sq
++    mov           ecx, [sq+msac.update_cdf]
++    cmovb          r4, r5
++    not            r4
++    test          ecx, ecx
++    jz m(msac_decode_symbol_adapt4).renorm2
++    movzx         r5d, word [cdfq+2]
++    mov           ecx, r5d
++    cmp            cl, 32
++    adc           ecx, 0
++    mov      [cdfq+2], cx             ; count + (count < 32)
++    shr           r5b, 4              ; idx
++    lea           ecx, [r5*3+18]
++    rol           r5d, cl
++    and           r5d, 7
++    lea           ecx, [r5+2]         ; rate
++    movzx         r5d, word [cdfq]    ; cdf[0] in [0..32768]
++    imul          eax, -32769         ; bit ? -32769 : 0
++    add           eax, r5d            ; bit ? (cdf[0] - 32769) < 0 : cdf[0] >= 0
++    sarx          eax, eax, ecx       ; bit ? ((cdf[0] - 32769) >> rate) < 0 : >= 0
++    sub           r5d, eax
++    shr           eax, 31             ; recover bit (0 or 1)
++    sub           r5d, eax            ; cdf[0] -= bit
++    mov        [cdfq], r5w
++    jmp m(msac_decode_symbol_adapt4).renorm2
++
+ INIT_YMM avx2
+ cglobal msac_decode_unary_bypass6, 2, 7, 5, s, n
+     vpbroadcastd   m0, [sq+msac.rng]
+diff --git a/src/x86/msac.h b/src/x86/msac.h
+index f16f92f6..f7220ddb 100644
+--- a/src/x86/msac.h
++++ b/src/x86/msac.h
+@@ -35,17 +35,36 @@ unsigned dav2d_msac_decode_symbol_adapt4_sse2(MsacContext *s, uint16_t *cdf,
+ unsigned dav2d_msac_decode_symbol_adapt8_sse2(MsacContext *s, uint16_t *cdf,
+                                               size_t n_symbols);
+ unsigned dav2d_msac_decode_bool_adapt_sse2(MsacContext *s, uint16_t *cdf);
++unsigned dav2d_msac_decode_symbol_adapt4_avx2(MsacContext *s, uint16_t *cdf,
++                                              size_t n_symbols);
++unsigned dav2d_msac_decode_symbol_adapt8_avx2(MsacContext *s, uint16_t *cdf,
++                                              size_t n_symbols);
++unsigned dav2d_msac_decode_bool_adapt_avx2(MsacContext *s, uint16_t *cdf);
+ unsigned dav2d_msac_decode_bool_bypass_sse2(MsacContext *s);
+ unsigned dav2d_msac_decode_bools_bypass_sse2(MsacContext *s, unsigned n_bits);
+ unsigned dav2d_msac_decode_unary_bypass6_avx2(MsacContext *s, unsigned max_bits);
+ unsigned dav2d_msac_decode_unary_bypass21_avx2(MsacContext *s);
+ unsigned dav2d_msac_decode_unary_bypass21_avx512icl(MsacContext *s);
+ 
++#if ARCH_X86_64
++extern unsigned (*dav2d_msac_decode_symbol_adapt4_fn)(MsacContext *s, uint16_t *cdf,
++                                                      size_t n_symbols);
++extern unsigned (*dav2d_msac_decode_symbol_adapt8_fn)(MsacContext *s, uint16_t *cdf,
++                                                      size_t n_symbols);
++extern unsigned (*dav2d_msac_decode_bool_adapt_fn)(MsacContext *s, uint16_t *cdf);
++
++#define dav2d_msac_decode_symbol_adapt4 dav2d_msac_decode_symbol_adapt4_fn
++#define dav2d_msac_decode_symbol_adapt8 dav2d_msac_decode_symbol_adapt8_fn
++#define dav2d_msac_decode_bool_adapt    dav2d_msac_decode_bool_adapt_fn
++#define dav2d_msac_decode_bool_bypass   dav2d_msac_decode_bool_bypass_inline
++#define dav2d_msac_decode_bools_bypass  dav2d_msac_decode_bools_bypass_sse2
++#else
+ #define dav2d_msac_decode_symbol_adapt4 dav2d_msac_decode_symbol_adapt4_sse2
+ #define dav2d_msac_decode_symbol_adapt8 dav2d_msac_decode_symbol_adapt8_sse2
+ #define dav2d_msac_decode_bool_adapt    dav2d_msac_decode_bool_adapt_sse2
+ #define dav2d_msac_decode_bool_bypass   dav2d_msac_decode_bool_bypass_sse2
+ #define dav2d_msac_decode_bools_bypass  dav2d_msac_decode_bools_bypass_sse2
++#endif
+ 
+ #define dav2d_msac_decode_unary_bypass6(s, n) ((s)->unary_bypass6(s, n))
+ #define dav2d_msac_decode_unary_bypass21(s) ((s)->unary_bypass21(s))
+@@ -53,6 +72,20 @@ unsigned dav2d_msac_decode_unary_bypass21_avx512icl(MsacContext *s);
+ static ALWAYS_INLINE void msac_dsp_init_x86(MsacContext *const s) {
+     const unsigned flags = dav2d_get_cpu_flags();
+ 
++#if ARCH_X86_64
++    if (flags & DAV2D_X86_CPU_FLAG_AVX2) {
++        if (dav2d_msac_decode_symbol_adapt4_fn != dav2d_msac_decode_symbol_adapt4_avx2) {
++            dav2d_msac_decode_symbol_adapt4_fn = dav2d_msac_decode_symbol_adapt4_avx2;
++            dav2d_msac_decode_symbol_adapt8_fn = dav2d_msac_decode_symbol_adapt8_avx2;
++            dav2d_msac_decode_bool_adapt_fn    = dav2d_msac_decode_bool_adapt_avx2;
++        }
++    } else if (dav2d_msac_decode_symbol_adapt4_fn != dav2d_msac_decode_symbol_adapt4_sse2) {
++        dav2d_msac_decode_symbol_adapt4_fn = dav2d_msac_decode_symbol_adapt4_sse2;
++        dav2d_msac_decode_symbol_adapt8_fn = dav2d_msac_decode_symbol_adapt8_sse2;
++        dav2d_msac_decode_bool_adapt_fn    = dav2d_msac_decode_bool_adapt_sse2;
++    }
++#endif
++
+     if (!(flags & DAV2D_X86_CPU_FLAG_AVX2)) return;
+ 
+     s->unary_bypass6  = dav2d_msac_decode_unary_bypass6_avx2;
+diff --git a/tests/checkasm/msac.c b/tests/checkasm/msac.c
+index bbef32f0..d4ec26cf 100644
+--- a/tests/checkasm/msac.c
++++ b/tests/checkasm/msac.c
+@@ -113,7 +113,7 @@ static void msac_dump(unsigned c_res, unsigned a_res,
+                    "msac_decode_symbol_adapt%d", n))                       \
+     {                                                                      \
+         for (int cdf_update = 0; cdf_update <= 1; cdf_update++) {          \
+-            for (int ns = 1; ns < n; ns++) {                               \
++            for (int ns = 1; ns <= (n == 4 ? 4 : n - 1); ns++) {           \
+                 dav2d_msac_init(&s_c, buf, BUF_SIZE, !cdf_update);         \
+                 s_a = s_c;                                                 \
+                 randomize_cdf(cdf[0], ns);                                 \
+@@ -335,6 +335,9 @@ void checkasm_check_msac(void) {
+         c.decode_bools_bypass   = dav2d_msac_decode_bools_bypass_sse2;
+     }
+     if (dav2d_get_cpu_flags() & DAV2D_X86_CPU_FLAG_AVX2) {
++        c.decode_symbol_adapt4  = dav2d_msac_decode_symbol_adapt4_avx2;
++        c.decode_symbol_adapt8  = dav2d_msac_decode_symbol_adapt8_avx2;
++        c.decode_bool_adapt     = dav2d_msac_decode_bool_adapt_avx2;
+         c.decode_unary_bypass6  = dav2d_msac_decode_unary_bypass6_avx2;
+         c.decode_unary_bypass21 = dav2d_msac_decode_unary_bypass21_avx2;
+     }
