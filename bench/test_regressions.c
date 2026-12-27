@@ -1372,6 +1372,281 @@ static int test_issue23_lazy_32t_threading(void)
     return 0;
 }
 
+/* ---------- Issue #24 (I-093): MOV/MP4 lazy virtual index + cached next_dts_us parity ---------- */
+static uint64_t i093_fnv64_u64(uint64_t h, uint64_t v)
+{
+    for (int i = 0; i < 8; i++) {
+        h ^= (v >> (i * 8)) & 0xffU;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static int i093_write_test_mp4(const char *path, int mode)
+{
+    /* mode 0: CFR video (2400 frames, B-frame ctts, no elst via use_editlist=0) + 1875 audio
+     * mode 1: CFR video (2400 frames, B-frame ctts + elst) + 1875 audio with priming elst
+     * mode 2: VFR video (2000 frames, stts_count > 1, no ctts) */
+    AVFormatContext *ofmt = NULL;
+    AVDictionary *opts = NULL;
+    AVStream *vst, *ast = NULL;
+    AVPacket *pkt;
+    uint8_t vbuf[64], abuf[32];
+    int ret;
+
+    if ((ret = avformat_alloc_output_context2(&ofmt, NULL, "mp4", path)) < 0)
+        return ret;
+
+    vst = avformat_new_stream(ofmt, NULL);
+    if (!vst) { avformat_free_context(ofmt); return AVERROR(ENOMEM); }
+    vst->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
+    vst->codecpar->codec_id   = AV_CODEC_ID_H264;
+    vst->codecpar->width      = 16;
+    vst->codecpar->height     = 16;
+    vst->time_base            = (AVRational){ 1, 90000 };
+
+    if (mode != 2) {
+        ast = avformat_new_stream(ofmt, NULL);
+        if (!ast) { avformat_free_context(ofmt); return AVERROR(ENOMEM); }
+        ast->codecpar->codec_type  = AVMEDIA_TYPE_AUDIO;
+        ast->codecpar->codec_id    = AV_CODEC_ID_AAC;
+        ast->codecpar->sample_rate = 48000;
+        ast->codecpar->ch_layout   = (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
+        ast->time_base             = (AVRational){ 1, 48000 };
+    }
+
+    if ((ret = avio_open(&ofmt->pb, path, AVIO_FLAG_WRITE)) < 0) {
+        avformat_free_context(ofmt);
+        return ret;
+    }
+
+    if (mode == 0)
+        av_dict_set(&opts, "use_editlist", "0", 0);
+    else if (mode == 1)
+        av_dict_set(&opts, "use_editlist", "1", 0);
+
+    ret = avformat_write_header(ofmt, &opts);
+    av_dict_free(&opts);
+    if (ret < 0) {
+        avio_closep(&ofmt->pb);
+        avformat_free_context(ofmt);
+        return ret;
+    }
+
+    pkt = av_packet_alloc();
+    if (!pkt) {
+        avio_closep(&ofmt->pb);
+        avformat_free_context(ofmt);
+        return AVERROR(ENOMEM);
+    }
+
+    if (mode == 2) {
+        static const int durs[3] = { 1500, 3000, 2250 };
+        int64_t ts = 0;
+        for (int f = 0; f < 2000 && ret >= 0; f++) {
+            int d = durs[f % 3];
+            int sz = 24 + (f & 31);
+            for (int k = 0; k < sz; k++)
+                vbuf[k] = (uint8_t)((f * 13 + k * 7) & 0xff);
+            av_packet_unref(pkt);
+            pkt->stream_index = 0;
+            pkt->data         = vbuf;
+            pkt->size         = sz;
+            pkt->pts          = ts;
+            pkt->dts          = ts;
+            pkt->duration     = d;
+            pkt->flags        = (f % 60 == 0) ? AV_PKT_FLAG_KEY : 0;
+            ret = av_interleaved_write_frame(ofmt, pkt);
+            ts += d;
+        }
+    } else {
+        /* 2400 video frames @ 60fps (dur=1500 in 90kHz) with I-P-B-B reorder (ctts) */
+        static const int ctts_pat[4] = { 3000, 4500, 1500, 3000 };
+        int af = 0;
+        int64_t a_start = (mode == 1) ? -1024 : 0;
+        for (int f = 0; f < 2400 && ret >= 0; f++) {
+            int sz = 28 + (f & 31);
+            int64_t vdts = (int64_t)f * 1500 - 3000;
+            int64_t vpts = vdts + ctts_pat[f & 3];
+            for (int k = 0; k < sz; k++)
+                vbuf[k] = (uint8_t)((f * 17 + k * 5) & 0xff);
+            av_packet_unref(pkt);
+            pkt->stream_index = 0;
+            pkt->data         = vbuf;
+            pkt->size         = sz;
+            pkt->dts          = (mode == 0) ? (int64_t)f * 1500 : vdts;
+            pkt->pts          = (mode == 0) ? (int64_t)f * 1500 + ctts_pat[f & 3] : vpts;
+            pkt->duration     = 1500;
+            pkt->flags        = (f % 60 == 0) ? AV_PKT_FLAG_KEY : 0;
+            ret = av_interleaved_write_frame(ofmt, pkt);
+
+            while (ret >= 0 && af < 1875 && (int64_t)af * 1024 * 90000LL <= (int64_t)(f + 1) * 1500 * 48000LL) {
+                int asz = 16 + (af & 15);
+                for (int k = 0; k < asz; k++)
+                    abuf[k] = (uint8_t)((af * 11 + k * 3) & 0xff);
+                av_packet_unref(pkt);
+                pkt->stream_index = 1;
+                pkt->data         = abuf;
+                pkt->size         = asz;
+                pkt->pts          = a_start + (int64_t)af * 1024;
+                pkt->dts          = pkt->pts;
+                pkt->duration     = 1024;
+                pkt->flags        = AV_PKT_FLAG_KEY;
+                ret = av_interleaved_write_frame(ofmt, pkt);
+                af++;
+            }
+        }
+    }
+
+    av_packet_free(&pkt);
+    if (ret >= 0)
+        ret = av_write_trailer(ofmt);
+    avio_closep(&ofmt->pb);
+    avformat_free_context(ofmt);
+    return ret;
+}
+
+static int i093_hash_and_seek_run(const char *path, int materialize_at, int seek_indiv,
+                                  uint64_t *out_stream_hash, uint64_t *out_seek_hash,
+                                  int *out_pkt_count)
+{
+    AVFormatContext *fmt = NULL;
+    AVDictionary *opts = NULL;
+    AVPacket *pkt = av_packet_alloc();
+    uint64_t sh = 14695981039346656037ULL;
+    uint64_t kh = 14695981039346656037ULL;
+    int count = 0;
+
+    if (!pkt) return -1;
+    if (!seek_indiv)
+        av_dict_set(&opts, "seek_streams_individually", "0", 0);
+    if (avformat_open_input(&fmt, path, NULL, &opts) < 0) {
+        av_dict_free(&opts);
+        av_packet_free(&pkt);
+        return -1;
+    }
+    av_dict_free(&opts);
+
+    /* Hash open-time stream metadata & virtual/materialized counts */
+    for (unsigned int i = 0; i < fmt->nb_streams; i++) {
+        AVStream *st = fmt->streams[i];
+        int cnt = avformat_index_get_entries_count(st);
+        sh = i093_fnv64_u64(sh, (uint64_t)cnt);
+        sh = i093_fnv64_u64(sh, (uint64_t)st->start_time);
+        sh = i093_fnv64_u64(sh, (uint64_t)st->duration);
+        sh = i093_fnv64_u64(sh, (uint64_t)st->codecpar->bit_rate);
+        sh = i093_fnv64_u64(sh, (uint64_t)st->r_frame_rate.num);
+        sh = i093_fnv64_u64(sh, (uint64_t)st->r_frame_rate.den);
+        if (materialize_at == 0) {
+            const AVIndexEntry *e0 = avformat_index_get_entry(st, 0);
+            if (!e0) { avformat_close_input(&fmt); av_packet_free(&pkt); return -2; }
+        }
+    }
+
+    while (av_read_frame(fmt, pkt) >= 0) {
+        sh = i093_fnv64_u64(sh, (uint64_t)pkt->stream_index);
+        sh = i093_fnv64_u64(sh, (uint64_t)pkt->pts);
+        sh = i093_fnv64_u64(sh, (uint64_t)pkt->dts);
+        sh = i093_fnv64_u64(sh, (uint64_t)pkt->duration);
+        sh = i093_fnv64_u64(sh, (uint64_t)pkt->pos);
+        sh = i093_fnv64_u64(sh, (uint64_t)pkt->flags);
+        sh = i093_fnv64_u64(sh, (uint64_t)pkt->size);
+        sh = gif_reg_fnv64(sh, pkt->data, (size_t)pkt->size);
+        av_packet_unref(pkt);
+        count++;
+        if (materialize_at > 0 && count == materialize_at) {
+            for (unsigned int i = 0; i < fmt->nb_streams; i++) {
+                int cnt = avformat_index_get_entries_count(fmt->streams[i]);
+                if (cnt > 0 && !avformat_index_get_entry(fmt->streams[i], cnt / 2)) {
+                    avformat_close_input(&fmt);
+                    av_packet_free(&pkt);
+                    return -3;
+                }
+            }
+        }
+    }
+
+    /* Probe 12 seek targets (pre-start, exact KF, mid-GOP, near-end, post-end; backward, forward, any) */
+    static const int64_t targets[6] = { -10000, 0, 123456, 1800000, 3550000, 999999999LL };
+    static const int sflags[3] = { AVSEEK_FLAG_BACKWARD, 0, AVSEEK_FLAG_ANY | AVSEEK_FLAG_BACKWARD };
+    for (int t = 0; t < 6; t++) {
+        for (int fi = 0; fi < 3; fi++) {
+            int sr = av_seek_frame(fmt, 0, targets[t], sflags[fi]);
+            kh = i093_fnv64_u64(kh, (uint64_t)(sr >= 0 ? 1 : 0));
+            if (sr >= 0) {
+                for (int p = 0; p < 4 && av_read_frame(fmt, pkt) >= 0; p++) {
+                    kh = i093_fnv64_u64(kh, (uint64_t)pkt->stream_index);
+                    kh = i093_fnv64_u64(kh, (uint64_t)pkt->pts);
+                    kh = i093_fnv64_u64(kh, (uint64_t)pkt->dts);
+                    kh = i093_fnv64_u64(kh, (uint64_t)pkt->pos);
+                    kh = i093_fnv64_u64(kh, (uint64_t)pkt->flags);
+                    kh = i093_fnv64_u64(kh, (uint64_t)pkt->size);
+                    av_packet_unref(pkt);
+                }
+            }
+        }
+    }
+
+    avformat_close_input(&fmt);
+    av_packet_free(&pkt);
+    *out_stream_hash = sh;
+    *out_seek_hash   = kh;
+    *out_pkt_count   = count;
+    return 0;
+}
+
+static int test_issue24_mov_virtual_index(void)
+{
+    static const char *names[3] = {
+        "deckard_reg_i093_noelst.mp4",
+        "deckard_reg_i093_elst.mp4",
+        "deckard_reg_i093_vfr.mp4"
+    };
+    int total_pkts = 0;
+
+    for (int mode = 0; mode < 3; mode++) {
+        char path[512];
+        uint64_t sh_vi = 0, kh_vi = 0, sh_mat = 0, kh_mat = 0, sh_mid = 0, kh_mid = 0;
+        uint64_t sh_nsi = 0, kh_nsi = 0, sh_nsi_m = 0, kh_nsi_m = 0;
+        int n_vi = 0, n_mat = 0, n_mid = 0, n_nsi = 0, n_nsi_m = 0;
+
+        make_tmp_path(path, sizeof(path), names[mode]);
+        if (i093_write_test_mp4(path, mode) < 0) {
+            remove(path);
+            fprintf(stderr, "FAIL #24: write mode %d failed\n", mode);
+            return 1;
+        }
+
+        if (i093_hash_and_seek_run(path, -1,  1, &sh_vi,    &kh_vi,    &n_vi)    < 0 ||
+            i093_hash_and_seek_run(path,  0,  1, &sh_mat,   &kh_mat,   &n_mat)   < 0 ||
+            i093_hash_and_seek_run(path, 350, 1, &sh_mid,   &kh_mid,   &n_mid)   < 0 ||
+            i093_hash_and_seek_run(path, -1,  0, &sh_nsi,   &kh_nsi,   &n_nsi)   < 0 ||
+            i093_hash_and_seek_run(path,  0,  0, &sh_nsi_m, &kh_nsi_m, &n_nsi_m) < 0) {
+            remove(path);
+            fprintf(stderr, "FAIL #24: run mode %d error\n", mode);
+            return 1;
+        }
+        remove(path);
+
+        if (n_vi < 2000 || n_vi != n_mat || n_vi != n_mid ||
+            sh_vi != sh_mat || sh_vi != sh_mid ||
+            kh_vi != kh_mat || kh_vi != kh_mid ||
+            sh_nsi != sh_nsi_m || kh_nsi != kh_nsi_m) {
+            fprintf(stderr, "FAIL #24 mode %d: n=%d/%d/%d sh=%llx/%llx/%llx kh=%llx/%llx/%llx nsi=%llx/%llx\n",
+                    mode, n_vi, n_mat, n_mid,
+                    (unsigned long long)sh_vi, (unsigned long long)sh_mat, (unsigned long long)sh_mid,
+                    (unsigned long long)kh_vi, (unsigned long long)kh_mat, (unsigned long long)kh_mid,
+                    (unsigned long long)kh_nsi, (unsigned long long)kh_nsi_m);
+            return 1;
+        }
+        total_pkts += n_vi;
+    }
+
+    printf("PASS #24 (I-093: MOV lazy virtual index + cached next_dts_us bit-exact across no-elst/elst/VFR, %d pkts + mid-stream materialization + 18 seeks)\n",
+           total_pkts);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -1388,10 +1663,11 @@ int main(void)
     fails += test_issue21_prores_alpha_parity();
     fails += test_issue22_gif_battle_regressions();
     fails += test_issue23_lazy_32t_threading();
+    fails += test_issue24_mov_virtual_index();
     if (fails) {
         fprintf(stderr, "=== REGRESSION SUITE FAILED (%d failures) ===\n", fails);
         return 1;
     }
-    printf("=== ALL REGRESSION TESTS PASSED (12/12) ===\n");
+    printf("=== ALL REGRESSION TESTS PASSED (13/13) ===\n");
     return 0;
 }

@@ -250,19 +250,24 @@ void ff_configure_buffers_for_index(AVFormatContext *s, int64_t time_tolerance)
 
 int av_index_search_timestamp(AVStream *st, int64_t wanted_timestamp, int flags)
 {
-    const FFStream *const sti = ffstream(st);
+    FFStream *const sti = ffstream(st);
+    if (!sti->nb_index_entries && sti->materialize_index)
+        sti->materialize_index(st);
     return ff_index_search_timestamp(sti->index_entries, sti->nb_index_entries,
                                      wanted_timestamp, flags);
 }
 
 int avformat_index_get_entries_count(const AVStream *st)
 {
-    return cffstream(st)->nb_index_entries;
+    const FFStream *const sti = cffstream(st);
+    return sti->nb_index_entries ? sti->nb_index_entries : sti->nb_virtual_index_entries;
 }
 
 const AVIndexEntry *avformat_index_get_entry(AVStream *st, int idx)
 {
-    const FFStream *const sti = ffstream(st);
+    FFStream *const sti = ffstream(st);
+    if (!sti->nb_index_entries && sti->materialize_index)
+        sti->materialize_index(st);
     if (idx < 0 || idx >= sti->nb_index_entries)
         return NULL;
 
@@ -273,10 +278,13 @@ const AVIndexEntry *avformat_index_get_entry_from_timestamp(AVStream *st,
                                                             int64_t wanted_timestamp,
                                                             int flags)
 {
-    const FFStream *const sti = ffstream(st);
-    int idx = ff_index_search_timestamp(sti->index_entries,
-                                        sti->nb_index_entries,
-                                        wanted_timestamp, flags);
+    FFStream *const sti = ffstream(st);
+    int idx;
+    if (!sti->nb_index_entries && sti->materialize_index)
+        sti->materialize_index(st);
+    idx = ff_index_search_timestamp(sti->index_entries,
+                                    sti->nb_index_entries,
+                                    wanted_timestamp, flags);
 
     if (idx < 0)
         return NULL;

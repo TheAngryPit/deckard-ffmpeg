@@ -291,6 +291,59 @@ typedef struct MOVStreamContext {
 
     struct IAMFDemuxContext *iamf;
     int iamf_stream_offset;
+
+    /* Cached next_dts_us for mov_find_next_sample (eliminates redundant av_rescale) */
+    int     cached_dts_sample;
+    int64_t cached_dts_raw;
+    int64_t cached_dts_us;
+
+    /* Pre-scanned atom invariants (zero extra passes during atom read) */
+    uint32_t max_sample_size;
+    uint64_t stsz_data_size;
+    int64_t  max_chunk_offset;
+    int      stss_is_strictly_ascending;
+    int      stts_has_zero_count;
+    int      stts_has_zero_dur;
+    int64_t  stts_total_samples;
+    int32_t  ctts_min_offset;
+    int32_t  ctts_max_offset;
+    int64_t  ctts_total_samples;
+    int      ctts_is_flat;
+
+    /* Lazy / virtual sample index (avoids O(N) AVIndexEntry + tts_data materialization on open) */
+    struct MOVContext *mov_ctx;
+    int      virtual_index;
+    int      vi_nb_entries;
+    int      vi_key_off;
+    int      vi_has_editlist;
+    int64_t  vi_base_dts;
+    int64_t  vi_dts_offset;
+    int      vi_head_limit;
+    uint64_t vi_head_discard_mask;
+    int      vi_tail_start;
+    uint64_t vi_tail_discard_mask;
+
+    /* O(1) sequential virtual cursor */
+    int          vi_cur_sample;
+    int64_t      vi_cur_pos;
+    int64_t      vi_cur_raw_dts;
+    unsigned int vi_cur_chunk;
+    unsigned int vi_cur_in_chunk;
+    unsigned int vi_cur_stsc;
+    unsigned int vi_cur_stts_idx;
+    unsigned int vi_cur_stts_rem;
+    unsigned int vi_cur_ctts_idx;
+    unsigned int vi_cur_ctts_rem;
+    unsigned int vi_cur_stss_idx;
+    unsigned int vi_cur_distance;
+    unsigned int vi_cur_dur;
+    int          vi_cur_ctts_off;
+    AVIndexEntry vi_entry;
+
+    /* Lazy prefix sums for O(log N) random seek (allocated on first seek only) */
+    uint32_t *vi_stts_prefix_sample;
+    int64_t  *vi_stts_prefix_dts;
+    uint32_t *vi_ctts_prefix_sample;
 } MOVStreamContext;
 
 typedef struct HEIFItemRef {

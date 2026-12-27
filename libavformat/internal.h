@@ -198,6 +198,14 @@ typedef struct FFStream {
     int nb_index_entries;
     unsigned int index_entries_allocated_size;
 
+    /**
+     * Lazy/virtual index support: when nb_index_entries == 0 and
+     * materialize_index is set, nb_virtual_index_entries reports the logical
+     * entry count and materialize_index populates index_entries on demand.
+     */
+    int nb_virtual_index_entries;
+    int (*materialize_index)(AVStream *st);
+
     int64_t interleaver_chunk_size;
     int64_t interleaver_chunk_duration;
 
