@@ -569,7 +569,7 @@ jobs:
             fi
           done
           for gname in harvesters.gif hibiscus.regular.gif gifplayer-muybridge.gif hippopotamus.interlaced.truncated.gif animated-red-blue.gif; do
-            curl -fsSL -o "/tmp/asan_$gname" "https://raw.githubusercontent.com/google/wuffs/main/test/data/$gname"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "/tmp/asan_$gname" "https://raw.githubusercontent.com/google/wuffs/main/test/data/$gname"
             for th in 1 4; do
               if ! ASAN_OPTIONS="halt_on_error=1:detect_leaks=1" UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
                    ./build-asan/ffmpeg -v error -threads $th -i "/tmp/asan_$gname" -c:v rawvideo -f null - >> /tmp/asan_gif.log 2>&1; then
@@ -579,9 +579,9 @@ jobs:
               fi
             done
           done
-          curl -fsSL --retry 3 -o /tmp/asan_inside.m4a "https://fate-suite.ffmpeg.org/lossless-audio/inside.m4a"
-          curl -fsSL --retry 3 -o /tmp/asan_divert24.wav "https://fate-suite.ffmpeg.org/audio-reference/divertimenti_2ch_96kHz_s24.wav"
-          curl -fsSL --retry 3 -o /tmp/asan_dnxhr12.mov "https://fate-suite.ffmpeg.org/dnxhd/dnxhr_cid1271_12bit.mov"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/asan_inside.m4a "https://fate-suite.ffmpeg.org/lossless-audio/inside.m4a"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/asan_divert24.wav "https://fate-suite.ffmpeg.org/audio-reference/divertimenti_2ch_96kHz_s24.wav"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/asan_dnxhr12.mov "https://fate-suite.ffmpeg.org/dnxhd/dnxhr_cid1271_12bit.mov"
           ASAN_OPTIONS="halt_on_error=1:detect_leaks=1" UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
             ./build-asan/ffmpeg -v error -y -i /tmp/asan_divert24.wav -c:a flac -compression_level 8 /tmp/asan_24.flac
           ASAN_OPTIONS="halt_on_error=1:detect_leaks=1" UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \

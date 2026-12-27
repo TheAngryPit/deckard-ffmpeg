@@ -395,6 +395,24 @@ void ff_vvc_pred_pdpc_h_16_avx2(uint8_t *src, const uint8_t *top, int w, int h, 
 
 /* pred_planar is one pointer taking a runtime width, so dispatch here. */
 #define PLANAR_DISPATCH(bpc, pixtype, opt)                                     \
+static av_noinline av_cold void vvc_pred_planar_narrow_##bpc(                  \
+    uint8_t *_src, const uint8_t *_top, const uint8_t *_left,                  \
+    const int w, const int h, const ptrdiff_t stride)                          \
+{                                                                              \
+    pixtype *src        = (pixtype *)_src;                                     \
+    const pixtype *top  = (const pixtype *)_top;                               \
+    const pixtype *left = (const pixtype *)_left;                              \
+    const int logw  = av_log2(w);                                              \
+    const int logh  = av_log2(h);                                              \
+    const int size  = w * h;                                                   \
+    const int shift = logw + logh + 1;                                         \
+    for (int y = 0; y < h; y++)                                                \
+        for (int x = 0; x < w; x++) {                                          \
+            const int pv = ((h - 1 - y) * top[x]  + (y + 1) * left[h]) << logw;\
+            const int ph = ((w - 1 - x) * left[y] + (x + 1) * top[w])  << logh;\
+            src[y * stride + x] = (pv + ph + size) >> shift;                   \
+        }                                                                      \
+}                                                                              \
 static void vvc_pred_planar_##bpc##_##opt(uint8_t *_src, const uint8_t *_top,  \
     const uint8_t *_left, const int w, const int h, const ptrdiff_t stride)    \
 {                                                                              \
@@ -407,19 +425,7 @@ static void vvc_pred_planar_##bpc##_##opt(uint8_t *_src, const uint8_t *_top,  \
         ff_vvc_pred_planar_w64_##bpc##_##opt,                                  \
     };                                                                         \
     if (w < 4) {                                                               \
-        pixtype *src        = (pixtype *)_src;                                 \
-        const pixtype *top  = (const pixtype *)_top;                           \
-        const pixtype *left = (const pixtype *)_left;                          \
-        const int logw  = av_log2(w);                                          \
-        const int logh  = av_log2(h);                                          \
-        const int size  = w * h;                                               \
-        const int shift = logw + logh + 1;                                     \
-        for (int y = 0; y < h; y++)                                            \
-            for (int x = 0; x < w; x++) {                                      \
-                const int pv = ((h - 1 - y) * top[x]  + (y + 1) * left[h]) << logw; \
-                const int ph = ((w - 1 - x) * left[y] + (x + 1) * top[w])  << logh; \
-                src[y * stride + x] = (pv + ph + size) >> shift;               \
-            }                                                                  \
+        vvc_pred_planar_narrow_##bpc(_src, _top, _left, w, h, stride);         \
         return;                                                                \
     }                                                                          \
     av_assert2(w >= 4 && w <= 64 && !(w & (w - 1)));                           \
