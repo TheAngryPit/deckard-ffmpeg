@@ -27,16 +27,16 @@ static void check_idet(int depth)
 {
     IDETDSPContext dsp;
 
-    LOCAL_ALIGNED_32(uint8_t, in0, [WIDTH]);
-    LOCAL_ALIGNED_32(uint8_t, in1, [WIDTH]);
-    LOCAL_ALIGNED_32(uint8_t, in2, [WIDTH]);
+    LOCAL_ALIGNED_32(uint8_t, in0, [WIDTH * 2]);
+    LOCAL_ALIGNED_32(uint8_t, in1, [WIDTH * 2]);
+    LOCAL_ALIGNED_32(uint8_t, in2, [WIDTH * 2]);
 
     declare_func(int, const uint8_t *a, const uint8_t *b,
                  const uint8_t *c, int w);
 
-    ff_idet_dsp_init(&dsp, depth > 8);
+    ff_idet_dsp_init(&dsp, depth);
 
-    for (int x = 0; x < WIDTH; x++) {
+    for (int x = 0; x < WIDTH * 2; x++) {
         in0[x] = rnd() & 0xFF;
         in1[x] = rnd() & 0xFF;
         in2[x] = rnd() & 0xFF;
@@ -44,8 +44,8 @@ static void check_idet(int depth)
 
     if (check_func(dsp.filter_line, "idet%d", depth)) {
         /* Ensure odd tail is handled correctly */
-        int res_ref = call_ref(in0, in1, in2, WIDTH - 8);
-        int res_new = call_new(in0, in1, in2, WIDTH - 8);
+        int res_ref = call_ref(in0, in1, in2, WIDTH - 7);
+        int res_new = call_new(in0, in1, in2, WIDTH - 7);
         if (res_ref != res_new) {
             fprintf(stderr, "idet%d: result mismatch: %u != %u\n",
                     depth, res_ref, res_new);

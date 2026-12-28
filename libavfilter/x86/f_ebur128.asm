@@ -127,7 +127,9 @@ cglobal ebur128_filter_channels, 7, 9, 14, dsp, samples, cache400, cache3000, su
     mov r7q, [dspq + DSP.y]
     mov r8q, [dspq + DSP.z]
 
-    ; handle odd channel count
+    ; handle zero/negative and odd channel count
+    test channelsd, channelsd
+    jle .ret
     test channelsd, 1
     jnz .tail
 
@@ -135,6 +137,7 @@ cglobal ebur128_filter_channels, 7, 9, 14, dsp, samples, cache400, cache3000, su
     filter_channels 2
     sub channelsd, 2
     jg .loop
+.ret:
     RET
 
 .tail:
@@ -145,8 +148,10 @@ cglobal ebur128_filter_channels, 7, 9, 14, dsp, samples, cache400, cache3000, su
     RET
 
 cglobal ebur128_find_peak_2ch, 4, 5, 3, ch_peaks, channels, samples, nb_samples
-    movddup m2, [abs_mask]
     movupd m0, [ch_peaksq]
+    test nb_samplesd, nb_samplesd
+    jle .end
+    movddup m2, [abs_mask]
 .loop:
     movupd m1, [samplesq]
     add samplesq, mmsize
@@ -155,6 +160,9 @@ cglobal ebur128_find_peak_2ch, 4, 5, 3, ch_peaks, channels, samples, nb_samples
     dec nb_samplesd
     jg .loop
     movupd [ch_peaksq], m0
+.end:
+    pxor m1, m1
+    maxpd m0, m1
     shufpd m1, m0, m0, 1
     maxpd m0, m1
     RET

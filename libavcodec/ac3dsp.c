@@ -373,6 +373,8 @@ void ff_ac3dsp_downmix(AC3DSPContext *c, float **samples, float **matrix,
 
 #if ARCH_X86 && HAVE_X86ASM
         ff_ac3dsp_set_downmix_x86(c);
+#elif ARCH_AARCH64
+        ff_ac3dsp_set_downmix_aarch64(c);
 #endif
     }
 

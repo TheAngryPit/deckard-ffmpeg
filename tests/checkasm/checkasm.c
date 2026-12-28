@@ -175,7 +175,7 @@ static const CheckasmTest tests[] = {
     #if CONFIG_LLAUDDSP
         { "llauddsp", checkasm_check_llauddsp },
     #endif
-    #if CONFIG_HUFFYUVDSP
+    #if CONFIG_LLVIDDSP
         { "llviddsp", checkasm_check_llviddsp },
     #endif
     #if CONFIG_LLVIDENCDSP
@@ -329,6 +329,12 @@ static const CheckasmTest tests[] = {
     #endif
     #if CONFIG_PP7_FILTER
         { "vf_pp7", checkasm_check_vf_pp7 },
+    #endif
+    #if CONFIG_PSNR_FILTER
+        { "vf_psnr", checkasm_check_vf_psnr },
+    #endif
+    #if CONFIG_SSIM_FILTER
+        { "vf_ssim", checkasm_check_vf_ssim },
     #endif
     #if CONFIG_THRESHOLD_FILTER
         { "vf_threshold", checkasm_check_vf_threshold },

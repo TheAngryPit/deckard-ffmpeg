@@ -52,7 +52,7 @@ jobs:
             --enable-demuxer=mov,matroska,avi,mpegts,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac,mxf \
             --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_d10,mxf_opatom \
             --enable-parser=h264,hevc,vvc,vp9,av1,av2,gif,webp,jpeg2000,aac,opus \
-            --enable-filter=scale,format,null,anull,gblur,blend,tblend,colorspace,tonemap,yadif,nlmeans,overlay,transpose
+            --enable-filter=scale,format,null,anull,gblur,blend,tblend,colorspace,tonemap,yadif,nlmeans,overlay,transpose,psnr,ssim,idet,blackdetect,hflip,threshold,lut3d,haldclut,ebur128,scdet,maskedclamp,sobel
       - name: Build FFmpeg & checkasm
         run: make -C build -j$(nproc) ffmpeg ffprobe tests/checkasm/checkasm
       - name: Static x86-64 NASM ISA & ABI Linter (I-029 — Zero EVEX/ICL/YMM/INIT_ZMM Violations)
@@ -159,6 +159,9 @@ jobs:
           VF_X86=$(./build/tests/checkasm/checkasm --test=vf_overlay --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_transpose --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_yadif --bench 2>&1)
           echo "$VF_X86"
           echo "::notice title=x86_64 libavfilter Pack (vf_overlay + vf_transpose + vf_yadif)::$(echo "$VF_X86" | grep -E '(overlay_row_|transpose_|yadif_14bit_)' | head -n 24 | tr '\n' ' ' || true)"
+          W13_X86=$(./build/tests/checkasm/checkasm --test=vorbisdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_psnr --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_ssim --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_idet --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_blackdetect --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_hflip --function='hflip_dword*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=fixed_dsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=float_dsp --function='(butterflies_float|vector_fmac_scalar|vector_fmul_window|scalarproduct_float)' --bench 2>&1; ./build/tests/checkasm/checkasm --test=lls --function='evaluate_lls_*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=aes --bench 2>&1)
+          echo "$W13_X86"
+          echo "::notice title=Wave 13 x86_64 AVX2/FMA3/AVX-512/AES-NI Pack::$(echo "$W13_X86" | grep -E '(vorbis_inverse_coupling_|psnr_sse_line_(8|16)bit_|ssim_4x4_line_|idet_filter_line_16bit_|blackdetect_(8|16)bit_|hflip_dword_|butterflies_fixed_|butterflies_float_|vector_fmul_window_|evaluate_lls_8_|aes_encrypt_128_)' | head -n 28 | tr '\n' ' ' || true)"
           # Zero-PGO identical-binary real 4K60 H.264 8-bit benchmark on Linux GCC (interleaved 5-run median, FULL 240-frame SHA-256)
           curl -fsSL -o /tmp/jf_4k_avc_40m.mp4 "https://repo.jellyfin.org/test-videos/SDR/AVC/Test%20Jellyfin%204K%20AVC%2040M.mp4"
           CPU_MODEL=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)
@@ -492,7 +495,7 @@ jobs:
               --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,dsf,iff,av2,ivf,gif,flac,aac,image2,mxf \
               --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_opatom \
               --enable-parser=gif,flac,av2 \
-              --enable-filter=scale,format,aformat,aresample,null,anull,v360,gblur,blend,tblend,overlay,transpose,yadif,colorspace,tonemap \
+              --enable-filter=scale,format,aformat,aresample,null,anull,v360,gblur,blend,tblend,overlay,transpose,yadif,colorspace,tonemap,psnr,ssim,idet,blackdetect,hflip,threshold,lut3d,haldclut,ebur128,scdet,maskedclamp,sobel \
               --extra-cflags="-fno-sanitize=alignment,shift-base -fno-sanitize-recover=all"
             make -j$(nproc) ffmpeg
           )
@@ -1049,7 +1052,7 @@ jobs:
             --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac,truehd,mlp,ac3,eac3,mxf \
             --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_opatom \
             --enable-parser=h264,hevc,vvc,vp9,av1,av2,gif,webp,jpeg2000,aac,flac,mlp,ac3 \
-            --enable-filter=scale,format,aformat,aresample,null,anull,nlmeans,fps,split,palettegen,paletteuse,colorspace,tonemap,gblur,blend,tblend,overlay,transpose,yadif
+            --enable-filter=scale,format,aformat,aresample,null,anull,nlmeans,fps,split,palettegen,paletteuse,colorspace,tonemap,gblur,blend,tblend,overlay,transpose,yadif,psnr,ssim,idet,blackdetect,hflip,threshold,lut3d,haldclut,ebur128,scdet,maskedclamp,sobel
       - name: Build FFmpeg & checkasm on ARM64
         run: |
           if ! make -C build -j$(sysctl -n hw.ncpu) ffmpeg ffprobe tests/checkasm/checkasm > build.log 2>&1; then
@@ -1134,6 +1137,9 @@ jobs:
           VF_ARM=$(./build/tests/checkasm/checkasm --test=vf_gblur --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_overlay --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_blend --function='(average|grainmerge|multiply|addition|difference|grainmerge_16|phoenix_16)' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_transpose --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_yadif --bench 2>&1)
           echo "$VF_ARM"
           echo "::notice title=Apple Silicon First-Ever libavfilter NEON Pack (gblur/overlay/blend/transpose/yadif)::$(echo "$VF_ARM" | grep -E '(horiz_slice_|verti_slice_|overlay_row_|average_|grainmerge_|multiply_|transpose_|yadif_)' | head -n 28 | tr '\n' ' ' || true)"
+          W13_ARM=$(./build/tests/checkasm/checkasm --test=vf_psnr --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_ssim --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_idet --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_blackdetect --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_threshold --bench 2>&1; ./build/tests/checkasm/checkasm --test=scene_sad --bench 2>&1; ./build/tests/checkasm/checkasm --test=fixed_dsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=lls --function='(update_lls_12|evaluate_lls_12)' --bench 2>&1; ./build/tests/checkasm/checkasm --test=utvideodsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=llviddsp --function='add_bytes*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=blockdsp --bench 2>&1; ./build/tests/checkasm/checkasm --test=vp9dsp --function='vp9_put_bilin_8hv_8bpp*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=h264pred --function='pred16x16_tm_vp8_8bpp*' --bench 2>&1)
+          echo "$W13_ARM"
+          echo "::notice title=Wave 13 Apple Silicon ARM64 NEON Pack::$(echo "$W13_ARM" | grep -E '(psnr_sse_line_8bit_|ssim_4x4_line_|idet_filter_line_|blackdetect_8bit_|threshold8_|scene_sad8_|vector_fmul_window_scaled_|update_lls_12_|restore_rgb_planes_|add_bytes_|fill_block16_|vp9_put_bilin_8hv_|pred16x16_tm_vp8_)' | head -n 28 | tr '\n' ' ' || true)"
           DYLD_LIBRARY_PATH=$PWD/build/libavcodec:$PWD/build/libavformat:$PWD/build/libavutil:$PWD/build/libswscale:$PWD/build/libswresample:$PWD/build/libavfilter \
           python3 -c '
           import subprocess, hashlib

@@ -35,6 +35,12 @@ void ff_vector_fmac_scalar_neon(float *dst, const float *src, float mul,
 void ff_vector_fmul_scalar_neon(float *dst, const float *src, float mul,
                                 int len);
 
+void ff_vector_dmul_neon(double *dst, const double *src0, const double *src1,
+                         int len);
+
+void ff_vector_dmac_scalar_neon(double *dst, const double *src, double mul,
+                                int len);
+
 void ff_vector_dmul_scalar_neon(double *dst, const double *src, double mul,
                                 int len);
 
@@ -62,6 +68,8 @@ av_cold void ff_float_dsp_init_aarch64(AVFloatDSPContext *fdsp)
         fdsp->butterflies_float    = ff_butterflies_float_neon;
         fdsp->scalarproduct_float  = ff_scalarproduct_float_neon;
         fdsp->scalarproduct_double = ff_scalarproduct_double_neon;
+        fdsp->vector_dmul          = ff_vector_dmul_neon;
+        fdsp->vector_dmac_scalar   = ff_vector_dmac_scalar_neon;
         fdsp->vector_dmul_scalar   = ff_vector_dmul_scalar_neon;
         fdsp->vector_fmul          = ff_vector_fmul_neon;
         fdsp->vector_fmac_scalar   = ff_vector_fmac_scalar_neon;

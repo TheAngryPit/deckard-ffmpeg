@@ -112,7 +112,9 @@ av_cold void avpriv_init_lls(LLSModel *m, int indep_count)
     m->indep_count = indep_count;
     m->update_lls = update_lls;
     m->evaluate_lls = evaluate_lls;
-#if ARCH_RISCV
+#if ARCH_AARCH64
+    ff_init_lls_aarch64(m);
+#elif ARCH_RISCV
     ff_init_lls_riscv(m);
 #elif ARCH_X86 && HAVE_X86ASM
     ff_init_lls_x86(m);

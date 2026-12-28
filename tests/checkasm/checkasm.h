@@ -133,6 +133,8 @@ void checkasm_check_vf_gblur(void);
 void checkasm_check_vf_hflip(void);
 void checkasm_check_vf_overlay(void);
 void checkasm_check_vf_pp7(void);
+void checkasm_check_vf_psnr(void);
+void checkasm_check_vf_ssim(void);
 void checkasm_check_vf_threshold(void);
 void checkasm_check_vf_tonemap(void);
 void checkasm_check_vf_transpose(void);

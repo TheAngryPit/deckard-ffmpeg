@@ -26,6 +26,10 @@
 
 void ff_vorbis_inverse_coupling_sse(float *mag, float *ang,
                                     ptrdiff_t blocksize);
+void ff_vorbis_inverse_coupling_avx2(float *mag, float *ang,
+                                     ptrdiff_t blocksize);
+void ff_vorbis_inverse_coupling_avx512(float *mag, float *ang,
+                                       ptrdiff_t blocksize);
 
 av_cold void ff_vorbisdsp_init_x86(VorbisDSPContext *dsp)
 {
@@ -33,4 +37,12 @@ av_cold void ff_vorbisdsp_init_x86(VorbisDSPContext *dsp)
 
     if (EXTERNAL_SSE(cpu_flags))
         dsp->vorbis_inverse_coupling = ff_vorbis_inverse_coupling_sse;
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+    if (EXTERNAL_AVX2_FAST(cpu_flags))
+        dsp->vorbis_inverse_coupling = ff_vorbis_inverse_coupling_avx2;
+#endif
+#if ARCH_X86_64 && HAVE_AVX512_EXTERNAL
+    if (EXTERNAL_AVX512(cpu_flags))
+        dsp->vorbis_inverse_coupling = ff_vorbis_inverse_coupling_avx512;
+#endif
 }

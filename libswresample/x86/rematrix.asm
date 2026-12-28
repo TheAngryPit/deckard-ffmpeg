@@ -22,10 +22,15 @@
 
 
 SECTION_RODATA 32
-dw1:      times 8  dd 1
-w1:       times 16 dw 1
-dw_16384: times 8  dd 16384
-w_16384:  times 16 dw 16384
+dw1:            times 8  dd 1
+w1:             times 16 dw 1
+dw_16384:       times 8  dd 16384
+w_16384:        times 16 dw 16384
+q_16384:        times 4  dq 16384
+q_sign64:       times 4  dq 0x8000000000000000
+q_sign64_shr15: times 4  dq 0x0001000000000000
+q_i32max:       times 4  dq 0x000000007FFFFFFF
+q_i32min:       times 4  dq 0xFFFFFFFF80000000
 
 SECTION .text
 
@@ -365,6 +370,32 @@ MIX2_FLT a
 
 %if ARCH_X86_64 && HAVE_AVX512_EXTERNAL
 INIT_ZMM avx512
+cglobal mix_1_1_a_float, 5, 5, 3, out, in, coeffp, index, len
+    test       lenq, lenq
+    jle .done
+    vbroadcastss m2, [coeffpq + 4*indexq]
+    shl        lenq, 2
+    add        inq,  lenq
+    add        outq, lenq
+    neg        lenq
+    add        lenq, mmsize
+    jge .tail1
+    align 16
+.next2:
+    vmulps       m0, m2, [inq + lenq - mmsize]
+    vmulps       m1, m2, [inq + lenq         ]
+    vmovups [outq + lenq - mmsize], m0
+    vmovups [outq + lenq         ], m1
+    add        lenq, mmsize*2
+    jl .next2
+.tail1:
+    test       lenq, lenq
+    jnz .done
+    vmulps       m0, m2, [inq - mmsize]
+    vmovups [outq - mmsize], m0
+.done:
+    RET
+
 cglobal mix_2_1_a_float, 7, 7, 6, out, in1, in2, coeffp, index1, index2, len
     vbroadcastss m4, [coeffpq + 4*index1q]
     vbroadcastss m5, [coeffpq + 4*index2q]
@@ -1350,6 +1381,691 @@ cglobal mix8to2_clip_s16, 4, 15, 16, out0, in0, coeffp, len, out1, in1, in2, in3
     jl .scalar_loop
 .done:
     RET
+
+;------------------------------------------------------------------------------
+; General N->1 rematrix SIMD kernels (S16P and S32P, arbitrary nb_in & len >= 0)
+;------------------------------------------------------------------------------
+
+; void ff_mix_n_1_s16_avx2(int16_t *out, const int16_t *const *ins,
+;                          const int32_t *coeffs, int nb_in, int64_t len)
+; Caller guarantees all |coeffs[j]| <= 32767 and sum(|coeffs[j]|) <= 65535.
+cglobal mix_n_1_s16, 5, 10, 6, out, ins, coeffs, nb_in, len, i, j, ptr0, ptr1, t0
+    test         lenq, lenq
+    jle .done
+    movsxd     nb_inq, nb_ind
+    test       nb_inq, nb_inq
+    jle .done
+    add          lenq, lenq
+    xor            iq, iq
+    sub          lenq, 32
+    jl .tail8
+    align 16
+.loop16:
+    vmovdqa        m0, [dw_16384]
+    vmovdqa        m1, m0
+    xor            jq, jq
+    lea         ptr1q, [nb_inq - 1]
+    cmp            jq, ptr1q
+    jge .odd16
+.pair16:
+    mov         ptr0q, [insq + jq*8    ]
+    mov           t0q, [insq + jq*8 + 8]
+    vpbroadcastw   m4, [coeffsq + jq*4    ]
+    vpbroadcastw   m5, [coeffsq + jq*4 + 4]
+    vpunpcklwd     m4, m4, m5
+    vmovdqu        m2, [ptr0q + iq]
+    vmovdqu        m5, [t0q   + iq]
+    vpunpcklwd     m3, m2, m5
+    vpunpckhwd     m2, m2, m5
+    vpmaddwd       m3, m3, m4
+    vpmaddwd       m2, m2, m4
+    vpaddd         m0, m0, m3
+    vpaddd         m1, m1, m2
+    add            jq, 2
+    cmp            jq, ptr1q
+    jl .pair16
+.odd16:
+    cmp            jq, nb_inq
+    jge .pack16
+    mov         ptr0q, [insq + jq*8]
+    vpxor          m5, m5, m5
+    vpbroadcastw   m4, [coeffsq + jq*4]
+    vpunpcklwd     m4, m4, m5
+    vmovdqu        m2, [ptr0q + iq]
+    vpunpcklwd     m3, m2, m5
+    vpunpckhwd     m2, m2, m5
+    vpmaddwd       m3, m3, m4
+    vpmaddwd       m2, m2, m4
+    vpaddd         m0, m0, m3
+    vpaddd         m1, m1, m2
+.pack16:
+    vpsrad         m0, m0, 15
+    vpsrad         m1, m1, 15
+    vpackssdw      m0, m0, m1
+    vmovdqu [outq + iq], m0
+    add            iq, 32
+    cmp            iq, lenq
+    jle .loop16
+
+.tail8:
+    add          lenq, 16
+    cmp            iq, lenq
+    jg .tail_scalar
+    vmovdqa       xm0, [dw_16384]
+    vmovdqa       xm1, xm0
+    xor            jq, jq
+    lea         ptr1q, [nb_inq - 1]
+    cmp            jq, ptr1q
+    jge .odd8
+.pair8:
+    mov         ptr0q, [insq + jq*8    ]
+    mov           t0q, [insq + jq*8 + 8]
+    vpbroadcastw  xm4, [coeffsq + jq*4    ]
+    vpbroadcastw  xm5, [coeffsq + jq*4 + 4]
+    vpunpcklwd    xm4, xm4, xm5
+    vmovdqu       xm2, [ptr0q + iq]
+    vmovdqu       xm5, [t0q   + iq]
+    vpunpcklwd    xm3, xm2, xm5
+    vpunpckhwd    xm2, xm2, xm5
+    vpmaddwd      xm3, xm3, xm4
+    vpmaddwd      xm2, xm2, xm4
+    vpaddd        xm0, xm0, xm3
+    vpaddd        xm1, xm1, xm2
+    add            jq, 2
+    cmp            jq, ptr1q
+    jl .pair8
+.odd8:
+    cmp            jq, nb_inq
+    jge .pack8
+    mov         ptr0q, [insq + jq*8]
+    vpxor         xm5, xm5, xm5
+    vpbroadcastw  xm4, [coeffsq + jq*4]
+    vpunpcklwd    xm4, xm4, xm5
+    vmovdqu       xm2, [ptr0q + iq]
+    vpunpcklwd    xm3, xm2, xm5
+    vpunpckhwd    xm2, xm2, xm5
+    vpmaddwd      xm3, xm3, xm4
+    vpmaddwd      xm2, xm2, xm4
+    vpaddd        xm0, xm0, xm3
+    vpaddd        xm1, xm1, xm2
+.pack8:
+    vpsrad        xm0, xm0, 15
+    vpsrad        xm1, xm1, 15
+    vpackssdw     xm0, xm0, xm1
+    vmovdqu [outq + iq], xm0
+    add            iq, 16
+
+.tail_scalar:
+    add          lenq, 16
+    cmp            iq, lenq
+    jge .done
+.scalar_loop:
+    mov           t0d, 16384
+    xor            jq, jq
+.scalar_inner:
+    mov         ptr0q, [insq + jq*8]
+    movsx       ptr1d, word [ptr0q + iq]
+    imul        ptr1d, dword [coeffsq + jq*4]
+    add           t0d, ptr1d
+    inc            jq
+    cmp            jq, nb_inq
+    jl .scalar_inner
+    sar           t0d, 15
+    vmovd         xm0, t0d
+    vpackssdw     xm0, xm0, xm0
+    vmovd         t0d, xm0
+    mov   [outq + iq], t0w
+    add            iq, 2
+    cmp            iq, lenq
+    jl .scalar_loop
+.done:
+    RET
+
+; void ff_mix_n_1_s32_avx2(int32_t *out, const int32_t *const *ins,
+;                          const int32_t *coeffs, int nb_in, int64_t len)
+; Exact 64-bit accumulation + av_clipl_int32((v + 16384) >> 15).
+; 16 samples/iter using vmovdqu + vpsrlq 32 + vpmuldq (zero vpmovsxdq / zero vpermq!).
+cglobal mix_n_1_s32, 5, 10, 12, out, ins, coeffs, nb_in, len, i, j, ptr, acc, tmp
+    test         lenq, lenq
+    jle .done
+    movsxd     nb_inq, nb_ind
+    test       nb_inq, nb_inq
+    jle .done
+    vmovdqa        m6, [q_i32max]
+    vmovdqa        m7, [q_i32min]
+    vmovdqa        m8, [q_sign64]
+    vmovdqa        m9, [q_sign64_shr15]
+    shl          lenq, 2
+    xor            iq, iq
+    sub          lenq, 64
+    jl .tail8
+    align 16
+.loop16:
+    vmovdqa        m0, [q_16384]
+    vmovdqa        m1, m0
+    vmovdqa        m2, m0
+    vmovdqa        m3, m0
+    xor            jq, jq
+.inner16:
+    mov          ptrq, [insq + jq*8]
+    vpbroadcastd  m11, [coeffsq + jq*4]
+    vmovdqu        m4, [ptrq + iq     ]
+    vpmuldq        m5, m4, m11
+    vpsrlq         m4, m4, 32
+    vpmuldq        m4, m4, m11
+    vpaddq         m0, m0, m5
+    vpaddq         m1, m1, m4
+    vmovdqu        m4, [ptrq + iq + 32]
+    vpmuldq        m5, m4, m11
+    vpsrlq         m4, m4, 32
+    vpmuldq        m4, m4, m11
+    vpaddq         m2, m2, m5
+    vpaddq         m3, m3, m4
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner16
+
+    vpxor          m0, m0, m8
+    vpxor          m1, m1, m8
+    vpxor          m2, m2, m8
+    vpxor          m3, m3, m8
+    vpsrlq         m0, m0, 15
+    vpsrlq         m1, m1, 15
+    vpsrlq         m2, m2, 15
+    vpsrlq         m3, m3, 15
+    vpsubq         m0, m0, m9
+    vpsubq         m1, m1, m9
+    vpsubq         m2, m2, m9
+    vpsubq         m3, m3, m9
+
+    vpcmpgtq      m10, m0, m6
+    vblendvpd      m0, m0, m6, m10
+    vpcmpgtq      m10, m7, m0
+    vblendvpd      m0, m0, m7, m10
+    vpcmpgtq      m10, m1, m6
+    vblendvpd      m1, m1, m6, m10
+    vpcmpgtq      m10, m7, m1
+    vblendvpd      m1, m1, m7, m10
+    vpsllq         m1, m1, 32
+    vpblendd       m0, m0, m1, 0xAA
+    vmovdqu [outq + iq     ], m0
+
+    vpcmpgtq      m10, m2, m6
+    vblendvpd      m2, m2, m6, m10
+    vpcmpgtq      m10, m7, m2
+    vblendvpd      m2, m2, m7, m10
+    vpcmpgtq      m10, m3, m6
+    vblendvpd      m3, m3, m6, m10
+    vpcmpgtq      m10, m7, m3
+    vblendvpd      m3, m3, m7, m10
+    vpsllq         m3, m3, 32
+    vpblendd       m2, m2, m3, 0xAA
+    vmovdqu [outq + iq + 32], m2
+
+    add            iq, 64
+    cmp            iq, lenq
+    jle .loop16
+
+.tail8:
+    add          lenq, 32
+    cmp            iq, lenq
+    jg .tail4
+    vmovdqa        m0, [q_16384]
+    vmovdqa        m1, m0
+    xor            jq, jq
+.inner8:
+    mov          ptrq, [insq + jq*8]
+    vpbroadcastd  m11, [coeffsq + jq*4]
+    vmovdqu        m4, [ptrq + iq]
+    vpmuldq        m5, m4, m11
+    vpsrlq         m4, m4, 32
+    vpmuldq        m4, m4, m11
+    vpaddq         m0, m0, m5
+    vpaddq         m1, m1, m4
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner8
+    vpxor          m0, m0, m8
+    vpxor          m1, m1, m8
+    vpsrlq         m0, m0, 15
+    vpsrlq         m1, m1, 15
+    vpsubq         m0, m0, m9
+    vpsubq         m1, m1, m9
+    vpcmpgtq      m10, m0, m6
+    vblendvpd      m0, m0, m6, m10
+    vpcmpgtq      m10, m7, m0
+    vblendvpd      m0, m0, m7, m10
+    vpcmpgtq      m10, m1, m6
+    vblendvpd      m1, m1, m6, m10
+    vpcmpgtq      m10, m7, m1
+    vblendvpd      m1, m1, m7, m10
+    vpsllq         m1, m1, 32
+    vpblendd       m0, m0, m1, 0xAA
+    vmovdqu [outq + iq], m0
+    add            iq, 32
+
+.tail4:
+    add          lenq, 16
+    cmp            iq, lenq
+    jg .tail_scalar
+    vmovdqa       xm0, [q_16384]
+    vmovdqa       xm1, xm0
+    xor            jq, jq
+.inner4:
+    mov          ptrq, [insq + jq*8]
+    vpbroadcastd xm11, [coeffsq + jq*4]
+    vmovdqu       xm4, [ptrq + iq]
+    vpmuldq       xm5, xm4, xm11
+    vpsrlq        xm4, xm4, 32
+    vpmuldq       xm4, xm4, xm11
+    vpaddq        xm0, xm0, xm5
+    vpaddq        xm1, xm1, xm4
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner4
+    vpxor         xm0, xm0, xm8
+    vpxor         xm1, xm1, xm8
+    vpsrlq        xm0, xm0, 15
+    vpsrlq        xm1, xm1, 15
+    vpsubq        xm0, xm0, xm9
+    vpsubq        xm1, xm1, xm9
+    vpcmpgtq     xm10, xm0, xm6
+    vblendvpd     xm0, xm0, xm6, xm10
+    vpcmpgtq     xm10, xm7, xm0
+    vblendvpd     xm0, xm0, xm7, xm10
+    vpcmpgtq     xm10, xm1, xm6
+    vblendvpd     xm1, xm1, xm6, xm10
+    vpcmpgtq     xm10, xm7, xm1
+    vblendvpd     xm1, xm1, xm7, xm10
+    vpsllq        xm1, xm1, 32
+    vpblendd      xm0, xm0, xm1, 0x0A
+    vmovdqu [outq + iq], xm0
+    add            iq, 16
+
+.tail_scalar:
+    add          lenq, 16
+    cmp            iq, lenq
+    jge .done
+.scalar_loop:
+    mov          accq, 16384
+    xor            jq, jq
+.scalar_inner:
+    mov          ptrq, [insq + jq*8]
+    movsxd       tmpq, dword [ptrq + iq]
+    movsxd       ptrq, dword [coeffsq + jq*4]
+    imul         tmpq, ptrq
+    add          accq, tmpq
+    inc            jq
+    cmp            jq, nb_inq
+    jl .scalar_inner
+    sar          accq, 15
+    mov          tmpq, 0x7FFFFFFF
+    cmp          accq, tmpq
+    cmovg        accq, tmpq
+    mov          tmpq, -2147483648
+    cmp          accq, tmpq
+    cmovl        accq, tmpq
+    mov   [outq + iq], accd
+    add            iq, 4
+    cmp            iq, lenq
+    jl .scalar_loop
+.done:
+    RET
 %endif ; HAVE_AVX2_EXTERNAL
+
+%if HAVE_AVX512_EXTERNAL
+; 512-bit AVX-512F + AVX-512VL (Skylake-X baseline):
+; 32 samples/iter (4x ZMM 64-bit accumulators) + vpsraq + vpmovsqd (1-insn exact saturated pack).
+INIT_ZMM avx512
+cglobal mix_n_1_s32, 5, 10, 6, out, ins, coeffs, nb_in, len, i, j, ptr, acc, tmp
+    test         lenq, lenq
+    jle .done
+    movsxd     nb_inq, nb_ind
+    test       nb_inq, nb_inq
+    jle .done
+    shl          lenq, 2
+    xor            iq, iq
+    sub          lenq, 128
+    jl .tail16
+    align 16
+.loop32:
+    vpbroadcastq   m0, [q_16384]
+    vmovdqa64      m1, m0
+    vmovdqa64      m2, m0
+    vmovdqa64      m3, m0
+    xor            jq, jq
+.inner32:
+    mov          ptrq, [insq + jq*8]
+    vpbroadcastd   m4, [coeffsq + jq*4]
+    vpmovsxdq      m5, [ptrq + iq     ]
+    vpmuldq        m5, m5, m4
+    vpaddq         m0, m0, m5
+    vpmovsxdq      m5, [ptrq + iq + 32]
+    vpmuldq        m5, m5, m4
+    vpaddq         m1, m1, m5
+    vpmovsxdq      m5, [ptrq + iq + 64]
+    vpmuldq        m5, m5, m4
+    vpaddq         m2, m2, m5
+    vpmovsxdq      m5, [ptrq + iq + 96]
+    vpmuldq        m5, m5, m4
+    vpaddq         m3, m3, m5
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner32
+    vpsraq         m0, m0, 15
+    vpsraq         m1, m1, 15
+    vpsraq         m2, m2, 15
+    vpsraq         m3, m3, 15
+    vpmovsqd [outq + iq     ], m0
+    vpmovsqd [outq + iq + 32], m1
+    vpmovsqd [outq + iq + 64], m2
+    vpmovsqd [outq + iq + 96], m3
+    add            iq, 128
+    cmp            iq, lenq
+    jle .loop32
+
+.tail16:
+    add          lenq, 64
+    cmp            iq, lenq
+    jg .tail8
+    vpbroadcastq   m0, [q_16384]
+    vmovdqa64      m1, m0
+    xor            jq, jq
+.inner16:
+    mov          ptrq, [insq + jq*8]
+    vpbroadcastd   m4, [coeffsq + jq*4]
+    vpmovsxdq      m5, [ptrq + iq     ]
+    vpmuldq        m5, m5, m4
+    vpaddq         m0, m0, m5
+    vpmovsxdq      m5, [ptrq + iq + 32]
+    vpmuldq        m5, m5, m4
+    vpaddq         m1, m1, m5
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner16
+    vpsraq         m0, m0, 15
+    vpsraq         m1, m1, 15
+    vpmovsqd [outq + iq     ], m0
+    vpmovsqd [outq + iq + 32], m1
+    add            iq, 64
+
+.tail8:
+    add          lenq, 32
+    cmp            iq, lenq
+    jg .tail4
+    vpbroadcastq   m0, [q_16384]
+    xor            jq, jq
+.inner8:
+    mov          ptrq, [insq + jq*8]
+    vpbroadcastd   m4, [coeffsq + jq*4]
+    vpmovsxdq      m5, [ptrq + iq]
+    vpmuldq        m5, m5, m4
+    vpaddq         m0, m0, m5
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner8
+    vpsraq         m0, m0, 15
+    vpmovsqd [outq + iq], m0
+    add            iq, 32
+
+.tail4:
+    add          lenq, 16
+    cmp            iq, lenq
+    jg .tail_scalar
+    vpbroadcastq  ym0, [q_16384]
+    xor            jq, jq
+.inner4:
+    mov          ptrq, [insq + jq*8]
+    vpbroadcastd  ym4, [coeffsq + jq*4]
+    vpmovsxdq     ym5, [ptrq + iq]
+    vpmuldq       ym5, ym5, ym4
+    vpaddq        ym0, ym0, ym5
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner4
+    vpsraq        ym0, ym0, 15
+    vpmovsqd [outq + iq], ym0
+    add            iq, 16
+
+.tail_scalar:
+    add          lenq, 16
+    cmp            iq, lenq
+    jge .done
+.scalar_loop:
+    mov          accq, 16384
+    xor            jq, jq
+.scalar_inner:
+    mov          ptrq, [insq + jq*8]
+    movsxd       tmpq, dword [ptrq + iq]
+    movsxd       ptrq, dword [coeffsq + jq*4]
+    imul         tmpq, ptrq
+    add          accq, tmpq
+    inc            jq
+    cmp            jq, nb_inq
+    jl .scalar_inner
+    sar          accq, 15
+    mov          tmpq, 0x7FFFFFFF
+    cmp          accq, tmpq
+    cmovg        accq, tmpq
+    mov          tmpq, -2147483648
+    cmp          accq, tmpq
+    cmovl        accq, tmpq
+    mov   [outq + iq], accd
+    add            iq, 4
+    cmp            iq, lenq
+    jl .scalar_loop
+.done:
+    RET
+%endif ; HAVE_AVX512_EXTERNAL
+
+;------------------------------------------------------------------------------
+; General N->1 FLTP rematrix SIMD kernels (AVX / FMA3 / AVX-512)
+;------------------------------------------------------------------------------
+
+%macro MIX_N_1_FLT_FN 0
+cglobal mix_n_1_float, 5, 8, 6, out, ins, coeffs, nb_in, len, i, j, ptr
+    test         lenq, lenq
+    jle .done
+    movsxd     nb_inq, nb_ind
+    test       nb_inq, nb_inq
+    jle .done
+    shl          lenq, 2
+    xor            iq, iq
+    sub          lenq, mmsize*4
+    jl .tail2
+    align 16
+.loop4:
+    mov          ptrq, [insq]
+    vbroadcastss   m4, [coeffsq]
+    vmulps         m0, m4, [ptrq + iq           ]
+    vmulps         m1, m4, [ptrq + iq + mmsize  ]
+    vmulps         m2, m4, [ptrq + iq + mmsize*2]
+    vmulps         m3, m4, [ptrq + iq + mmsize*3]
+    mov            jq, 1
+    cmp            jq, nb_inq
+    jge .store4
+.inner4:
+    mov          ptrq, [insq + jq*8]
+    vbroadcastss   m4, [coeffsq + jq*4]
+%if cpuflag(fma3) || cpuflag(avx512)
+    vfmadd231ps    m0, m4, [ptrq + iq           ]
+    vfmadd231ps    m1, m4, [ptrq + iq + mmsize  ]
+    vfmadd231ps    m2, m4, [ptrq + iq + mmsize*2]
+    vfmadd231ps    m3, m4, [ptrq + iq + mmsize*3]
+%else
+    vmulps         m5, m4, [ptrq + iq           ]
+    vaddps         m0, m0, m5
+    vmulps         m5, m4, [ptrq + iq + mmsize  ]
+    vaddps         m1, m1, m5
+    vmulps         m5, m4, [ptrq + iq + mmsize*2]
+    vaddps         m2, m2, m5
+    vmulps         m5, m4, [ptrq + iq + mmsize*3]
+    vaddps         m3, m3, m5
+%endif
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner4
+.store4:
+    vmovups [outq + iq           ], m0
+    vmovups [outq + iq + mmsize  ], m1
+    vmovups [outq + iq + mmsize*2], m2
+    vmovups [outq + iq + mmsize*3], m3
+    add            iq, mmsize*4
+    cmp            iq, lenq
+    jle .loop4
+
+.tail2:
+    add          lenq, mmsize*2
+    cmp            iq, lenq
+    jg .tail1
+    mov          ptrq, [insq]
+    vbroadcastss   m4, [coeffsq]
+    vmulps         m0, m4, [ptrq + iq         ]
+    vmulps         m1, m4, [ptrq + iq + mmsize]
+    mov            jq, 1
+    cmp            jq, nb_inq
+    jge .store2
+.inner2:
+    mov          ptrq, [insq + jq*8]
+    vbroadcastss   m4, [coeffsq + jq*4]
+%if cpuflag(fma3) || cpuflag(avx512)
+    vfmadd231ps    m0, m4, [ptrq + iq         ]
+    vfmadd231ps    m1, m4, [ptrq + iq + mmsize]
+%else
+    vmulps         m5, m4, [ptrq + iq         ]
+    vaddps         m0, m0, m5
+    vmulps         m5, m4, [ptrq + iq + mmsize]
+    vaddps         m1, m1, m5
+%endif
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner2
+.store2:
+    vmovups [outq + iq         ], m0
+    vmovups [outq + iq + mmsize], m1
+    add            iq, mmsize*2
+
+.tail1:
+    add          lenq, mmsize
+    cmp            iq, lenq
+    jg .tail_half
+    mov          ptrq, [insq]
+    vbroadcastss   m4, [coeffsq]
+    vmulps         m0, m4, [ptrq + iq]
+    mov            jq, 1
+    cmp            jq, nb_inq
+    jge .store1
+.inner1:
+    mov          ptrq, [insq + jq*8]
+    vbroadcastss   m4, [coeffsq + jq*4]
+%if cpuflag(fma3) || cpuflag(avx512)
+    vfmadd231ps    m0, m4, [ptrq + iq]
+%else
+    vmulps         m5, m4, [ptrq + iq]
+    vaddps         m0, m0, m5
+%endif
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner1
+.store1:
+    vmovups [outq + iq], m0
+    add            iq, mmsize
+
+.tail_half:
+%if mmsize == 64
+    add          lenq, 32
+    cmp            iq, lenq
+    jg .tail4
+    mov          ptrq, [insq]
+    vbroadcastss  ym4, [coeffsq]
+    vmulps        ym0, ym4, [ptrq + iq]
+    mov            jq, 1
+    cmp            jq, nb_inq
+    jge .store_ymm
+.inner_ymm:
+    mov          ptrq, [insq + jq*8]
+    vbroadcastss  ym4, [coeffsq + jq*4]
+    vfmadd231ps   ym0, ym4, [ptrq + iq]
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner_ymm
+.store_ymm:
+    vmovups [outq + iq], ym0
+    add            iq, 32
+.tail4:
+    add          lenq, 16
+%else
+    add          lenq, 16
+%endif
+    cmp            iq, lenq
+    jg .tail_scalar
+    mov          ptrq, [insq]
+    vbroadcastss  xm4, [coeffsq]
+    vmulps        xm0, xm4, [ptrq + iq]
+    mov            jq, 1
+    cmp            jq, nb_inq
+    jge .store4f
+.inner4f:
+    mov          ptrq, [insq + jq*8]
+    vbroadcastss  xm4, [coeffsq + jq*4]
+%if cpuflag(fma3) || cpuflag(avx512)
+    vfmadd231ps   xm0, xm4, [ptrq + iq]
+%else
+    vmulps        xm5, xm4, [ptrq + iq]
+    vaddps        xm0, xm0, xm5
+%endif
+    inc            jq
+    cmp            jq, nb_inq
+    jl .inner4f
+.store4f:
+    vmovups [outq + iq], xm0
+    add            iq, 16
+
+.tail_scalar:
+    add          lenq, 16
+    cmp            iq, lenq
+    jge .done
+.scalar_loop:
+    mov          ptrq, [insq]
+    vmovss        xm4, [coeffsq]
+    vmulss        xm0, xm4, [ptrq + iq]
+    mov            jq, 1
+    cmp            jq, nb_inq
+    jge .store_scalar
+.scalar_inner:
+    mov          ptrq, [insq + jq*8]
+    vmovss        xm4, [coeffsq + jq*4]
+%if cpuflag(fma3) || cpuflag(avx512)
+    vfmadd231ss   xm0, xm4, [ptrq + iq]
+%else
+    vmulss        xm5, xm4, [ptrq + iq]
+    vaddss        xm0, xm0, xm5
+%endif
+    inc            jq
+    cmp            jq, nb_inq
+    jl .scalar_inner
+.store_scalar:
+    vmovss [outq + iq], xm0
+    add            iq, 4
+    cmp            iq, lenq
+    jl .scalar_loop
+.done:
+    RET
+%endmacro
+
+%if HAVE_AVX_EXTERNAL
+INIT_YMM avx
+MIX_N_1_FLT_FN
+%endif
+
+%if HAVE_FMA3_EXTERNAL
+INIT_YMM fma3
+MIX_N_1_FLT_FN
+%endif
+
+%if HAVE_AVX512_EXTERNAL
+INIT_ZMM avx512
+MIX_N_1_FLT_FN
+%endif
 
 %endif ; ARCH_X86_64

@@ -74,6 +74,8 @@ cglobal filter_3x3, 4, 15, 7, dst, width, rdiv, bias, matrix, ptr, c0, c1, c2, c
     DEFINE_ARGS dst, width, matrix, ptr, c0, c1, c2, c3, c4, c5, c6, c7, c8, r, x
 %endif
     movsxdifnidn widthq, widthd
+    test  widthq, widthq
+    jle   .end
     VBROADCASTSS m0, m0
     VBROADCASTSS m1, m1
     pxor  m6, m6
@@ -199,6 +201,8 @@ cglobal filter_sobel, 4, 15, 7, dst, width, rdiv, bias, matrix, ptr, c0, c1, c2,
     VBROADCASTSS m1, xmm1
 %endif
     movsxdifnidn widthq, widthd
+    test  widthq, widthq
+    jle   .end
     pxor  m6, m6
     mov   c0q, [ptrq + 0*gprsize]
     mov   c1q, [ptrq + 1*gprsize]
@@ -244,6 +248,8 @@ cglobal filter_sobel, 4, 15, 7, dst, width, rdiv, bias, matrix, ptr, c0, c1, c2,
     sqrtps    m4, m4
     fmaddps m4, m4, m0, m1
     cvttps2dq m4, m4
+    pxor      m5, m5
+    pmaxsd    m4, m5
     vpmovusdb [dstq + xq], m4
 
     add xq, mmsize/4

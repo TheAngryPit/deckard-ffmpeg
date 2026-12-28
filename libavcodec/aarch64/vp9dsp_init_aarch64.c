@@ -54,6 +54,19 @@ void ff_vp9_##op##_##filter##sz##_##dir##_##ext(uint8_t *dst, ptrdiff_t dst_stri
     decl_filter_funcs(put, hv, sz, neon); \
     decl_filter_funcs(avg, hv, sz, neon)
 
+#define decl_bilin_func(op, dir, sz)                                                       \
+void ff_vp9_##op##_bilin_##sz##_##dir##_neon(uint8_t *dst, ptrdiff_t dst_stride,           \
+                                             const uint8_t *src, ptrdiff_t src_stride,     \
+                                             int h, int mx, int my)
+
+#define decl_bilin_funcs(sz)      \
+    decl_bilin_func(put, h,  sz); \
+    decl_bilin_func(avg, h,  sz); \
+    decl_bilin_func(put, v,  sz); \
+    decl_bilin_func(avg, v,  sz); \
+    decl_bilin_func(put, hv, sz); \
+    decl_bilin_func(avg, hv, sz)
+
 #if HAVE_I8MM
 #define decl_mc_i8mm_funcs(sz)            \
     decl_filter_funcs(put, h,  sz, i8mm); \
@@ -76,6 +89,12 @@ decl_mc_funcs(32);
 decl_mc_funcs(16);
 decl_mc_funcs(8);
 decl_mc_funcs(4);
+
+decl_bilin_funcs(64);
+decl_bilin_funcs(32);
+decl_bilin_funcs(16);
+decl_bilin_funcs(8);
+decl_bilin_funcs(4);
 
 #if HAVE_I8MM
 decl_mc_i8mm_funcs(64);
@@ -122,10 +141,16 @@ static av_cold void vp9dsp_mc_init_aarch64(VP9DSPContext *dsp)
     init_mc_func(idx, 1, avg, FILTER_8TAP_SHARP,   sharp,   dir, mx, my, sz, pfx); \
     init_mc_func(idx, 1, avg, FILTER_8TAP_SMOOTH,  smooth,  dir, mx, my, sz, pfx)
 
-#define init_mc_funcs_dirs(idx, sz)            \
-    init_mc_funcs(idx, h,  1, 0, sz, ff_vp9_); \
-    init_mc_funcs(idx, v,  0, 1, sz, ff_vp9_); \
-    init_mc_funcs(idx, hv, 1, 1, sz, ff_vp9_)
+#define init_mc_funcs_dirs(idx, sz)                                         \
+    init_mc_funcs(idx, h,  1, 0, sz, ff_vp9_);                              \
+    init_mc_funcs(idx, v,  0, 1, sz, ff_vp9_);                              \
+    init_mc_funcs(idx, hv, 1, 1, sz, ff_vp9_);                              \
+    dsp->mc[idx][FILTER_BILINEAR][0][1][0] = ff_vp9_put_bilin_##sz##_h_neon; \
+    dsp->mc[idx][FILTER_BILINEAR][1][1][0] = ff_vp9_avg_bilin_##sz##_h_neon; \
+    dsp->mc[idx][FILTER_BILINEAR][0][0][1] = ff_vp9_put_bilin_##sz##_v_neon; \
+    dsp->mc[idx][FILTER_BILINEAR][1][0][1] = ff_vp9_avg_bilin_##sz##_v_neon; \
+    dsp->mc[idx][FILTER_BILINEAR][0][1][1] = ff_vp9_put_bilin_##sz##_hv_neon; \
+    dsp->mc[idx][FILTER_BILINEAR][1][1][1] = ff_vp9_avg_bilin_##sz##_hv_neon
 
         init_avg(0, 64, _neon);
         init_avg(1, 32, _neon);

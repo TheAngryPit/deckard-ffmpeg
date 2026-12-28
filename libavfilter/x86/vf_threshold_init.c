@@ -93,11 +93,11 @@ static void threshold##depth##_##opt##_x86(const uint8_t *in, const uint8_t *thr
                                            int w, int h)                                     \
 {                                                                                            \
     int aligned_w = w & ~((vec_elements) - 1);                                               \
-    if (aligned_w > 0)                                                                       \
+    if (aligned_w > 0 && h > 0)                                                              \
         ff_threshold##depth##_##opt(in, threshold, min, max, out,                            \
                                     ilinesize, tlinesize, flinesize, slinesize, olinesize,   \
                                     aligned_w, h);                                           \
-    if (aligned_w < w)                                                                       \
+    if (aligned_w < w && h > 0)                                                              \
         threshold##depth##_tail(in, threshold, min, max, out,                                \
                                 ilinesize, tlinesize, flinesize, slinesize, olinesize,       \
                                 aligned_w, w, h);                                            \
@@ -119,7 +119,7 @@ av_cold void ff_threshold_init_x86(ThresholdContext *s)
         if (EXTERNAL_AVX2_FAST(cpu_flags)) {
             s->threshold = threshold8_avx2_x86;
         }
-    } else if (s->depth == 16) {
+    } else if (s->depth > 8) {
         if (EXTERNAL_SSE4(cpu_flags)) {
             s->threshold = threshold16_sse4_x86;
         }

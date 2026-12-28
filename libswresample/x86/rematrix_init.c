@@ -31,6 +31,7 @@ D(float, sse)
 D(float, avx)
 D(int16, sse2)
 D(int16, avx2)
+mix_1_1_func_type ff_mix_1_1_a_float_avx512;
 mix_2_1_func_type ff_mix_2_1_a_float_fma3;
 mix_2_1_func_type ff_mix_2_1_a_float_avx512;
 
@@ -42,6 +43,13 @@ mix_any_func_type ff_mix6to2_s16_avx2;
 mix_any_func_type ff_mix8to2_s16_avx2;
 mix_any_func_type ff_mix6to2_clip_s16_avx2;
 mix_any_func_type ff_mix8to2_clip_s16_avx2;
+
+mix_n_1_flt_func_type ff_mix_n_1_float_avx;
+mix_n_1_flt_func_type ff_mix_n_1_float_fma3;
+mix_n_1_flt_func_type ff_mix_n_1_float_avx512;
+mix_n_1_s16_func_type ff_mix_n_1_s16_avx2;
+mix_n_1_s32_func_type ff_mix_n_1_s32_avx2;
+mix_n_1_s32_func_type ff_mix_n_1_s32_avx512;
 
 av_cold int swri_rematrix_init_x86(struct SwrContext *s){
     int mm_flags = av_get_cpu_flags();
@@ -69,6 +77,9 @@ av_cold int swri_rematrix_init_x86(struct SwrContext *s){
 
     s->mix_1_1_simd = NULL;
     s->mix_2_1_simd = NULL;
+    s->mix_n_1_flt_simd = NULL;
+    s->mix_n_1_s16_simd = NULL;
+    s->mix_n_1_s32_simd = NULL;
 
     if (s->midbuf.fmt == AV_SAMPLE_FMT_S16P){
         if(EXTERNAL_SSE2(mm_flags)) {
@@ -80,6 +91,8 @@ av_cold int swri_rematrix_init_x86(struct SwrContext *s){
             s->mix_2_1_simd = ff_mix_2_1_a_int16_avx2;
         }
 #if ARCH_X86_64
+        if (EXTERNAL_AVX2_FAST(mm_flags))
+            s->mix_n_1_s16_simd = ff_mix_n_1_s16_avx2;
         if (EXTERNAL_AVX2_FAST(mm_flags) && (is_6to2 || is_8to2)) {
             int maxsum = 0, fit_s16 = 1, has_neg = 0;
             for (i = 0; i < nb_out; i++) {
@@ -127,10 +140,14 @@ av_cold int swri_rematrix_init_x86(struct SwrContext *s){
         if(EXTERNAL_AVX_FAST(mm_flags)) {
             s->mix_1_1_simd = ff_mix_1_1_a_float_avx;
             s->mix_2_1_simd = ff_mix_2_1_a_float_avx;
+#if ARCH_X86_64
+            s->mix_n_1_flt_simd = ff_mix_n_1_float_avx;
+#endif
         }
         if(EXTERNAL_FMA3_FAST(mm_flags)) {
             s->mix_2_1_simd = ff_mix_2_1_a_float_fma3;
 #if ARCH_X86_64
+            s->mix_n_1_flt_simd = ff_mix_n_1_float_fma3;
             if (is_6to2)
                 s->mix_any_f = ff_mix6to2_float_fma3;
             else if (is_8to2)
@@ -139,7 +156,9 @@ av_cold int swri_rematrix_init_x86(struct SwrContext *s){
         }
 #if ARCH_X86_64
         if (EXTERNAL_AVX512(mm_flags)) {
+            s->mix_1_1_simd = ff_mix_1_1_a_float_avx512;
             s->mix_2_1_simd = ff_mix_2_1_a_float_avx512;
+            s->mix_n_1_flt_simd = ff_mix_n_1_float_avx512;
             if (is_6to2)
                 s->mix_any_f = ff_mix6to2_float_avx512;
             else if (is_8to2)
@@ -151,6 +170,13 @@ av_cold int swri_rematrix_init_x86(struct SwrContext *s){
             return AVERROR(ENOMEM);
         memcpy(s->native_simd_matrix, s->native_matrix, num * sizeof(float));
         s->native_simd_one.f = s->native_one.f;
+    } else if (s->midbuf.fmt == AV_SAMPLE_FMT_S32P) {
+#if ARCH_X86_64
+        if (EXTERNAL_AVX2_FAST(mm_flags))
+            s->mix_n_1_s32_simd = ff_mix_n_1_s32_avx2;
+        if (EXTERNAL_AVX512(mm_flags))
+            s->mix_n_1_s32_simd = ff_mix_n_1_s32_avx512;
+#endif
     }
 
     return 0;

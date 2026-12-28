@@ -16,6 +16,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "config.h"
 #include "libavutil/attributes.h"
 #include "libavutil/x86/cpu.h"
 #include "libavcodec/v210dec.h"
@@ -35,15 +36,17 @@ av_cold void ff_v210_x86_init(V210DecContext *s)
     int cpu_flags = av_get_cpu_flags();
 
     if (s->aligned_input) {
-        if (cpu_flags & AV_CPU_FLAG_SSSE3)
+#if HAVE_SSSE3_EXTERNAL
+        if (EXTERNAL_SSSE3(cpu_flags))
             s->unpack_frame = ff_v210_planar_unpack_aligned_ssse3;
+#endif
 #if HAVE_AVX_EXTERNAL
-        if (cpu_flags & AV_CPU_FLAG_AVX)
+        if (EXTERNAL_AVX(cpu_flags))
             s->unpack_frame = ff_v210_planar_unpack_aligned_avx;
 #endif
 
 #if HAVE_AVX2_EXTERNAL
-        if (cpu_flags & AV_CPU_FLAG_AVX2)
+        if (EXTERNAL_AVX2_FAST(cpu_flags))
             s->unpack_frame = ff_v210_planar_unpack_aligned_avx2;
 #endif
 
@@ -53,15 +56,17 @@ av_cold void ff_v210_x86_init(V210DecContext *s)
 #endif
     }
     else {
-        if (cpu_flags & AV_CPU_FLAG_SSSE3)
+#if HAVE_SSSE3_EXTERNAL
+        if (EXTERNAL_SSSE3(cpu_flags))
             s->unpack_frame = ff_v210_planar_unpack_unaligned_ssse3;
+#endif
 #if HAVE_AVX_EXTERNAL
-        if (cpu_flags & AV_CPU_FLAG_AVX)
+        if (EXTERNAL_AVX(cpu_flags))
             s->unpack_frame = ff_v210_planar_unpack_unaligned_avx;
 #endif
 
 #if HAVE_AVX2_EXTERNAL
-        if (cpu_flags & AV_CPU_FLAG_AVX2)
+        if (EXTERNAL_AVX2_FAST(cpu_flags))
             s->unpack_frame = ff_v210_planar_unpack_unaligned_avx2;
 #endif
 

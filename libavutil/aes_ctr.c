@@ -30,6 +30,8 @@
 #include "random_seed.h"
 
 #define AES_BLOCK_SIZE (16)
+#define AES_CTR_BATCH_BLOCKS (8)
+#define AES_CTR_BATCH_BYTES  (AES_CTR_BATCH_BLOCKS * AES_BLOCK_SIZE)
 
 typedef struct AVAESCTR {
     DECLARE_ALIGNED(8, uint8_t, counter)[AES_BLOCK_SIZE];
@@ -109,6 +111,39 @@ void av_aes_ctr_crypt(struct AVAESCTR *a, uint8_t *dst, const uint8_t *src, int 
         dst += left;
         src += left;
         count -= left;
+    }
+
+    if (count >= 4 * AES_BLOCK_SIZE) {
+        DECLARE_ALIGNED(16, uint8_t, counters)[AES_CTR_BATCH_BYTES];
+        DECLARE_ALIGNED(16, uint8_t, enc)[AES_CTR_BATCH_BYTES];
+        uint64_t hi = AV_RN64A(a->counter);
+        uint64_t lo = AV_RB64A(a->counter + 8);
+
+        do {
+            int nblocks = FFMIN(count >> 4, AES_CTR_BATCH_BLOCKS);
+            int nbytes  = nblocks * AES_BLOCK_SIZE;
+
+            for (int b = 0; b < nblocks; b++) {
+                AV_WN64A(&counters[b * AES_BLOCK_SIZE], hi);
+                AV_WB64A(&counters[b * AES_BLOCK_SIZE + 8], lo + (uint64_t)b);
+            }
+            lo += (uint64_t)nblocks;
+
+            av_aes_crypt(&a->aes, enc, counters, nblocks, NULL, 0);
+
+#if HAVE_FAST_64BIT
+            for (int len = 0; len < nbytes; len += 8)
+                AV_WN64(&dst[len], AV_RN64(&src[len]) ^ AV_RN64A(&enc[len]));
+#else
+            for (int len = 0; len < nbytes; len += 4)
+                AV_WN32(&dst[len], AV_RN32(&src[len]) ^ AV_RN32A(&enc[len]));
+#endif
+            dst   += nbytes;
+            src   += nbytes;
+            count -= nbytes;
+        } while (count >= 4 * AES_BLOCK_SIZE);
+
+        AV_WB64A(a->counter + 8, lo);
     }
 
     while (count >= AES_BLOCK_SIZE) {

@@ -45,6 +45,8 @@ cglobal idet_filter_line_16bit, 4, 5, 8, a, b, c, width, index
 %define m_zero m1
 %define m_sum  m0
     pxor      m_sum, m_sum
+    test      widthd, widthd
+    jle       .end
     pxor      m_zero, m_zero
 
 .loop_16bit:
@@ -66,23 +68,35 @@ cglobal idet_filter_line_16bit, 4, 5, 8, a, b, c, width, index
     paddd          m_sum, m5
     jl        .loop_16bit
 
+.end:
 %if mmsize > 32
     vextracti64x4 ym1, m0, 1
-    paddq     ym0, ym1
+    paddd     ym0, ym1
 %endif
-    HADDD     m_sum, m2
-    movd      eax, m_sum
+%if mmsize > 16
+    vextracti128 xm1, ym0, 1
+    paddd     xm0, xm1
+%endif
+    pshufd    xm1, xm0, 0xEE
+    paddd     xm0, xm1
+    pshufd    xm1, xm0, 0x55
+    paddd     xm0, xm1
+    movd      eax, xm0
     RET
 %endmacro
 
 INIT_XMM sse2
 IDET_FILTER_LINE_16BIT
 
-INIT_XMM avx2
+%if HAVE_AVX2_EXTERNAL
+INIT_YMM avx2
 IDET_FILTER_LINE_16BIT
+%endif
 
-INIT_XMM avx512icl
+%if ARCH_X86_64 && HAVE_AVX512_EXTERNAL
+INIT_ZMM avx512
 IDET_FILTER_LINE_16BIT
+%endif
 
 ;******************************************************************************
 ; SSE2 8-bit implementation that does 16-bytes at a time:
@@ -92,6 +106,8 @@ cglobal idet_filter_line, 4, 6, 7, a, b, c, width, index, total
     xor       indexq, indexq
     pxor      m0, m0
     pxor      m1, m1
+    test      widthd, widthd
+    jle       .end
 
 .sse2_loop:
     movu      m2, [bq + indexq*1]  ; B
@@ -112,6 +128,7 @@ cglobal idet_filter_line, 4, 6, 7, a, b, c, width, index, total
     paddq     m1, m5
     jl       .sse2_loop
 
+.end:
     paddq     m0, m1
 %if mmsize > 32
     vextracti64x4 ym1, m0, 1
@@ -121,7 +138,7 @@ cglobal idet_filter_line, 4, 6, 7, a, b, c, width, index, total
     vextracti128 xm1, ym0, 1
     paddq     xm0, xm1
 %endif
-    movhlps   xm1, xm0
+    pshufd    xm1, xm0, 0xEE
     paddq     xm0, xm1
     movd      eax, xm0
     RET
@@ -130,8 +147,12 @@ cglobal idet_filter_line, 4, 6, 7, a, b, c, width, index, total
 INIT_XMM sse2
 IDET_FILTER_LINE
 
+%if HAVE_AVX2_EXTERNAL
 INIT_YMM avx2
 IDET_FILTER_LINE
+%endif
 
-INIT_ZMM avx512icl
+%if ARCH_X86_64 && HAVE_AVX512_EXTERNAL
+INIT_ZMM avx512
 IDET_FILTER_LINE
+%endif

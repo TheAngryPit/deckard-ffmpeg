@@ -39,6 +39,10 @@ mix_any_func_type ff_mix6to2_clip_s16_neon;
 mix_any_func_type ff_mix8to2_s16_neon;
 mix_any_func_type ff_mix8to2_clip_s16_neon;
 
+mix_n_1_flt_func_type ff_mix_n_1_float_neon;
+mix_n_1_s16_func_type ff_mix_n_1_s16_neon;
+mix_n_1_s32_func_type ff_mix_n_1_s32_neon;
+
 int swri_rematrix_init_aarch64(struct SwrContext *s);
 
 av_cold int swri_rematrix_init_aarch64(struct SwrContext *s)
@@ -50,6 +54,9 @@ av_cold int swri_rematrix_init_aarch64(struct SwrContext *s)
 
     s->mix_1_1_simd = NULL;
     s->mix_2_1_simd = NULL;
+    s->mix_n_1_flt_simd = NULL;
+    s->mix_n_1_s16_simd = NULL;
+    s->mix_n_1_s32_simd = NULL;
 
     if (!have_neon(cpu_flags))
         return 0;
@@ -57,6 +64,7 @@ av_cold int swri_rematrix_init_aarch64(struct SwrContext *s)
     if (s->midbuf.fmt == AV_SAMPLE_FMT_FLTP) {
         s->mix_1_1_simd = ff_mix_1_1_a_float_neon;
         s->mix_2_1_simd = ff_mix_2_1_a_float_neon;
+        s->mix_n_1_flt_simd = ff_mix_n_1_float_neon;
         s->native_simd_matrix = av_calloc(num, sizeof(float));
         if (!s->native_simd_matrix)
             return AVERROR(ENOMEM);
@@ -74,6 +82,7 @@ av_cold int swri_rematrix_init_aarch64(struct SwrContext *s)
 
         s->mix_1_1_simd = ff_mix_1_1_a_int16_neon;
         s->mix_2_1_simd = ff_mix_2_1_a_int16_neon;
+        s->mix_n_1_s16_simd = ff_mix_n_1_s16_neon;
         s->native_simd_matrix = av_calloc(num, sizeof(int32_t));
         if (!s->native_simd_matrix)
             return AVERROR(ENOMEM);
@@ -96,6 +105,8 @@ av_cold int swri_rematrix_init_aarch64(struct SwrContext *s)
                 s->mix_any_f = (maxsum <= 32768) ? ff_mix8to2_s16_neon
                                                  : ff_mix8to2_clip_s16_neon;
         }
+    } else if (s->midbuf.fmt == AV_SAMPLE_FMT_S32P) {
+        s->mix_n_1_s32_simd = ff_mix_n_1_s32_neon;
     }
 
     return 0;

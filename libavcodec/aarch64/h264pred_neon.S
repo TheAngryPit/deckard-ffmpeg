@@ -2102,3 +2102,132 @@ function ff_pred8x8l_horizontal_up_neon_10, export=1
         st8x8_10
         ret
 endfunc
+
+/* ============================================================================
+ * VP7 / VP8 TrueMotion (TM_VP8_PRED) 8-bit Intra Prediction (4x4, 8x8, 16x16)
+ * Zero-widening pure 8-bit saturating uqsub/uqadd:
+ *   p = uqsub(left, tl) = max(left - tl, 0)
+ *   n = uqsub(tl, left) = max(tl - left, 0)
+ *   uqsub(uqadd(top, p), n) == av_clip_uint8(top + left - tl)
+ * ============================================================================ */
+
+/*
+ * void ff_pred4x4_tm_vp8_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride)
+ * x0 = src, x1 = topright (unused), x2 = stride
+ */
+function ff_pred4x4_tm_vp8_neon, export=1
+        sub             x3, x0, x2              // top = src - stride
+        ldr             s0, [x3]                // top[0..3]
+        ldurb           w4, [x3, #-1]           // tl  = src[-1 - stride]
+        sub             x5, x0, #1              // &src[-1]
+        ld1             {v3.b}[0], [x5], x2
+        ld1             {v3.b}[1], [x5], x2
+        ld1             {v3.b}[2], [x5], x2
+        ld1             {v3.b}[3], [x5]
+        dup             v0.4s, v0.s[0]
+        dup             v2.8b, w4
+        uqsub           v4.8b, v3.8b, v2.8b
+        uqsub           v5.8b, v2.8b, v3.8b
+        zip1            v4.8b,  v4.8b,  v4.8b
+        zip1            v5.8b,  v5.8b,  v5.8b
+        zip1            v4.16b, v4.16b, v4.16b
+        zip1            v5.16b, v5.16b, v5.16b
+        uqadd           v0.16b, v0.16b, v4.16b
+        uqsub           v0.16b, v0.16b, v5.16b
+        st1             {v0.s}[0], [x0], x2
+        st1             {v0.s}[1], [x0], x2
+        st1             {v0.s}[2], [x0], x2
+        st1             {v0.s}[3], [x0]
+        ret
+endfunc
+
+.macro h264_tm8_4rows i0, i1, i2, i3, p0, p1
+        dup             v6.8b,  v4.b[\i0]
+        dup             v7.8b,  v4.b[\i1]
+        dup             v16.8b, v4.b[\i2]
+        dup             v17.8b, v4.b[\i3]
+        dup             v18.8b, v5.b[\i0]
+        dup             v19.8b, v5.b[\i1]
+        dup             v20.8b, v5.b[\i2]
+        dup             v21.8b, v5.b[\i3]
+        uqadd           v6.8b,  v0.8b,  v6.8b
+        uqadd           v7.8b,  v0.8b,  v7.8b
+        uqadd           v16.8b, v0.8b,  v16.8b
+        uqadd           v17.8b, v0.8b,  v17.8b
+        uqsub           v6.8b,  v6.8b,  v18.8b
+        uqsub           v7.8b,  v7.8b,  v19.8b
+        uqsub           v16.8b, v16.8b, v20.8b
+        uqsub           v17.8b, v17.8b, v21.8b
+        str             d6,  [\p0]
+        str             d7,  [\p0, x1]
+        str             d16, [\p1]
+        str             d17, [\p1, x1]
+.endm
+
+/*
+ * void ff_pred8x8_tm_vp8_neon(uint8_t *src, ptrdiff_t stride)
+ * x0 = src, x1 = stride
+ */
+function ff_pred8x8_tm_vp8_neon, export=1
+        sub             x2, x0, x1              // top = src - stride
+        ldr             d0, [x2]                // top[0..7]
+        ldurb           w4, [x2, #-1]           // tl  = src[-1 - stride]
+        sub             x3, x0, #1
+        ldcol.8         v3, x3, x1, 8
+        dup             v2.8b, w4
+        add             x5, x0, x1, lsl #1
+        add             x6, x5, x1, lsl #1
+        add             x7, x6, x1, lsl #1
+        uqsub           v4.8b, v3.8b, v2.8b
+        uqsub           v5.8b, v2.8b, v3.8b
+        h264_tm8_4rows  0, 1, 2, 3, x0, x5
+        h264_tm8_4rows  4, 5, 6, 7, x6, x7
+        ret
+endfunc
+
+.macro h264_tm16_4rows i0, i1, i2, i3
+        dup             v6.16b,  v4.b[\i0]
+        dup             v7.16b,  v4.b[\i1]
+        dup             v16.16b, v4.b[\i2]
+        dup             v17.16b, v4.b[\i3]
+        dup             v18.16b, v5.b[\i0]
+        dup             v19.16b, v5.b[\i1]
+        dup             v20.16b, v5.b[\i2]
+        dup             v21.16b, v5.b[\i3]
+        uqadd           v6.16b,  v0.16b, v6.16b
+        uqadd           v7.16b,  v0.16b, v7.16b
+        uqadd           v16.16b, v0.16b, v16.16b
+        uqadd           v17.16b, v0.16b, v17.16b
+        uqsub           v6.16b,  v6.16b,  v18.16b
+        uqsub           v7.16b,  v7.16b,  v19.16b
+        uqsub           v16.16b, v16.16b, v20.16b
+        uqsub           v17.16b, v17.16b, v21.16b
+        str             q6,  [x0]
+        str             q7,  [x0, x1]
+        add             x0,  x0,  x4
+        str             q16, [x5]
+        str             q17, [x5, x1]
+        add             x5,  x5,  x4
+.endm
+
+/*
+ * void ff_pred16x16_tm_vp8_neon(uint8_t *src, ptrdiff_t stride)
+ * x0 = src, x1 = stride
+ */
+function ff_pred16x16_tm_vp8_neon, export=1
+        sub             x2, x0, x1              // top = src - stride
+        ldr             q0, [x2]                // top[0..15]
+        ldurb           w4, [x2, #-1]           // tl  = src[-1 - stride]
+        sub             x3, x0, #1
+        ldcol.8         v3, x3, x1, 16
+        dup             v2.16b, w4
+        add             x5, x0, x1, lsl #1
+        lsl             x4, x1, #2
+        uqsub           v4.16b, v3.16b, v2.16b
+        uqsub           v5.16b, v2.16b, v3.16b
+        h264_tm16_4rows  0,  1,  2,  3
+        h264_tm16_4rows  4,  5,  6,  7
+        h264_tm16_4rows  8,  9, 10, 11
+        h264_tm16_4rows 12, 13, 14, 15
+        ret
+endfunc

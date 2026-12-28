@@ -33,10 +33,14 @@ SECTION .text
 
 %macro SAD_INIT 1 ; depth
 cglobal scene_sad%1, 6, 7, 3, src1, stride1, src2, stride2, width, end, x
+    pxor       m1, m1
+    test   widthq, widthq
+    jle .done
+    test     endq, endq
+    jle .done
     add     src1q, widthq
     add     src2q, widthq
     neg    widthq
-    pxor       m1, m1
 %endmacro
 
 %macro PSADQ 4 ; depth, dst, [src2], tmp
@@ -72,9 +76,10 @@ cglobal scene_sad%1, 6, 7, 3, src1, stride1, src2, stride2, width, end, x
     jl .loop
     add     src1q, stride1q
     add     src2q, stride2q
-    sub      endd, 1
+    sub      endq, 1
     jg .nextrow
 
+.done:
     mov         r0q, r6mp
     movu      [r0q], m1      ; sum
 RET

@@ -24,11 +24,21 @@
 
 unsigned ff_blackdetect_8_avx2(const uint8_t *, ptrdiff_t, ptrdiff_t, ptrdiff_t, unsigned);
 unsigned ff_blackdetect_16_avx2(const uint8_t *, ptrdiff_t, ptrdiff_t, ptrdiff_t, unsigned);
+#if ARCH_X86_64 && HAVE_AVX512_EXTERNAL
+unsigned ff_blackdetect_8_avx512(const uint8_t *, ptrdiff_t, ptrdiff_t, ptrdiff_t, unsigned);
+unsigned ff_blackdetect_16_avx512(const uint8_t *, ptrdiff_t, ptrdiff_t, ptrdiff_t, unsigned);
+#endif
 
 av_cold ff_blackdetect_fn ff_blackdetect_get_fn_x86(int depth)
 {
     int cpu_flags = av_get_cpu_flags();
+#if ARCH_X86_64 && HAVE_AVX512_EXTERNAL
+    if (EXTERNAL_AVX512(cpu_flags))
+        return depth == 8 ? ff_blackdetect_8_avx512 : ff_blackdetect_16_avx512;
+#endif
+#if HAVE_AVX2_EXTERNAL
     if (EXTERNAL_AVX2_FAST(cpu_flags))
         return depth == 8 ? ff_blackdetect_8_avx2 : ff_blackdetect_16_avx2;
+#endif
     return NULL;
 }

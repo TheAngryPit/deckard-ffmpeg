@@ -27,13 +27,17 @@ static void FUNC_NAME(SCENE_SAD_PARAMS) {                                     \
     uint64_t sad[MMSIZE / 8] = {0};                                           \
     ptrdiff_t awidth = width & ~(MMSIZE - 1);                                 \
     *sum = 0;                                                                 \
-    ASM_FUNC_NAME(src1, stride1, src2, stride2, awidth, height, sad);         \
-    for (int i = 0; i < MMSIZE / 8; i++)                                      \
-        *sum += sad[i];                                                       \
-    ff_scene_sad_c(src1 + awidth, stride1,                                    \
-                   src2 + awidth, stride2,                                    \
-                   width - awidth, height, sad);                              \
-    *sum += sad[0];                                                           \
+    if (awidth > 0 && height > 0) {                                           \
+        ASM_FUNC_NAME(src1, stride1, src2, stride2, awidth, height, sad);     \
+        for (int i = 0; i < MMSIZE / 8; i++)                                  \
+            *sum += sad[i];                                                   \
+    }                                                                         \
+    if (width > awidth && height > 0) {                                       \
+        ff_scene_sad_c(src1 + awidth, stride1,                                \
+                       src2 + awidth, stride2,                                \
+                       width - awidth, height, sad);                          \
+        *sum += sad[0];                                                       \
+    }                                                                         \
 }
 
 #define SCENE_SAD16_FUNC(FUNC_NAME, ASM_FUNC_NAME, MMSIZE)                    \
@@ -43,13 +47,17 @@ static void FUNC_NAME(SCENE_SAD_PARAMS) {                                     \
     uint64_t sad[MMSIZE / 8] = {0};                                           \
     ptrdiff_t bytes = (width << 1) & ~(MMSIZE - 1);                           \
     *sum = 0;                                                                 \
-    ASM_FUNC_NAME(src1, stride1, src2, stride2, bytes, height, sad);          \
-    for (int i = 0; i < MMSIZE / 8; i++)                                      \
-        *sum += sad[i];                                                       \
-    ff_scene_sad16_c(src1 + bytes, stride1,                                   \
-                     src2 + bytes, stride2,                                   \
-                     width - (bytes >> 1), height, sad);                      \
-    *sum += sad[0];                                                           \
+    if (bytes > 0 && height > 0) {                                            \
+        ASM_FUNC_NAME(src1, stride1, src2, stride2, bytes, height, sad);      \
+        for (int i = 0; i < MMSIZE / 8; i++)                                  \
+            *sum += sad[i];                                                   \
+    }                                                                         \
+    if ((width << 1) > bytes && height > 0) {                                 \
+        ff_scene_sad16_c(src1 + bytes, stride1,                               \
+                         src2 + bytes, stride2,                               \
+                         width - (bytes >> 1), height, sad);                  \
+        *sum += sad[0];                                                       \
+    }                                                                         \
 }
 
 SCENE_SAD_FUNC(scene_sad_sse2, ff_scene_sad8_sse2, 16)

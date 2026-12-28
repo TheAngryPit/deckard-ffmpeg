@@ -259,6 +259,9 @@ cglobal evaluate_lls, 3,4,2, ctx, var, order, i
     ; Load halves rather than movu to avoid store-forwarding stalls, since the
     ; input was initialized immediately prior to this function using scalar math.
     %define coefsq ctxq
+    test    orderd, orderd
+    js      .zero
+    jz      .order0
     mov     id, orderd
     imul    orderd, MAX_VARS
     lea     coefsq, [ctxq + LLSModel.coeff + orderq*8]
@@ -269,17 +272,19 @@ cglobal evaluate_lls, 3,4,2, ctx, var, order, i
     lea   varq, [varq + iq*8]
     neg     iq
     add     iq, 2
+    jge     .tail
 .loop:
     movsd   m1, [varq + iq*8]
     movhpd  m1, [varq + iq*8 + 8]
     mulpd   m1, [coefsq + iq*8]
     addpd   m0, m1
     add     iq, 2
-    jl .loop
-    jg .skip1
+    jl      .loop
+.tail:
+    jg      .skip1
     movsd   m1, [varq + iq*8]
     mulsd   m1, [coefsq + iq*8]
-    addpd   m0, m1
+    addsd   m0, m1
 .skip1:
     movhlps m1, m0
     addsd   m0, m1
@@ -288,3 +293,74 @@ cglobal evaluate_lls, 3,4,2, ctx, var, order, i
     fld   qword r0m
 %endif
     RET
+.order0:
+    movsd   m0, [varq]
+    mulsd   m0, [ctxq + LLSModel.coeff]
+%if ARCH_X86_32
+    movsd  r0m, m0
+    fld   qword r0m
+%endif
+    RET
+.zero:
+    xorpd   m0, m0
+%if ARCH_X86_32
+    movsd  r0m, m0
+    fld   qword r0m
+%endif
+    RET
+
+%if HAVE_FMA3_EXTERNAL
+INIT_YMM fma3
+cglobal evaluate_lls, 3,4,4, ctx, var, order, count
+    %define coefsq ctxq
+    vxorpd      m0, m0, m0
+    test    orderd, orderd
+    js        .end
+    lea     countd, [orderq + 1]
+    shl     orderd, 8
+    lea     coefsq, [ctxq + LLSModel.coeff + orderq]
+    cmp     countd, 8
+    jl      .tail4
+    vxorpd      m1, m1, m1
+ALIGN 16
+.loop8:
+    vmovupd     m2, [varq]
+    vmovupd     m3, [varq + 32]
+    vfmadd231pd m0, m2, [coefsq]
+    vfmadd231pd m1, m3, [coefsq + 32]
+    add       varq, 64
+    add     coefsq, 64
+    sub     countd, 8
+    cmp     countd, 8
+    jge     .loop8
+    vaddpd      m0, m0, m1
+.tail4:
+    test    countd, 4
+    jz      .tail2
+    vmovupd     m2, [varq]
+    vfmadd231pd m0, m2, [coefsq]
+    add       varq, 32
+    add     coefsq, 32
+.tail2:
+    vextractf128 xm1, m0, 1
+    vaddpd     xm0, xm0, xm1
+    test    countd, 2
+    jz      .tail1
+    vmovupd    xm2, [varq]
+    vfmadd231pd xm0, xm2, [coefsq]
+    add       varq, 16
+    add     coefsq, 16
+.tail1:
+    vunpckhpd  xm1, xm0, xm0
+    vaddsd     xm0, xm0, xm1
+    test    countd, 1
+    jz        .end
+    vmovsd     xm2, [varq]
+    vfmadd231sd xm0, xm2, [coefsq]
+.end:
+%if ARCH_X86_32
+    vmovsd     r0m, xm0
+    fld qword  r0m
+%endif
+    RET
+%endif

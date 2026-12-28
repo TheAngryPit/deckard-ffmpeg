@@ -31,6 +31,8 @@ typedef struct SSIMDSPContext {
     double (*ssim_end_line)(const int (*sum0)[4], const int (*sum1)[4], int w);
 } SSIMDSPContext;
 
+void ff_ssim_init(SSIMDSPContext *dsp);
 void ff_ssim_init_x86(SSIMDSPContext *dsp);
+void ff_ssim_init_aarch64(SSIMDSPContext *dsp);
 
 #endif /* AVFILTER_SSIM_H */

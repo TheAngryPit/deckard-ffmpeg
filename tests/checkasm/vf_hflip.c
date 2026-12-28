@@ -51,8 +51,8 @@ static void check_hflip(int step, const char * report_name){
     memset(dst_new, 0, WIDTH_PADDED);
     randomize_buffers(src, WIDTH_PADDED);
 
-    if (step == 2) {
-        w /= 2;
+    if (step > 1) {
+        w /= step;
         for (i = 0; i < 4; i++)
             step_array[i] = step;
     }
@@ -76,4 +76,7 @@ void checkasm_check_vf_hflip(void)
 
     check_hflip(2, "short");
     report("hflip_short");
+
+    check_hflip(4, "dword");
+    report("hflip_dword");
 }

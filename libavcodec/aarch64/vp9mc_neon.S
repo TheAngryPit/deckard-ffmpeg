@@ -1772,3 +1772,640 @@ do_8tap_hv_i8mm_filters 4
 
 DISABLE_I8MM
 #endif /* HAVE_I8MM */
+
+// ============================================================================
+// 8-bit Bilinear MC NEON (exact uint8_t: ((16 - m)*a + m*b + 8) >> 4)
+// Max sum = 16 * 255 = 4080 <= 65535; rshrn #4 is 100% bit-exact, zero stack.
+// ============================================================================
+
+.macro vp9_bilin_16 dst, a, b, w0, w1, t0, t1
+        umull           \t0\().8h,   \a\().8b,  \w0\().8b
+        umull2          \t1\().8h,   \a\().16b, \w0\().16b
+        umlal           \t0\().8h,   \b\().8b,  \w1\().8b
+        umlal2          \t1\().8h,   \b\().16b, \w1\().16b
+        rshrn           \dst\().8b,  \t0\().8h, #4
+        rshrn2          \dst\().16b, \t1\().8h, #4
+.endm
+
+.macro vp9_bilin_8 dst, a, b, w0, w1, t0
+        umull           \t0\().8h,  \a\().8b, \w0\().8b
+        umlal           \t0\().8h,  \b\().8b, \w1\().8b
+        rshrn           \dst\().8b, \t0\().8h, #4
+.endm
+
+.macro do_bilin8_h type, size
+function ff_vp9_\type\()_bilin_\size\()_h_neon, export=1
+        cmp             w4, #0
+        b.le            9f
+        mov             w7, #16
+        sub             w7, w7, w5
+        dup             v0.16b, w7              // 16 - mx
+        dup             v1.16b, w5              // mx
+.if \size == 4
+        cmp             w4, #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             s2,  [x2]
+        ldur            s3,  [x2, #1]
+        add             x7,  x2,  x3
+        ldr             s4,  [x7]
+        ldur            s5,  [x7, #1]
+        add             x2,  x7,  x3
+        ins             v2.s[1], v4.s[0]
+        ins             v3.s[1], v5.s[0]
+        vp9_bilin_8     v4,  v2,  v3,  v0, v1, v6
+.ifc \type,avg
+        ldr             s6,  [x0]
+        add             x8,  x0,  x1
+        ld1             {v6.s}[1], [x8]
+        urhadd          v4.8b, v4.8b, v6.8b
+.endif
+        st1             {v4.s}[0], [x0], x1
+        st1             {v4.s}[1], [x0], x1
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldr             s2,  [x2]
+        ldur            s3,  [x2, #1]
+        vp9_bilin_8     v4,  v2,  v3,  v0, v1, v6
+.ifc \type,avg
+        ldr             s6,  [x0]
+        urhadd          v4.8b, v4.8b, v6.8b
+.endif
+        str             s4,  [x0]
+.elseif \size == 8
+        cmp             w4, #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             d2,  [x2]
+        ldur            d3,  [x2, #1]
+        add             x7,  x2,  x3
+        ldr             d4,  [x7]
+        ldur            d5,  [x7, #1]
+        add             x2,  x7,  x3
+        ins             v2.d[1], v4.d[0]
+        ins             v3.d[1], v5.d[0]
+        vp9_bilin_16    v4,  v2,  v3,  v0, v1, v6, v7
+.ifc \type,avg
+        ldr             d6,  [x0]
+        add             x8,  x0,  x1
+        ld1             {v6.d}[1], [x8]
+        urhadd          v4.16b, v4.16b, v6.16b
+.endif
+        st1             {v4.d}[0], [x0], x1
+        st1             {v4.d}[1], [x0], x1
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldr             d2,  [x2]
+        ldur            d3,  [x2, #1]
+        vp9_bilin_8     v4,  v2,  v3,  v0, v1, v6
+.ifc \type,avg
+        ldr             d6,  [x0]
+        urhadd          v4.8b, v4.8b, v6.8b
+.endif
+        str             d4,  [x0]
+.elseif \size == 16
+        cmp             w4, #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             q2,  [x2]
+        ldur            q3,  [x2, #1]
+        add             x7,  x2,  x3
+        ldr             q4,  [x7]
+        ldur            q5,  [x7, #1]
+        add             x2,  x7,  x3
+        vp9_bilin_16    v16, v2,  v3,  v0, v1, v6, v7
+        vp9_bilin_16    v17, v4,  v5,  v0, v1, v20, v21
+.ifc \type,avg
+        ldr             q18, [x0]
+        add             x8,  x0,  x1
+        ldr             q19, [x8]
+        urhadd          v16.16b, v16.16b, v18.16b
+        urhadd          v17.16b, v17.16b, v19.16b
+.endif
+        str             q16, [x0]
+        add             x0,  x0,  x1
+        str             q17, [x0]
+        add             x0,  x0,  x1
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldr             q2,  [x2]
+        ldur            q3,  [x2, #1]
+        vp9_bilin_16    v16, v2,  v3,  v0, v1, v6, v7
+.ifc \type,avg
+        ldr             q18, [x0]
+        urhadd          v16.16b, v16.16b, v18.16b
+.endif
+        str             q16, [x0]
+.elseif \size == 32
+        .p2align 4
+1:      ldr             q2,  [x2]
+        ldur            q3,  [x2, #1]
+        ldr             q4,  [x2, #16]
+        ldur            q5,  [x2, #17]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v16, v2,  v3,  v0, v1, v6,  v7
+        vp9_bilin_16    v17, v4,  v5,  v0, v1, v20, v21
+.ifc \type,avg
+        ldp             q18, q19, [x0]
+        urhadd          v16.16b, v16.16b, v18.16b
+        urhadd          v17.16b, v17.16b, v19.16b
+.endif
+        stp             q16, q17, [x0]
+        add             x0,  x0,  x1
+        subs            w4,  w4,  #1
+        b.ne            1b
+.else // \size == 64
+        .p2align 4
+1:      ldr             q2,  [x2]
+        ldur            q3,  [x2, #1]
+        ldr             q4,  [x2, #16]
+        ldur            q5,  [x2, #17]
+        vp9_bilin_16    v16, v2,  v3,  v0, v1, v6,  v7
+        vp9_bilin_16    v17, v4,  v5,  v0, v1, v20, v21
+        ldr             q2,  [x2, #32]
+        ldur            q3,  [x2, #33]
+        ldr             q4,  [x2, #48]
+        ldur            q5,  [x2, #49]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v18, v2,  v3,  v0, v1, v6,  v7
+        vp9_bilin_16    v19, v4,  v5,  v0, v1, v20, v21
+.ifc \type,avg
+        ldp             q22, q23, [x0]
+        ldp             q24, q25, [x0, #32]
+        urhadd          v16.16b, v16.16b, v22.16b
+        urhadd          v17.16b, v17.16b, v23.16b
+        urhadd          v18.16b, v18.16b, v24.16b
+        urhadd          v19.16b, v19.16b, v25.16b
+.endif
+        stp             q16, q17, [x0]
+        stp             q18, q19, [x0, #32]
+        add             x0,  x0,  x1
+        subs            w4,  w4,  #1
+        b.ne            1b
+.endif
+9:      ret
+endfunc
+.endm
+
+.macro do_bilin8_v type, size
+function ff_vp9_\type\()_bilin_\size\()_v_neon, export=1
+        cmp             w4, #0
+        b.le            9f
+        mov             w7, #16
+        sub             w7, w7, w6
+        dup             v0.16b, w7              // 16 - my
+        dup             v1.16b, w6              // my
+.if \size == 4
+        ldr             s2,  [x2]
+        add             x2,  x2,  x3
+        cmp             w4,  #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             s3,  [x2]
+        add             x2,  x2,  x3
+        ldr             s4,  [x2]
+        add             x2,  x2,  x3
+        ins             v2.s[1], v3.s[0]
+        ins             v3.s[1], v4.s[0]
+        vp9_bilin_8     v5,  v2,  v3,  v0, v1, v6
+.ifc \type,avg
+        ldr             s6,  [x0]
+        add             x8,  x0,  x1
+        ld1             {v6.s}[1], [x8]
+        urhadd          v5.8b, v5.8b, v6.8b
+.endif
+        st1             {v5.s}[0], [x0], x1
+        st1             {v5.s}[1], [x0], x1
+        fmov            s2,  s4
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldr             s3,  [x2]
+        vp9_bilin_8     v5,  v2,  v3,  v0, v1, v6
+.ifc \type,avg
+        ldr             s6,  [x0]
+        urhadd          v5.8b, v5.8b, v6.8b
+.endif
+        str             s5,  [x0]
+.elseif \size == 8
+        ldr             d2,  [x2]
+        add             x2,  x2,  x3
+        cmp             w4,  #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             d3,  [x2]
+        add             x2,  x2,  x3
+        ldr             d4,  [x2]
+        add             x2,  x2,  x3
+        ins             v2.d[1], v3.d[0]
+        ins             v3.d[1], v4.d[0]
+        vp9_bilin_16    v5,  v2,  v3,  v0, v1, v6, v7
+.ifc \type,avg
+        ldr             d6,  [x0]
+        add             x8,  x0,  x1
+        ld1             {v6.d}[1], [x8]
+        urhadd          v5.16b, v5.16b, v6.16b
+.endif
+        st1             {v5.d}[0], [x0], x1
+        st1             {v5.d}[1], [x0], x1
+        mov             v2.8b, v4.8b
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldr             d3,  [x2]
+        vp9_bilin_8     v5,  v2,  v3,  v0, v1, v6
+.ifc \type,avg
+        ldr             d6,  [x0]
+        urhadd          v5.8b, v5.8b, v6.8b
+.endif
+        str             d5,  [x0]
+.elseif \size == 16
+        ldr             q2,  [x2]
+        add             x2,  x2,  x3
+        cmp             w4,  #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             q3,  [x2]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v4,  v2,  v3,  v0, v1, v6, v7
+.ifc \type,avg
+        ldr             q16, [x0]
+        urhadd          v4.16b, v4.16b, v16.16b
+.endif
+        str             q4,  [x0]
+        add             x0,  x0,  x1
+        ldr             q2,  [x2]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v5,  v3,  v2,  v0, v1, v6, v7
+.ifc \type,avg
+        ldr             q17, [x0]
+        urhadd          v5.16b, v5.16b, v17.16b
+.endif
+        str             q5,  [x0]
+        add             x0,  x0,  x1
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldr             q3,  [x2]
+        vp9_bilin_16    v4,  v2,  v3,  v0, v1, v6, v7
+.ifc \type,avg
+        ldr             q16, [x0]
+        urhadd          v4.16b, v4.16b, v16.16b
+.endif
+        str             q4,  [x0]
+.elseif \size == 32
+        ldp             q2,  q3,  [x2]
+        add             x2,  x2,  x3
+        cmp             w4,  #2
+        b.lt            2f
+        .p2align 4
+1:      ldp             q4,  q5,  [x2]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v16, v2,  v4,  v0, v1, v6,  v7
+        vp9_bilin_16    v17, v3,  v5,  v0, v1, v20, v21
+.ifc \type,avg
+        ldp             q22, q23, [x0]
+        urhadd          v16.16b, v16.16b, v22.16b
+        urhadd          v17.16b, v17.16b, v23.16b
+.endif
+        stp             q16, q17, [x0]
+        add             x0,  x0,  x1
+        ldp             q2,  q3,  [x2]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v18, v4,  v2,  v0, v1, v6,  v7
+        vp9_bilin_16    v19, v5,  v3,  v0, v1, v20, v21
+.ifc \type,avg
+        ldp             q24, q25, [x0]
+        urhadd          v18.16b, v18.16b, v24.16b
+        urhadd          v19.16b, v19.16b, v25.16b
+.endif
+        stp             q18, q19, [x0]
+        add             x0,  x0,  x1
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldp             q4,  q5,  [x2]
+        vp9_bilin_16    v16, v2,  v4,  v0, v1, v6,  v7
+        vp9_bilin_16    v17, v3,  v5,  v0, v1, v20, v21
+.ifc \type,avg
+        ldp             q22, q23, [x0]
+        urhadd          v16.16b, v16.16b, v22.16b
+        urhadd          v17.16b, v17.16b, v23.16b
+.endif
+        stp             q16, q17, [x0]
+.else // \size == 64
+        ldp             q2,  q3,  [x2]
+        ldp             q4,  q5,  [x2, #32]
+        add             x2,  x2,  x3
+        cmp             w4,  #2
+        b.lt            2f
+        .p2align 4
+1:      ldp             q16, q17, [x2]
+        ldp             q18, q19, [x2, #32]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v20, v2,  v16, v0, v1, v6,  v7
+        vp9_bilin_16    v21, v3,  v17, v0, v1, v28, v29
+        vp9_bilin_16    v22, v4,  v18, v0, v1, v6,  v7
+        vp9_bilin_16    v23, v5,  v19, v0, v1, v28, v29
+.ifc \type,avg
+        ldp             q24, q25, [x0]
+        ldp             q26, q27, [x0, #32]
+        urhadd          v20.16b, v20.16b, v24.16b
+        urhadd          v21.16b, v21.16b, v25.16b
+        urhadd          v22.16b, v22.16b, v26.16b
+        urhadd          v23.16b, v23.16b, v27.16b
+.endif
+        stp             q20, q21, [x0]
+        stp             q22, q23, [x0, #32]
+        add             x0,  x0,  x1
+        ldp             q2,  q3,  [x2]
+        ldp             q4,  q5,  [x2, #32]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v20, v16, v2,  v0, v1, v6,  v7
+        vp9_bilin_16    v21, v17, v3,  v0, v1, v28, v29
+        vp9_bilin_16    v22, v18, v4,  v0, v1, v6,  v7
+        vp9_bilin_16    v23, v19, v5,  v0, v1, v28, v29
+.ifc \type,avg
+        ldp             q24, q25, [x0]
+        ldp             q26, q27, [x0, #32]
+        urhadd          v20.16b, v20.16b, v24.16b
+        urhadd          v21.16b, v21.16b, v25.16b
+        urhadd          v22.16b, v22.16b, v26.16b
+        urhadd          v23.16b, v23.16b, v27.16b
+.endif
+        stp             q20, q21, [x0]
+        stp             q22, q23, [x0, #32]
+        add             x0,  x0,  x1
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldp             q16, q17, [x2]
+        ldp             q18, q19, [x2, #32]
+        vp9_bilin_16    v20, v2,  v16, v0, v1, v6,  v7
+        vp9_bilin_16    v21, v3,  v17, v0, v1, v28, v29
+        vp9_bilin_16    v22, v4,  v18, v0, v1, v6,  v7
+        vp9_bilin_16    v23, v5,  v19, v0, v1, v28, v29
+.ifc \type,avg
+        ldp             q24, q25, [x0]
+        ldp             q26, q27, [x0, #32]
+        urhadd          v20.16b, v20.16b, v24.16b
+        urhadd          v21.16b, v21.16b, v25.16b
+        urhadd          v22.16b, v22.16b, v26.16b
+        urhadd          v23.16b, v23.16b, v27.16b
+.endif
+        stp             q20, q21, [x0]
+        stp             q22, q23, [x0, #32]
+.endif
+9:      ret
+endfunc
+.endm
+
+// Register-fused 1-pass 2D 8-bit Bilinear HV (zero stack buffer, ping-pong rows)
+.macro do_bilin8_hv type, size
+function ff_vp9_\type\()_bilin_\size\()_hv_neon, export=1
+        cmp             w4, #0
+        b.le            9f
+        mov             w7, #16
+        sub             w8, w7, w5
+        sub             w9, w7, w6
+        dup             v0.16b, w8              // 16 - mx
+        dup             v1.16b, w5              // mx
+        dup             v2.16b, w9              // 16 - my
+        dup             v3.16b, w6              // my
+.if \size == 4
+        ldr             s16, [x2]
+        ldur            s17, [x2, #1]
+        add             x2,  x2,  x3
+        vp9_bilin_8     v4,  v16, v17, v0, v1, v24
+        cmp             w4,  #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             s16, [x2]
+        ldur            s17, [x2, #1]
+        add             x2,  x2,  x3
+        vp9_bilin_8     v5,  v16, v17, v0, v1, v24
+        vp9_bilin_8     v20, v4,  v5,  v2, v3, v25
+.ifc \type,avg
+        ldr             s26, [x0]
+        urhadd          v20.8b, v20.8b, v26.8b
+.endif
+        str             s20, [x0]
+        add             x0,  x0,  x1
+        ldr             s16, [x2]
+        ldur            s17, [x2, #1]
+        add             x2,  x2,  x3
+        vp9_bilin_8     v4,  v16, v17, v0, v1, v24
+        vp9_bilin_8     v21, v5,  v4,  v2, v3, v25
+.ifc \type,avg
+        ldr             s26, [x0]
+        urhadd          v21.8b, v21.8b, v26.8b
+.endif
+        str             s21, [x0]
+        add             x0,  x0,  x1
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldr             s16, [x2]
+        ldur            s17, [x2, #1]
+        vp9_bilin_8     v5,  v16, v17, v0, v1, v24
+        vp9_bilin_8     v20, v4,  v5,  v2, v3, v25
+.ifc \type,avg
+        ldr             s26, [x0]
+        urhadd          v20.8b, v20.8b, v26.8b
+.endif
+        str             s20, [x0]
+.elseif \size == 8
+        ldr             d16, [x2]
+        ldur            d17, [x2, #1]
+        add             x2,  x2,  x3
+        vp9_bilin_8     v4,  v16, v17, v0, v1, v24
+        cmp             w4,  #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             d16, [x2]
+        ldur            d17, [x2, #1]
+        add             x2,  x2,  x3
+        vp9_bilin_8     v5,  v16, v17, v0, v1, v24
+        vp9_bilin_8     v20, v4,  v5,  v2, v3, v25
+.ifc \type,avg
+        ldr             d26, [x0]
+        urhadd          v20.8b, v20.8b, v26.8b
+.endif
+        str             d20, [x0]
+        add             x0,  x0,  x1
+        ldr             d16, [x2]
+        ldur            d17, [x2, #1]
+        add             x2,  x2,  x3
+        vp9_bilin_8     v4,  v16, v17, v0, v1, v24
+        vp9_bilin_8     v21, v5,  v4,  v2, v3, v25
+.ifc \type,avg
+        ldr             d26, [x0]
+        urhadd          v21.8b, v21.8b, v26.8b
+.endif
+        str             d21, [x0]
+        add             x0,  x0,  x1
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldr             d16, [x2]
+        ldur            d17, [x2, #1]
+        vp9_bilin_8     v5,  v16, v17, v0, v1, v24
+        vp9_bilin_8     v20, v4,  v5,  v2, v3, v25
+.ifc \type,avg
+        ldr             d26, [x0]
+        urhadd          v20.8b, v20.8b, v26.8b
+.endif
+        str             d20, [x0]
+.elseif \size == 16
+        ldr             q16, [x2]
+        ldur            q17, [x2, #1]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v4,  v16, v17, v0, v1, v24, v25
+        cmp             w4,  #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             q16, [x2]
+        ldur            q17, [x2, #1]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v5,  v16, v17, v0, v1, v24, v25
+        vp9_bilin_16    v20, v4,  v5,  v2, v3, v26, v27
+.ifc \type,avg
+        ldr             q28, [x0]
+        urhadd          v20.16b, v20.16b, v28.16b
+.endif
+        str             q20, [x0]
+        add             x0,  x0,  x1
+        ldr             q16, [x2]
+        ldur            q17, [x2, #1]
+        add             x2,  x2,  x3
+        vp9_bilin_16    v4,  v16, v17, v0, v1, v24, v25
+        vp9_bilin_16    v21, v5,  v4,  v2, v3, v26, v27
+.ifc \type,avg
+        ldr             q28, [x0]
+        urhadd          v21.16b, v21.16b, v28.16b
+.endif
+        str             q21, [x0]
+        add             x0,  x0,  x1
+        sub             w4,  w4,  #2
+        cmp             w4,  #2
+        b.ge            1b
+2:      cbz             w4,  9f
+        ldr             q16, [x2]
+        ldur            q17, [x2, #1]
+        vp9_bilin_16    v5,  v16, v17, v0, v1, v24, v25
+        vp9_bilin_16    v20, v4,  v5,  v2, v3, v26, v27
+.ifc \type,avg
+        ldr             q28, [x0]
+        urhadd          v20.16b, v20.16b, v28.16b
+.endif
+        str             q20, [x0]
+.else // \size == 32 or 64 (1 or 2 vertical strips of 32 pixels)
+.if \size == 64
+        mov             x10, #2
+0:      mov             x11, x0
+        mov             x12, x2
+        mov             w13, w4
+.else
+        mov             x11, x0
+        mov             x12, x2
+        mov             w13, w4
+.endif
+        ldr             q16, [x12]
+        ldur            q17, [x12, #1]
+        ldr             q18, [x12, #16]
+        ldur            q19, [x12, #17]
+        add             x12, x12, x3
+        vp9_bilin_16    v4,  v16, v17, v0, v1, v24, v25
+        vp9_bilin_16    v5,  v18, v19, v0, v1, v26, v27
+        cmp             w13, #2
+        b.lt            2f
+        .p2align 4
+1:      ldr             q16, [x12]
+        ldur            q17, [x12, #1]
+        ldr             q18, [x12, #16]
+        ldur            q19, [x12, #17]
+        add             x12, x12, x3
+        vp9_bilin_16    v6,  v16, v17, v0, v1, v24, v25
+        vp9_bilin_16    v7,  v18, v19, v0, v1, v26, v27
+        vp9_bilin_16    v20, v4,  v6,  v2, v3, v24, v25
+        vp9_bilin_16    v21, v5,  v7,  v2, v3, v26, v27
+.ifc \type,avg
+        ldp             q28, q29, [x11]
+        urhadd          v20.16b, v20.16b, v28.16b
+        urhadd          v21.16b, v21.16b, v29.16b
+.endif
+        stp             q20, q21, [x11]
+        add             x11, x11, x1
+        ldr             q16, [x12]
+        ldur            q17, [x12, #1]
+        ldr             q18, [x12, #16]
+        ldur            q19, [x12, #17]
+        add             x12, x12, x3
+        vp9_bilin_16    v4,  v16, v17, v0, v1, v24, v25
+        vp9_bilin_16    v5,  v18, v19, v0, v1, v26, v27
+        vp9_bilin_16    v22, v6,  v4,  v2, v3, v24, v25
+        vp9_bilin_16    v23, v7,  v5,  v2, v3, v26, v27
+.ifc \type,avg
+        ldp             q28, q29, [x11]
+        urhadd          v22.16b, v22.16b, v28.16b
+        urhadd          v23.16b, v23.16b, v29.16b
+.endif
+        stp             q22, q23, [x11]
+        add             x11, x11, x1
+        sub             w13, w13, #2
+        cmp             w13, #2
+        b.ge            1b
+2:      cbz             w13, 3f
+        ldr             q16, [x12]
+        ldur            q17, [x12, #1]
+        ldr             q18, [x12, #16]
+        ldur            q19, [x12, #17]
+        vp9_bilin_16    v6,  v16, v17, v0, v1, v24, v25
+        vp9_bilin_16    v7,  v18, v19, v0, v1, v26, v27
+        vp9_bilin_16    v20, v4,  v6,  v2, v3, v24, v25
+        vp9_bilin_16    v21, v5,  v7,  v2, v3, v26, v27
+.ifc \type,avg
+        ldp             q28, q29, [x11]
+        urhadd          v20.16b, v20.16b, v28.16b
+        urhadd          v21.16b, v21.16b, v29.16b
+.endif
+        stp             q20, q21, [x11]
+3:
+.if \size == 64
+        add             x0,  x0,  #32
+        add             x2,  x2,  #32
+        subs            x10, x10, #1
+        b.ne            0b
+.endif
+.endif
+9:      ret
+endfunc
+.endm
+
+.macro do_bilin8_size size
+do_bilin8_h  put, \size
+do_bilin8_h  avg, \size
+do_bilin8_v  put, \size
+do_bilin8_v  avg, \size
+do_bilin8_hv put, \size
+do_bilin8_hv avg, \size
+.endm
+
+do_bilin8_size 64
+do_bilin8_size 32
+do_bilin8_size 16
+do_bilin8_size 8
+do_bilin8_size 4

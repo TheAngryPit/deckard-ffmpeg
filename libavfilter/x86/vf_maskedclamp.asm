@@ -34,6 +34,8 @@ SECTION .text
 INIT_XMM sse2
 cglobal maskedclamp8, 5,5,5, src, dst, dark, bright, w, undershoot, overshoot
     movsxdifnidn wq, wd
+    test         wq, wq
+    jle .end
 
     add        srcq, wq
     add       darkq, wq
@@ -57,15 +59,19 @@ cglobal maskedclamp8, 5,5,5, src, dst, dark, bright, w, undershoot, overshoot
         psubusb               m1, m3
         paddusb               m2, m4
         CLIPUB                m0, m1, m2
-        mova         [dstq + wq], m0
+        movu         [dstq + wq], m0
 
         add                   wq, mmsize
         jl .loop
+    .end:
     RET
 
 INIT_XMM sse4
 cglobal maskedclamp16, 5,5,5, src, dst, dark, bright, w, undershoot, overshoot
-    shl          wd, 1
+    movsxdifnidn wq, wd
+    test         wq, wq
+    jle .end
+    shl          wq, 1
 
     add        srcq, wq
     add       darkq, wq
@@ -88,8 +94,9 @@ cglobal maskedclamp16, 5,5,5, src, dst, dark, bright, w, undershoot, overshoot
         paddusw               m2, m4
         pmaxuw                m0, m1
         pminuw                m0, m2
-        mova         [dstq + wq], m0
+        movu         [dstq + wq], m0
 
         add                   wq, mmsize
         jl .loop
+    .end:
     RET

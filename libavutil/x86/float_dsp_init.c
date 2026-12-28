@@ -59,6 +59,8 @@ void ff_vector_fmul_window_sse(float *dst, const float *src0,
                                const float *src1, const float *win, int len);
 void ff_vector_fmul_window_avx2(float *dst, const float *src0,
                                 const float *src1, const float *win, int len);
+void ff_vector_fmul_window_fma3(float *dst, const float *src0,
+                                const float *src1, const float *win, int len);
 
 void ff_vector_fmul_add_sse(float *dst, const float *src0, const float *src1,
                             const float *src2, int len);
@@ -79,9 +81,23 @@ float ff_scalarproduct_float_fma3(const float *v1, const float *v2, int order);
 
 double ff_scalarproduct_double_sse2(const double *v1, const double *v2, size_t order);
 double ff_scalarproduct_double_avx(const double *v1, const double *v2, size_t order);
+double ff_scalarproduct_double_fma3(const double *v1, const double *v2, size_t order);
 
 void ff_butterflies_float_sse(float *restrict src0, float *restrict src1, int len);
 void ff_butterflies_float_avx(float *restrict src0, float *restrict src1, int len);
+
+#if ARCH_X86_64
+void ff_vector_fmul_avx512(float *dst, const float *src0, const float *src1, int len);
+void ff_vector_fmul_add_avx512(float *dst, const float *src0, const float *src1,
+                               const float *src2, int len);
+void ff_vector_fmac_scalar_avx512(float *dst, const float *src, float mul, int len);
+void ff_vector_fmul_scalar_avx512(float *dst, const float *src, float mul, int len);
+void ff_vector_fmul_window_avx512(float *dst, const float *src0,
+                                  const float *src1, const float *win, int len);
+void ff_butterflies_float_avx512(float *restrict src0, float *restrict src1, int len);
+float ff_scalarproduct_float_avx512(const float *v1, const float *v2, int len);
+double ff_scalarproduct_double_avx512(const double *v1, const double *v2, size_t len);
+#endif
 
 av_cold void ff_float_dsp_init_x86(AVFloatDSPContext *fdsp)
 {
@@ -120,9 +136,23 @@ av_cold void ff_float_dsp_init_x86(AVFloatDSPContext *fdsp)
         fdsp->vector_fmul_window  = ff_vector_fmul_window_avx2;
     }
     if (EXTERNAL_FMA3_FAST(cpu_flags)) {
-        fdsp->vector_fmac_scalar = ff_vector_fmac_scalar_fma3;
-        fdsp->vector_fmul_add    = ff_vector_fmul_add_fma3;
-        fdsp->vector_dmac_scalar = ff_vector_dmac_scalar_fma3;
-        fdsp->scalarproduct_float = ff_scalarproduct_float_fma3;
+        fdsp->vector_fmac_scalar   = ff_vector_fmac_scalar_fma3;
+        fdsp->vector_fmul_add      = ff_vector_fmul_add_fma3;
+        fdsp->vector_dmac_scalar   = ff_vector_dmac_scalar_fma3;
+        fdsp->vector_fmul_window   = ff_vector_fmul_window_fma3;
+        fdsp->scalarproduct_float  = ff_scalarproduct_float_fma3;
+        fdsp->scalarproduct_double = ff_scalarproduct_double_fma3;
     }
+#if ARCH_X86_64
+    if (EXTERNAL_AVX512(cpu_flags)) {
+        fdsp->vector_fmul          = ff_vector_fmul_avx512;
+        fdsp->vector_fmul_add      = ff_vector_fmul_add_avx512;
+        fdsp->vector_fmac_scalar   = ff_vector_fmac_scalar_avx512;
+        fdsp->vector_fmul_scalar   = ff_vector_fmul_scalar_avx512;
+        fdsp->vector_fmul_window   = ff_vector_fmul_window_avx512;
+        fdsp->butterflies_float    = ff_butterflies_float_avx512;
+        fdsp->scalarproduct_float  = ff_scalarproduct_float_avx512;
+        fdsp->scalarproduct_double = ff_scalarproduct_double_avx512;
+    }
+#endif
 }

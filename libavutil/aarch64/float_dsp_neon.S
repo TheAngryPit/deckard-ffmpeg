@@ -91,6 +91,8 @@ function ff_vector_fmul_scalar_neon, export=1
 endfunc
 
 function ff_vector_dmul_scalar_neon, export=1
+        cmp             w2,  #8
+        b.lt            3f
         dup             v16.2d, v0.d[0]
         ld1             {v0.2d, v1.2d}, [x1], #32
 1:      subs            w2,  w2,  #8
@@ -100,10 +102,51 @@ function ff_vector_dmul_scalar_neon, export=1
         fmul            v2.2d,  v2.2d,  v16.2d
         st1             {v0.2d, v1.2d}, [x0], #32
         fmul            v3.2d,  v3.2d,  v16.2d
+        b.le            2f
         ld1             {v0.2d, v1.2d}, [x1], #32
         st1             {v2.2d, v3.2d}, [x0], #32
+        b               1b
+2:      st1             {v2.2d, v3.2d}, [x0], #32
+3:      ret
+endfunc
+
+function ff_vector_dmul_neon, export=1
+        cmp             w3,  #8
+        b.lt            2f
+1:      ldp             q0,  q1,  [x1], #32
+        ldp             q2,  q3,  [x1], #32
+        ldp             q4,  q5,  [x2], #32
+        ldp             q6,  q7,  [x2], #32
+        subs            w3,  w3,  #8
+        fmul            v16.2d, v0.2d,  v4.2d
+        fmul            v17.2d, v1.2d,  v5.2d
+        fmul            v18.2d, v2.2d,  v6.2d
+        fmul            v19.2d, v3.2d,  v7.2d
+        stp             q16, q17, [x0], #32
+        stp             q18, q19, [x0], #32
         b.gt            1b
-        ret
+2:      ret
+endfunc
+
+function ff_vector_dmac_scalar_neon, export=1
+        cmp             w2,  #8
+        b.lt            2f
+        dup             v1.2d,  v0.d[0]
+        add             x0,  x0,  #32
+        add             x1,  x1,  #32
+1:      ldp             q16, q17, [x0, #-32]
+        ldp             q18, q19, [x0]
+        ldp             q4,  q5,  [x1, #-32]
+        ldp             q6,  q7,  [x1], #64
+        subs            w2,  w2,  #8
+        fmla            v16.2d, v4.2d,  v1.2d
+        fmla            v17.2d, v5.2d,  v1.2d
+        fmla            v18.2d, v6.2d,  v1.2d
+        fmla            v19.2d, v7.2d,  v1.2d
+        stp             q16, q17, [x0, #-32]
+        stp             q18, q19, [x0], #64
+        b.gt            1b
+2:      ret
 endfunc
 
 .macro fmul_win8 fwd_off, bwd_off

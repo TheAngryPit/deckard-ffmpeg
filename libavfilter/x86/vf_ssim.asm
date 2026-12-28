@@ -33,9 +33,13 @@ SECTION .text
 %macro SSIM_4X4_LINE 1
 %if ARCH_X86_64
 cglobal ssim_4x4_line, 6, 8, %1, buf, buf_stride, ref, ref_stride, sums, w, buf_stride3, ref_stride3
+    test              wd, wd
+    jle .end
 %else
 cglobal ssim_4x4_line, 5, 7, %1, buf, buf_stride, ref, ref_stride, sums, buf_stride3, ref_stride3
 %define wd r5mp
+    cmp       dword r5m, 0
+    jle .end
 %endif
     lea     ref_stride3q, [ref_strideq*3]
     lea     buf_stride3q, [buf_strideq*3]
@@ -156,6 +160,7 @@ cglobal ssim_4x4_line, 5, 7, %1, buf, buf_stride, ref, ref_stride, sums, buf_str
     add            sumsq, mmsize*2
     sub               wd, mmsize/8
     jg .loop
+.end:
     RET
 %endmacro
 
@@ -168,10 +173,207 @@ INIT_XMM xop
 SSIM_4X4_LINE 8
 %endif
 
+%if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+INIT_YMM avx2
+cglobal ssim_4x4_line, 6, 8, 11, buf, buf_stride, ref, ref_stride, sums, w, buf_stride3, ref_stride3
+    test              wd, wd
+    jle .end
+    lea     ref_stride3q, [ref_strideq*3]
+    lea     buf_stride3q, [buf_strideq*3]
+    vbroadcasti128   m10, [pw_1]
+
+    sub               wd, 4
+    jl .tail2
+.loop4:
+    vpmovzxbw         m0, [bufq+buf_strideq*0]
+    vpmovzxbw         m1, [refq+ref_strideq*0]
+    vpmovzxbw         m2, [bufq+buf_strideq*1]
+    vpmovzxbw         m3, [refq+ref_strideq*1]
+    vpmaddwd          m4, m0, m0
+    vpmaddwd          m5, m1, m1
+    vpmaddwd          m8, m2, m2
+    vpmaddwd          m9, m3, m3
+    vpaddd            m4, m4, m5
+    vpaddd            m8, m8, m9
+    vpmaddwd          m6, m0, m1
+    vpmaddwd          m5, m2, m3
+    vpaddw            m0, m0, m2
+    vpaddw            m1, m1, m3
+    vpaddd            m4, m4, m8
+    vpaddd            m6, m6, m5
+
+    vpmovzxbw         m2, [bufq+buf_strideq*2]
+    vpmovzxbw         m3, [refq+ref_strideq*2]
+    vpmaddwd          m8, m2, m2
+    vpmaddwd          m9, m3, m3
+    vpmaddwd          m5, m2, m3
+    vpaddw            m0, m0, m2
+    vpaddw            m1, m1, m3
+    vpaddd            m8, m8, m9
+    vpaddd            m6, m6, m5
+    vpaddd            m4, m4, m8
+
+    vpmovzxbw         m2, [bufq+buf_stride3q]
+    vpmovzxbw         m3, [refq+ref_stride3q]
+    vpmaddwd          m8, m2, m2
+    vpmaddwd          m9, m3, m3
+    vpmaddwd          m5, m2, m3
+    vpaddw            m0, m0, m2
+    vpaddw            m1, m1, m3
+    vpaddd            m8, m8, m9
+    vpaddd            m6, m6, m5
+    vpaddd            m4, m4, m8
+
+    vpmaddwd          m0, m0, m10
+    vpmaddwd          m1, m1, m10
+    vphaddd           m0, m0, m4
+    vphaddd           m1, m1, m6
+    vpunpckhdq        m2, m0, m1
+    vpunpckldq        m0, m0, m1
+    vpunpckhqdq       m1, m0, m2
+    vpunpcklqdq       m0, m0, m2
+
+    movu      [sumsq+ 0], xm0
+    movu      [sumsq+16], xm1
+    vextracti128 [sumsq+32], m0, 1
+    vextracti128 [sumsq+48], m1, 1
+
+    add             bufq, 16
+    add             refq, 16
+    add            sumsq, 64
+    sub               wd, 4
+    jge .loop4
+
+.tail2:
+    add               wd, 4
+    cmp               wd, 2
+    jl .tail1
+
+    vpmovzxbw        xm0, [bufq+buf_strideq*0]
+    vpmovzxbw        xm1, [refq+ref_strideq*0]
+    vpmovzxbw        xm2, [bufq+buf_strideq*1]
+    vpmovzxbw        xm3, [refq+ref_strideq*1]
+    vpmaddwd         xm4, xm0, xm0
+    vpmaddwd         xm5, xm1, xm1
+    vpmaddwd         xm8, xm2, xm2
+    vpmaddwd         xm9, xm3, xm3
+    vpaddd           xm4, xm4, xm5
+    vpaddd           xm8, xm8, xm9
+    vpmaddwd         xm6, xm0, xm1
+    vpmaddwd         xm5, xm2, xm3
+    vpaddw           xm0, xm0, xm2
+    vpaddw           xm1, xm1, xm3
+    vpaddd           xm4, xm4, xm8
+    vpaddd           xm6, xm6, xm5
+
+    vpmovzxbw        xm2, [bufq+buf_strideq*2]
+    vpmovzxbw        xm3, [refq+ref_strideq*2]
+    vpmaddwd         xm8, xm2, xm2
+    vpmaddwd         xm9, xm3, xm3
+    vpmaddwd         xm5, xm2, xm3
+    vpaddw           xm0, xm0, xm2
+    vpaddw           xm1, xm1, xm3
+    vpaddd           xm8, xm8, xm9
+    vpaddd           xm6, xm6, xm5
+    vpaddd           xm4, xm4, xm8
+
+    vpmovzxbw        xm2, [bufq+buf_stride3q]
+    vpmovzxbw        xm3, [refq+ref_stride3q]
+    vpmaddwd         xm8, xm2, xm2
+    vpmaddwd         xm9, xm3, xm3
+    vpmaddwd         xm5, xm2, xm3
+    vpaddw           xm0, xm0, xm2
+    vpaddw           xm1, xm1, xm3
+    vpaddd           xm8, xm8, xm9
+    vpaddd           xm6, xm6, xm5
+    vpaddd           xm4, xm4, xm8
+
+    vpmaddwd         xm0, xm0, xm10
+    vpmaddwd         xm1, xm1, xm10
+    vphaddd          xm0, xm0, xm4
+    vphaddd          xm1, xm1, xm6
+    vpunpckhdq       xm2, xm0, xm1
+    vpunpckldq       xm0, xm0, xm1
+    vpunpckhqdq      xm1, xm0, xm2
+    vpunpcklqdq      xm0, xm0, xm2
+
+    movu      [sumsq+ 0], xm0
+    movu      [sumsq+16], xm1
+    add             bufq, 8
+    add             refq, 8
+    add            sumsq, 32
+    sub               wd, 2
+
+.tail1:
+    test              wd, wd
+    jle .end
+
+    vmovd            xm0, [bufq+buf_strideq*0]
+    vmovd            xm1, [refq+ref_strideq*0]
+    vpmovzxbw        xm0, xm0
+    vpmovzxbw        xm1, xm1
+    vmovd            xm2, [bufq+buf_strideq*1]
+    vmovd            xm3, [refq+ref_strideq*1]
+    vpmovzxbw        xm2, xm2
+    vpmovzxbw        xm3, xm3
+    vpmaddwd         xm4, xm0, xm0
+    vpmaddwd         xm5, xm1, xm1
+    vpmaddwd         xm8, xm2, xm2
+    vpmaddwd         xm9, xm3, xm3
+    vpaddd           xm4, xm4, xm5
+    vpaddd           xm8, xm8, xm9
+    vpmaddwd         xm6, xm0, xm1
+    vpmaddwd         xm5, xm2, xm3
+    vpaddw           xm0, xm0, xm2
+    vpaddw           xm1, xm1, xm3
+    vpaddd           xm4, xm4, xm8
+    vpaddd           xm6, xm6, xm5
+
+    vmovd            xm2, [bufq+buf_strideq*2]
+    vmovd            xm3, [refq+ref_strideq*2]
+    vpmovzxbw        xm2, xm2
+    vpmovzxbw        xm3, xm3
+    vpmaddwd         xm8, xm2, xm2
+    vpmaddwd         xm9, xm3, xm3
+    vpmaddwd         xm5, xm2, xm3
+    vpaddw           xm0, xm0, xm2
+    vpaddw           xm1, xm1, xm3
+    vpaddd           xm8, xm8, xm9
+    vpaddd           xm6, xm6, xm5
+    vpaddd           xm4, xm4, xm8
+
+    vmovd            xm2, [bufq+buf_stride3q]
+    vmovd            xm3, [refq+ref_stride3q]
+    vpmovzxbw        xm2, xm2
+    vpmovzxbw        xm3, xm3
+    vpmaddwd         xm8, xm2, xm2
+    vpmaddwd         xm9, xm3, xm3
+    vpmaddwd         xm5, xm2, xm3
+    vpaddw           xm0, xm0, xm2
+    vpaddw           xm1, xm1, xm3
+    vpaddd           xm8, xm8, xm9
+    vpaddd           xm6, xm6, xm5
+    vpaddd           xm4, xm4, xm8
+
+    vpmaddwd         xm0, xm0, xm10
+    vpmaddwd         xm1, xm1, xm10
+    vphaddd          xm0, xm0, xm4
+    vphaddd          xm1, xm1, xm6
+    vpunpckhdq       xm2, xm0, xm1
+    vpunpckldq       xm0, xm0, xm1
+    vpunpcklqdq      xm0, xm0, xm2
+
+    movu         [sumsq], xm0
+.end:
+    RET
+%endif
+
 INIT_XMM sse4
 cglobal ssim_end_line, 3, 3, 7, sum0, sum1, w
     pxor              m0, m0
     pxor              m6, m6
+    test              wd, wd
+    jle              .end
 .loop:
     mova              m1, [sum0q+mmsize*0]
     mova              m2, [sum0q+mmsize*1]
@@ -255,3 +457,128 @@ cglobal ssim_end_line, 3, 3, 7, sum0, sum1, w
     fld        qword r0m
 %endif
     RET
+
+%if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+INIT_YMM avx2
+cglobal ssim_end_line, 3, 3, 10, sum0, sum1, w
+    vxorpd            m0, m0, m0
+    test              wd, wd
+    jle .ret
+    vxorpd            m6, m6, m6
+    vpbroadcastd      m8, [ssim_c2]
+    vpbroadcastd      m9, [ssim_c1]
+
+    sub               wd, 8
+    jl .tail_setup
+.loop:
+    movu              m1, [sum0q+ 0]
+    movu              m2, [sum0q+32]
+    movu              m3, [sum0q+64]
+    movu              m4, [sum0q+96]
+    movu             xm5, [sum0q+128]
+    vpaddd            m1, m1, [sum1q+ 0]
+    vpaddd            m2, m2, [sum1q+32]
+    vpaddd            m3, m3, [sum1q+64]
+    vpaddd            m4, m4, [sum1q+96]
+    vpaddd           xm5, xm5, [sum1q+128]
+
+    vperm2i128        m7, m1, m2, 0x21
+    vpaddd            m1, m1, m7
+    vperm2i128        m7, m2, m3, 0x21
+    vpaddd            m2, m2, m7
+    vperm2i128        m7, m3, m4, 0x21
+    vpaddd            m3, m3, m7
+    vperm2i128        m7, m4, m5, 0x21
+    vpaddd            m4, m4, m7
+
+    TRANSPOSE4x4D      1, 2, 3, 4, 5
+
+    vpslld            m3, m3, 6
+    vpslld            m4, m4, 6
+    vpmulld           m5, m1, m2
+    vpmulld           m1, m1, m1
+    vpmulld           m2, m2, m2
+    vpsubd            m3, m3, m1
+    vpsubd            m4, m4, m5
+    vpsubd            m3, m3, m2
+
+    vpaddd            m4, m4, m4
+    vpaddd            m5, m5, m5
+    vpaddd            m1, m1, m2
+    vpaddd            m3, m3, m8
+    vpaddd            m4, m4, m8
+    vpaddd            m5, m5, m9
+    vpaddd            m1, m1, m9
+
+    vcvtdq2ps         m3, m3
+    vcvtdq2ps         m4, m4
+    vcvtdq2ps         m5, m5
+    vcvtdq2ps         m1, m1
+    vmulps            m4, m4, m5
+    vmulps            m3, m3, m1
+    vdivps            m4, m4, m3
+
+    vcvtps2pd         m3, xm4
+    vextractf128     xm4, m4, 1
+    vcvtps2pd         m4, xm4
+    vaddpd            m0, m0, m3
+    vaddpd            m6, m6, m4
+
+    add            sum0q, 128
+    add            sum1q, 128
+    sub               wd, 8
+    jge .loop
+
+.tail_setup:
+    vaddpd            m0, m0, m6
+    vextractf128     xm1, m0, 1
+    vaddpd           xm0, xm0, xm1
+    vunpckhpd        xm1, xm0, xm0
+    vaddsd           xm0, xm0, xm1
+
+    add               wd, 8
+    jz .ret
+
+.tail:
+    movu             xm1, [sum0q+ 0]
+    vpaddd           xm1, xm1, [sum1q+ 0]
+    vpaddd           xm1, xm1, [sum0q+16]
+    vpaddd           xm1, xm1, [sum1q+16]
+    vpshufd          xm2, xm1, 0x55
+    vpshufd          xm3, xm1, 0xAA
+    vpshufd          xm4, xm1, 0xFF
+
+    vpslld           xm3, xm3, 6
+    vpslld           xm4, xm4, 6
+    vpmulld          xm5, xm1, xm2
+    vpmulld          xm1, xm1, xm1
+    vpmulld          xm2, xm2, xm2
+    vpsubd           xm3, xm3, xm1
+    vpsubd           xm4, xm4, xm5
+    vpsubd           xm3, xm3, xm2
+
+    vpaddd           xm4, xm4, xm4
+    vpaddd           xm5, xm5, xm5
+    vpaddd           xm1, xm1, xm2
+    vpaddd           xm3, xm3, xm8
+    vpaddd           xm4, xm4, xm8
+    vpaddd           xm5, xm5, xm9
+    vpaddd           xm1, xm1, xm9
+
+    vcvtdq2ps        xm3, xm3
+    vcvtdq2ps        xm4, xm4
+    vcvtdq2ps        xm5, xm5
+    vcvtdq2ps        xm1, xm1
+    vmulss           xm4, xm4, xm5
+    vmulss           xm3, xm3, xm1
+    vdivss           xm4, xm4, xm3
+    vcvtss2sd        xm4, xm4, xm4
+    vaddsd           xm0, xm0, xm4
+
+    add            sum0q, 16
+    add            sum1q, 16
+    dec               wd
+    jg .tail
+.ret:
+    RET
+%endif

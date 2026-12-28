@@ -380,7 +380,6 @@ av_cold void ff_h264dsp_init_x86(H264DSPContext *c, const int bit_depth,
             c->biweight_pixels_tab[2] = ff_h264_biweight_4_10_sse4;
         }
         if (EXTERNAL_AVX(cpu_flags)) {
-            c->idct_dc_add  =
             c->idct_add     = ff_h264_idct_add_10_avx;
             c->idct8_dc_add = ff_h264_idct8_dc_add_10_avx;
 

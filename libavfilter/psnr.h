@@ -30,5 +30,6 @@ typedef struct PSNRDSPContext {
 
 void ff_psnr_init(PSNRDSPContext *dsp, int bpp);
 void ff_psnr_init_x86(PSNRDSPContext *dsp, int bpp);
+void ff_psnr_init_aarch64(PSNRDSPContext *dsp, int bpp);
 
 #endif /* AVFILTER_PSNR_H */

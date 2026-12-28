@@ -22,8 +22,9 @@
 
 %include "libavutil/x86/x86util.asm"
 
-SECTION_RODATA 32
-pd_reverse: dd 7, 6, 5, 4, 3, 2, 1, 0
+SECTION_RODATA 64
+pd_reverse16: dd 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
+pd_reverse:   dd  7,  6,  5,  4,  3,  2, 1, 0
 
 SECTION .text
 
@@ -433,6 +434,61 @@ ALIGN 16
     RET
 %endif
 
+%if HAVE_FMA3_EXTERNAL
+INIT_YMM fma3
+cglobal vector_fmul_window, 5, 6, 6, dst, src0, src1, win, len, len1
+    test    lend, lend
+    jle     .end
+    shl     lend, 2
+    mov    len1q, lenq
+    add    src0q, lenq
+    add     dstq, lenq
+    add     winq, lenq
+    neg     lenq
+    cmp     lenq, -32
+    jg      .tail4
+ALIGN 16
+.loop:
+    sub    len1q, 32
+    vmovups   m0, [winq  + lenq]
+    vmovups   m4, [src0q + lenq]
+    vmovups  xm1, [winq  + len1q + 16]
+    vinsertf128 m1, m1, [winq  + len1q], 1
+    vshufps   m1, m1, m1, 0x1b
+    vmovups  xm5, [src1q + len1q + 16]
+    vinsertf128 m5, m5, [src1q + len1q], 1
+    vshufps   m5, m5, m5, 0x1b
+    vmulps    m2, m0, m4
+    vmulps    m3, m1, m4
+    vfmadd231ps  m2, m1, m5
+    vfnmadd231ps m3, m0, m5
+    vshufps   m2, m2, m2, 0x1b
+    vmovups      [dstq + lenq], m3
+    vextractf128 [dstq + len1q], m2, 1
+    vmovups      [dstq + len1q + 16], xm2
+    add     lenq, 32
+    cmp     lenq, -32
+    jle     .loop
+.tail4:
+    test    lenq, lenq
+    jz      .end
+    vmovups  xm0, [winq  + lenq]
+    vmovups  xm4, [src0q + lenq]
+    vmovups  xm1, [winq]
+    vmovups  xm5, [src1q]
+    vshufps  xm1, xm1, xm1, 0x1b
+    vshufps  xm5, xm5, xm5, 0x1b
+    vmulps   xm2, xm0, xm4
+    vmulps   xm3, xm1, xm4
+    vfmadd231ps  xm2, xm1, xm5
+    vfnmadd231ps xm3, xm0, xm5
+    vshufps  xm2, xm2, xm2, 0x1b
+    vmovups  [dstq + lenq], xm3
+    vmovups  [dstq],        xm2
+.end:
+    RET
+%endif
+
 ;-----------------------------------------------------------------------------
 ; vector_fmul_add(float *dst, const float *src0, const float *src1,
 ;                 const float *src2, int len)
@@ -526,11 +582,13 @@ VECTOR_FMUL_REVERSE
 ; float scalarproduct_float_sse(const float *v1, const float *v2, int len)
 INIT_XMM sse
 cglobal scalarproduct_float, 3,3,2, v1, v2, offset
+    xorps    xmm0, xmm0
+    test  offsetd, offsetd
+    jle .end
     shl   offsetd, 2
     add       v1q, offsetq
     add       v2q, offsetq
     neg   offsetq
-    xorps    xmm0, xmm0
 .loop:
     movaps   xmm1, [v1q+offsetq]
     mulps    xmm1, [v2q+offsetq]
@@ -542,6 +600,7 @@ cglobal scalarproduct_float, 3,3,2, v1, v2, offset
     movss    xmm1, xmm0
     shufps   xmm0, xmm0, 1
     addss    xmm0, xmm1
+.end:
 %if ARCH_X86_64 == 0
     movss     r0m,  xmm0
     fld dword r0m
@@ -550,8 +609,10 @@ cglobal scalarproduct_float, 3,3,2, v1, v2, offset
 
 INIT_YMM fma3
 cglobal scalarproduct_float, 3,5,8, v1, v2, size, len, offset
-    xor   offsetq, offsetq
     xorps      m0, m0, m0
+    test    sized, sized
+    jle .end
+    xor   offsetq, offsetq
     shl     sized, 2
     mov      lenq, sizeq
     cmp      lenq, 32
@@ -657,6 +718,8 @@ cglobal scalarproduct_float, 3,5,8, v1, v2, size, len, offset
 .l16:
     and    lenq, ~15
     add    lenq, offsetq
+    cmp   offsetq, lenq
+    jge .reduce16
 .loop16:
     movaps   xmm1, [v1q+offsetq]
     mulps    xmm1, [v2q+offsetq]
@@ -664,11 +727,13 @@ cglobal scalarproduct_float, 3,5,8, v1, v2, size, len, offset
     add   offsetq, 16
     cmp   offsetq, lenq
     jl .loop16
+.reduce16:
     movhlps  xmm1, xmm0
     addps    xmm0, xmm1
     movss    xmm1, xmm0
     shufps   xmm0, xmm0, 1
     addss    xmm0, xmm1
+.end:
 %if ARCH_X86_64 == 0
     movss r0m, xm0
     fld dword r0m
@@ -680,11 +745,13 @@ cglobal scalarproduct_float, 3,5,8, v1, v2, size, len, offset
 ;---------------------------------------------------------------------------------
 %macro SCALARPRODUCT_DOUBLE 0
 cglobal scalarproduct_double, 3,3,8, v1, v2, offset
+    xorpd    m0, m0
+    test offsetq, offsetq
+    jz .end
     shl offsetq, 3
     add     v1q, offsetq
     add     v2q, offsetq
     neg offsetq
-    xorpd    m0, m0
     xorpd    m1, m1
     movapd   m2, m0
     movapd   m3, m1
@@ -694,6 +761,12 @@ align 16
     movapd   m5, [v1q+offsetq+mmsize*1]
     movapd   m6, [v1q+offsetq+mmsize*2]
     movapd   m7, [v1q+offsetq+mmsize*3]
+%if cpuflag(fma3)
+    fmaddpd  m0, m4, [v2q+offsetq+mmsize*0], m0
+    fmaddpd  m1, m5, [v2q+offsetq+mmsize*1], m1
+    fmaddpd  m2, m6, [v2q+offsetq+mmsize*2], m2
+    fmaddpd  m3, m7, [v2q+offsetq+mmsize*3], m3
+%else
     mulpd    m4, [v2q+offsetq+mmsize*0]
     mulpd    m5, [v2q+offsetq+mmsize*1]
     mulpd    m6, [v2q+offsetq+mmsize*2]
@@ -702,6 +775,7 @@ align 16
     addpd    m1, m5
     addpd    m2, m6
     addpd    m3, m7
+%endif
     add offsetq, mmsize*4
     jl .loop
     addpd    m0, m1
@@ -713,6 +787,7 @@ align 16
 %endif
     movhlps xm1, xm0
     addsd   xm0, xm1
+.end:
 %if ARCH_X86_64 == 0
     movsd   r0m, xm0
     fld qword r0m
@@ -724,6 +799,10 @@ INIT_XMM sse2
 SCALARPRODUCT_DOUBLE
 %if HAVE_AVX_EXTERNAL
 INIT_YMM avx
+SCALARPRODUCT_DOUBLE
+%endif
+%if HAVE_FMA3_EXTERNAL
+INIT_YMM fma3
 SCALARPRODUCT_DOUBLE
 %endif
 
@@ -805,3 +884,418 @@ ALIGN 16
     mova    [src0q], xm0
     RET
 %endif
+
+;=============================================================================
+; AVX-512 (Skylake-X safe: F + CD + BW + DQ + VL only) Float DSP functions
+; Note: INIT_ZMM maps m0..m15 -> zmm16..zmm31 (zero spills, no vzeroupper).
+;       Scalar float/double args arrive in architectural xmm0 (Unix64) /
+;       xmm2 (Win64), and scalar return values are written to xmm0.
+;       All vector loads/stores use unaligned vmovups/vmovupd because FFmpeg
+;       only guarantees 16-byte or 32-byte alignment.
+;=============================================================================
+%if ARCH_X86_64 && HAVE_AVX512_EXTERNAL
+
+INIT_ZMM avx512
+
+;-----------------------------------------------------------------------------
+; void ff_vector_fmul_avx512(float *dst, const float *src0, const float *src1, int len)
+;-----------------------------------------------------------------------------
+cglobal vector_fmul, 4,4,2, dst, src0, src1, len
+    test      lend, lend
+    jle       .end
+    shl       lend, 2
+    add      src0q, lenq
+    add      src1q, lenq
+    add       dstq, lenq
+    neg       lenq
+    cmp       lenq, -128
+    jg        .tail64
+ALIGN 16
+.loop128:
+    vmovups     m0, [src0q + lenq]
+    vmovups     m1, [src0q + lenq + 64]
+    vmulps      m0, m0, [src1q + lenq]
+    vmulps      m1, m1, [src1q + lenq + 64]
+    vmovups     [dstq + lenq],      m0
+    vmovups     [dstq + lenq + 64], m1
+    add       lenq, 128
+    cmp       lenq, -128
+    jle       .loop128
+.tail64:
+    test      lenq, lenq
+    jz        .end
+    vmovups     m0, [src0q + lenq]
+    vmulps      m0, m0, [src1q + lenq]
+    vmovups     [dstq + lenq], m0
+.end:
+    RET
+
+;-----------------------------------------------------------------------------
+; void ff_vector_fmul_add_avx512(float *dst, const float *src0, const float *src1,
+;                                const float *src2, int len)
+;-----------------------------------------------------------------------------
+cglobal vector_fmul_add, 5,5,4, dst, src0, src1, src2, len
+    test      lend, lend
+    jle       .end
+    shl       lend, 2
+    add      src0q, lenq
+    add      src1q, lenq
+    add      src2q, lenq
+    add       dstq, lenq
+    neg       lenq
+    cmp       lenq, -128
+    jg        .tail64
+ALIGN 16
+.loop128:
+    vmovups     m0, [src0q + lenq]
+    vmovups     m1, [src1q + lenq]
+    vmovups     m2, [src0q + lenq + 64]
+    vmovups     m3, [src1q + lenq + 64]
+    vfmadd213ps m0, m1, [src2q + lenq]
+    vfmadd213ps m2, m3, [src2q + lenq + 64]
+    vmovups     [dstq + lenq],      m0
+    vmovups     [dstq + lenq + 64], m2
+    add       lenq, 128
+    cmp       lenq, -128
+    jle       .loop128
+.tail64:
+    test      lenq, lenq
+    jz        .end
+    vmovups     m0, [src0q + lenq]
+    vmovups     m1, [src1q + lenq]
+    vfmadd213ps m0, m1, [src2q + lenq]
+    vmovups     [dstq + lenq], m0
+.end:
+    RET
+
+;-----------------------------------------------------------------------------
+; void ff_vector_fmac_scalar_avx512(float *dst, const float *src, float mul, int len)
+;-----------------------------------------------------------------------------
+%if UNIX64
+cglobal vector_fmac_scalar, 3,3,3, dst, src, len
+    vbroadcastss m0, xmm0
+%else
+cglobal vector_fmac_scalar, 4,4,3, dst, src, mul, len
+    vbroadcastss m0, xmm2
+%endif
+    test      lend, lend
+    jle       .end
+    shl       lend, 2
+    add       srcq, lenq
+    add       dstq, lenq
+    neg       lenq
+    cmp       lenq, -128
+    jg        .tail64
+ALIGN 16
+.loop128:
+    vmovups     m1, [dstq + lenq]
+    vmovups     m2, [dstq + lenq + 64]
+    vfmadd231ps m1, m0, [srcq + lenq]
+    vfmadd231ps m2, m0, [srcq + lenq + 64]
+    vmovups     [dstq + lenq],      m1
+    vmovups     [dstq + lenq + 64], m2
+    add       lenq, 128
+    cmp       lenq, -128
+    jle       .loop128
+.tail64:
+    test      lenq, lenq
+    jz        .end
+    vmovups     m1, [dstq + lenq]
+    vfmadd231ps m1, m0, [srcq + lenq]
+    vmovups     [dstq + lenq], m1
+.end:
+    RET
+
+;-----------------------------------------------------------------------------
+; void ff_vector_fmul_scalar_avx512(float *dst, const float *src, float mul, int len)
+;-----------------------------------------------------------------------------
+%if UNIX64
+cglobal vector_fmul_scalar, 3,3,3, dst, src, len
+    vbroadcastss m0, xmm0
+%else
+cglobal vector_fmul_scalar, 4,4,3, dst, src, mul, len
+    vbroadcastss m0, xmm2
+%endif
+    test      lend, lend
+    jle       .end
+    shl       lend, 2
+    add       srcq, lenq
+    add       dstq, lenq
+    neg       lenq
+    cmp       lenq, -128
+    jg        .tail64
+ALIGN 16
+.loop128:
+    vmulps      m1, m0, [srcq + lenq]
+    vmulps      m2, m0, [srcq + lenq + 64]
+    vmovups     [dstq + lenq],      m1
+    vmovups     [dstq + lenq + 64], m2
+    add       lenq, 128
+    cmp       lenq, -128
+    jle       .loop128
+.tail64:
+    cmp       lenq, -64
+    jg        .tail32
+    vmulps      m1, m0, [srcq + lenq]
+    vmovups     [dstq + lenq], m1
+    add       lenq, 64
+.tail32:
+    cmp       lenq, -32
+    jg        .tail16
+    vmulps     ym1, ym0, [srcq + lenq]
+    vmovups     [dstq + lenq], ym1
+    add       lenq, 32
+.tail16:
+    test      lenq, lenq
+    jz        .end
+    vmulps     xm1, xm0, [srcq + lenq]
+    vmovups     [dstq + lenq], xm1
+.end:
+    RET
+
+;-----------------------------------------------------------------------------
+; void ff_vector_fmul_window_avx512(float *dst, const float *src0,
+;                                   const float *src1, const float *win, int len)
+;-----------------------------------------------------------------------------
+cglobal vector_fmul_window, 5,6,7, dst, src0, src1, win, len, len1
+    test      lend, lend
+    jle       .end
+    shl       lend, 2
+    mov      len1q, lenq
+    add      src0q, lenq
+    add       dstq, lenq
+    add       winq, lenq
+    neg       lenq
+    cmp       lenq, -64
+    jg        .tail8
+    vmovdqa32   m6, [pd_reverse16]
+ALIGN 16
+.loop16:
+    sub      len1q, 64
+    vmovups     m0, [winq  + lenq]
+    vmovups     m4, [src0q + lenq]
+    vpermps     m1, m6, [winq  + len1q]
+    vpermps     m5, m6, [src1q + len1q]
+    vmulps      m2, m0, m4
+    vmulps      m3, m1, m4
+    vfmadd231ps  m2, m1, m5
+    vfnmadd231ps m3, m0, m5
+    vpermps     m2, m6, m2
+    vmovups     [dstq + lenq],  m3
+    vmovups     [dstq + len1q], m2
+    add       lenq, 64
+    cmp       lenq, -64
+    jle       .loop16
+.tail8:
+    cmp       lenq, -32
+    jg        .tail4
+    sub      len1q, 32
+    vmovdqa32  ym6, [pd_reverse]
+    vmovups    ym0, [winq  + lenq]
+    vmovups    ym4, [src0q + lenq]
+    vpermps    ym1, ym6, [winq  + len1q]
+    vpermps    ym5, ym6, [src1q + len1q]
+    vmulps     ym2, ym0, ym4
+    vmulps     ym3, ym1, ym4
+    vfmadd231ps  ym2, ym1, ym5
+    vfnmadd231ps ym3, ym0, ym5
+    vpermps    ym2, ym6, ym2
+    vmovups     [dstq + lenq],  ym3
+    vmovups     [dstq + len1q], ym2
+    add       lenq, 32
+.tail4:
+    test      lenq, lenq
+    jz        .end
+    vmovups    xm0, [winq  + lenq]
+    vmovups    xm4, [src0q + lenq]
+    vmovups    xm1, [winq]
+    vmovups    xm5, [src1q]
+    vshufps    xm1, xm1, xm1, 0x1b
+    vshufps    xm5, xm5, xm5, 0x1b
+    vmulps     xm2, xm0, xm4
+    vmulps     xm3, xm1, xm4
+    vfmadd231ps  xm2, xm1, xm5
+    vfnmadd231ps xm3, xm0, xm5
+    vshufps    xm2, xm2, xm2, 0x1b
+    vmovups     [dstq + lenq], xm3
+    vmovups     [dstq],        xm2
+.end:
+    RET
+
+;-----------------------------------------------------------------------------
+; void ff_butterflies_float_avx512(float *restrict src0, float *restrict src1, int len)
+;-----------------------------------------------------------------------------
+cglobal butterflies_float, 3,3,6, src0, src1, len
+    test      lend, lend
+    jle       .end
+    shl       lend, 2
+    add      src0q, lenq
+    add      src1q, lenq
+    neg       lenq
+    cmp       lenq, -128
+    jg        .tail64
+ALIGN 16
+.loop128:
+    vmovups     m0, [src0q + lenq]
+    vmovups     m1, [src1q + lenq]
+    vmovups     m3, [src0q + lenq + 64]
+    vmovups     m4, [src1q + lenq + 64]
+    vsubps      m2, m0, m1
+    vaddps      m0, m0, m1
+    vsubps      m5, m3, m4
+    vaddps      m3, m3, m4
+    vmovups     [src1q + lenq],      m2
+    vmovups     [src0q + lenq],      m0
+    vmovups     [src1q + lenq + 64], m5
+    vmovups     [src0q + lenq + 64], m3
+    add       lenq, 128
+    cmp       lenq, -128
+    jle       .loop128
+.tail64:
+    cmp       lenq, -64
+    jg        .tail32
+    vmovups     m0, [src0q + lenq]
+    vmovups     m1, [src1q + lenq]
+    vsubps      m2, m0, m1
+    vaddps      m0, m0, m1
+    vmovups     [src1q + lenq], m2
+    vmovups     [src0q + lenq], m0
+    add       lenq, 64
+.tail32:
+    cmp       lenq, -32
+    jg        .tail16
+    vmovups    ym0, [src0q + lenq]
+    vmovups    ym1, [src1q + lenq]
+    vsubps     ym2, ym0, ym1
+    vaddps     ym0, ym0, ym1
+    vmovups     [src1q + lenq], ym2
+    vmovups     [src0q + lenq], ym0
+    add       lenq, 32
+.tail16:
+    test      lenq, lenq
+    jz        .end
+    vmovups    xm0, [src0q + lenq]
+    vmovups    xm1, [src1q + lenq]
+    vsubps     xm2, xm0, xm1
+    vaddps     xm0, xm0, xm1
+    vmovups     [src1q + lenq], xm2
+    vmovups     [src0q + lenq], xm0
+.end:
+    RET
+
+;-----------------------------------------------------------------------------
+; float ff_scalarproduct_float_avx512(const float *v1, const float *v2, int len)
+;-----------------------------------------------------------------------------
+cglobal scalarproduct_float, 3,3,8, v1, v2, len
+    test      lend, lend
+    jle       .zero
+    vxorps      m0, m0, m0
+    shl       lend, 2
+    add        v1q, lenq
+    add        v2q, lenq
+    neg       lenq
+    cmp       lenq, -256
+    jg        .tail64
+    vxorps      m1, m1, m1
+    vxorps      m2, m2, m2
+    vxorps      m3, m3, m3
+ALIGN 16
+.loop256:
+    vmovups     m4, [v1q + lenq]
+    vmovups     m5, [v1q + lenq + 64]
+    vmovups     m6, [v1q + lenq + 128]
+    vmovups     m7, [v1q + lenq + 192]
+    vfmadd231ps m0, m4, [v2q + lenq]
+    vfmadd231ps m1, m5, [v2q + lenq + 64]
+    vfmadd231ps m2, m6, [v2q + lenq + 128]
+    vfmadd231ps m3, m7, [v2q + lenq + 192]
+    add       lenq, 256
+    cmp       lenq, -256
+    jle       .loop256
+    vaddps      m0, m0, m2
+    vaddps      m1, m1, m3
+    vaddps      m0, m0, m1
+.tail64:
+    cmp       lenq, -64
+    jg        .tail32
+.loop64:
+    vmovups     m4, [v1q + lenq]
+    vfmadd231ps m0, m4, [v2q + lenq]
+    add       lenq, 64
+    cmp       lenq, -64
+    jle       .loop64
+.tail32:
+    vextractf32x8 ym1, m0, 1
+    vaddps     ym0, ym0, ym1
+    cmp       lenq, -32
+    jg        .tail16
+    vmovups    ym4, [v1q + lenq]
+    vfmadd231ps ym0, ym4, [v2q + lenq]
+    add       lenq, 32
+.tail16:
+    vextractf32x4 xm1, ym0, 1
+    vaddps     xm0, xm0, xm1
+    test      lenq, lenq
+    jz        .reduce
+    vmovups    xm4, [v1q + lenq]
+    vfmadd231ps xm0, xm4, [v2q + lenq]
+.reduce:
+    vmovhlps   xm1, xm0, xm0
+    vaddps     xm0, xm0, xm1
+    vshufps    xm1, xm0, xm0, 1
+    vaddss     xmm0, xm0, xm1
+    RET
+.zero:
+    vxorps     xmm0, xmm0, xmm0
+    RET
+
+;-----------------------------------------------------------------------------
+; double ff_scalarproduct_double_avx512(const double *v1, const double *v2, size_t len)
+;-----------------------------------------------------------------------------
+cglobal scalarproduct_double, 3,3,8, v1, v2, len
+    test      lenq, lenq
+    jz        .zero
+    vxorpd      m0, m0, m0
+    vxorpd      m1, m1, m1
+    cmp       lenq, 32
+    jb        .tail16
+    vxorpd      m2, m2, m2
+    vxorpd      m3, m3, m3
+ALIGN 16
+.loop32:
+    vmovupd     m4, [v1q]
+    vmovupd     m5, [v1q + 64]
+    vmovupd     m6, [v1q + 128]
+    vmovupd     m7, [v1q + 192]
+    vfmadd231pd m0, m4, [v2q]
+    vfmadd231pd m1, m5, [v2q + 64]
+    vfmadd231pd m2, m6, [v2q + 128]
+    vfmadd231pd m3, m7, [v2q + 192]
+    add        v1q, 256
+    add        v2q, 256
+    sub       lenq, 32
+    cmp       lenq, 32
+    jae       .loop32
+    vaddpd      m0, m0, m2
+    vaddpd      m1, m1, m3
+.tail16:
+    cmp       lenq, 16
+    jb        .reduce
+    vmovupd     m4, [v1q]
+    vmovupd     m5, [v1q + 64]
+    vfmadd231pd m0, m4, [v2q]
+    vfmadd231pd m1, m5, [v2q + 64]
+.reduce:
+    vaddpd      m0, m0, m1
+    vextractf64x4 ym1, m0, 1
+    vaddpd     ym0, ym0, ym1
+    vextractf64x2 xm1, ym0, 1
+    vaddpd     xm0, xm0, xm1
+    vunpckhpd  xm1, xm0, xm0
+    vaddsd     xmm0, xm0, xm1
+    RET
+.zero:
+    vxorpd     xmm0, xmm0, xmm0
+    RET
+
+%endif ; ARCH_X86_64 && HAVE_AVX512_EXTERNAL

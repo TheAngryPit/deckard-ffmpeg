@@ -607,8 +607,8 @@ static void build_matrix(const AVChannelLayout *in_ch_layout, const AVChannelLay
 
     if(maxcoef > maxval || rematrix_volume  < 0){
         maxcoef /= maxval;
-        for(i=0; i<SWR_CH_MAX; i++)
-            for(j=0; j<SWR_CH_MAX; j++){
+        for(i=0; i<out_ch_layout->nb_channels; i++)
+            for(j=0; j<in_ch_layout->nb_channels; j++){
                 matrix_param[stride*i + j] /= maxcoef;
             }
     }
@@ -665,8 +665,8 @@ av_cold int swr_build_matrix2(const AVChannelLayout *in_layout, const AVChannelL
                  matrix_param, stride, matrix_encoding);
 
     if(rematrix_volume > 0){
-        for(i=0; i<SWR_CH_MAX; i++)
-            for(j=0; j<SWR_CH_MAX; j++){
+        for(i=0; i<out_ch_layout.nb_channels; i++)
+            for(j=0; j<in_ch_layout.nb_channels; j++){
                 matrix_param[stride*i + j] *= rematrix_volume;
             }
     }
@@ -760,6 +760,9 @@ av_cold int swri_rematrix_init(SwrContext *s){
     int nb_out = s->out.ch_count;
 
     s->mix_any_f = NULL;
+    s->mix_n_1_flt_simd = NULL;
+    s->mix_n_1_s16_simd = NULL;
+    s->mix_n_1_s32_simd = NULL;
 
     /* a matrix that is applied was built by swri_rematrix_build() */
     if (!s->rematrix) {
@@ -777,9 +780,11 @@ av_cold int swri_rematrix_init(SwrContext *s){
             int sum = 0;
 
             for (j = 0; j < nb_in; j++) {
+                if (s->matrix[i][j] == 0)
+                    continue;
                 double target = s->matrix[i][j] * 32768 + rem;
                 ((int*)s->native_matrix)[i * nb_in + j] = lrintf(target);
-                rem += target - ((int*)s->native_matrix)[i * nb_in + j];
+                rem = target - ((int*)s->native_matrix)[i * nb_in + j];
                 sum += FFABS(((int*)s->native_matrix)[i * nb_in + j]);
             }
             maxsum = FFMAX(maxsum, sum);
@@ -824,9 +829,11 @@ av_cold int swri_rematrix_init(SwrContext *s){
             double rem = 0;
 
             for (j = 0; j < nb_in; j++) {
+                if (s->matrix[i][j] == 0)
+                    continue;
                 double target = s->matrix[i][j] * 32768 + rem;
                 ((int*)s->native_matrix)[i * nb_in + j] = lrintf(target);
-                rem += target - ((int*)s->native_matrix)[i * nb_in + j];
+                rem = target - ((int*)s->native_matrix)[i * nb_in + j];
             }
         }
         s->native_one.i = 32768;
@@ -834,7 +841,7 @@ av_cold int swri_rematrix_init(SwrContext *s){
         s->mix_2_1_f = sum2_s32;
         s->mix_any_f = get_mix_any_func_s32(s);
     }else
-        av_assert0(0);
+        return AVERROR(EINVAL);
     //FIXME quantize for integeres
     for (i = 0; i < SWR_CH_MAX; i++) {
         int ch_in=0;
@@ -917,35 +924,84 @@ int swri_rematrix(SwrContext *s, AudioData *out, AudioData *in, int len, int mus
             if(len != len1)
                 s->mix_2_1_f   (out->ch[out_i]+off, in->ch[in_i1]+off, in->ch[in_i2]+off, s->native_matrix, in->ch_count*out_i + in_i1, in->ch_count*out_i + in_i2, len-len1);
             break;}
-        default:
+        default: {
+            int nb_in = s->matrix_ch[out_i][0];
             if(s->int_sample_fmt == AV_SAMPLE_FMT_FLTP){
-                for(i=0; i<len; i++){
-                    float v=0;
-                    for(j=0; j<s->matrix_ch[out_i][0]; j++){
-                        in_i= s->matrix_ch[out_i][1+j];
-                        v+= ((float*)in->ch[in_i])[i] * s->matrix_flt[out_i][in_i];
+                const float *ins[SWR_CH_MAX];
+                float coeffs[SWR_CH_MAX];
+                for(j=0; j<nb_in; j++){
+                    in_i = s->matrix_ch[out_i][1+j];
+                    ins[j] = (const float*)in->ch[in_i];
+                    coeffs[j] = s->matrix_flt[out_i][in_i];
+                }
+                if (s->mix_n_1_flt_simd) {
+                    s->mix_n_1_flt_simd((float*)out->ch[out_i], ins, coeffs, nb_in, len);
+                } else {
+                    for(i=0; i<len; i++){
+                        float v=0;
+                        for(j=0; j<nb_in; j++)
+                            v+= ins[j][i] * coeffs[j];
+                        ((float*)out->ch[out_i])[i]= v;
                     }
-                    ((float*)out->ch[out_i])[i]= v;
                 }
             }else if(s->int_sample_fmt == AV_SAMPLE_FMT_DBLP){
+                const double *ins[SWR_CH_MAX];
+                double coeffs[SWR_CH_MAX];
+                for(j=0; j<nb_in; j++){
+                    in_i = s->matrix_ch[out_i][1+j];
+                    ins[j] = (const double*)in->ch[in_i];
+                    coeffs[j] = s->matrix[out_i][in_i];
+                }
                 for(i=0; i<len; i++){
                     double v=0;
-                    for(j=0; j<s->matrix_ch[out_i][0]; j++){
-                        in_i= s->matrix_ch[out_i][1+j];
-                        v+= ((double*)in->ch[in_i])[i] * s->matrix[out_i][in_i];
-                    }
+                    for(j=0; j<nb_in; j++)
+                        v+= ins[j][i] * coeffs[j];
                     ((double*)out->ch[out_i])[i]= v;
                 }
-            }else{
-                for(i=0; i<len; i++){
-                    int v=0;
-                    for(j=0; j<s->matrix_ch[out_i][0]; j++){
-                        in_i= s->matrix_ch[out_i][1+j];
-                        v+= ((int16_t*)in->ch[in_i])[i] * s->matrix32[out_i][in_i];
+            }else if(s->int_sample_fmt == AV_SAMPLE_FMT_S32P){
+                const int32_t *ins[SWR_CH_MAX];
+                int32_t coeffs[SWR_CH_MAX];
+                for(j=0; j<nb_in; j++){
+                    in_i = s->matrix_ch[out_i][1+j];
+                    ins[j] = (const int32_t*)in->ch[in_i];
+                    coeffs[j] = s->matrix32[out_i][in_i];
+                }
+                if (s->mix_n_1_s32_simd) {
+                    s->mix_n_1_s32_simd((int32_t*)out->ch[out_i], ins, coeffs, nb_in, len);
+                } else {
+                    for(i=0; i<len; i++){
+                        int64_t v=0;
+                        for(j=0; j<nb_in; j++)
+                            v+= (int64_t)ins[j][i] * coeffs[j];
+                        ((int32_t*)out->ch[out_i])[i]= av_clipl_int32((v + 16384)>>15);
                     }
-                    ((int16_t*)out->ch[out_i])[i]= (v + 16384)>>15;
+                }
+            }else{
+                const int16_t *ins[SWR_CH_MAX];
+                int32_t coeffs[SWR_CH_MAX];
+                int64_t sum_abs = 0;
+                int fit_s16 = 1;
+                for(j=0; j<nb_in; j++){
+                    in_i = s->matrix_ch[out_i][1+j];
+                    ins[j] = (const int16_t*)in->ch[in_i];
+                    coeffs[j] = s->matrix32[out_i][in_i];
+                    sum_abs += FFABS((int64_t)coeffs[j]);
+                    if (coeffs[j] < -32767 || coeffs[j] > 32767)
+                        fit_s16 = 0;
+                }
+                if (s->mix_n_1_s16_simd && fit_s16 && sum_abs <= 65535) {
+                    s->mix_n_1_s16_simd((int16_t*)out->ch[out_i], ins, coeffs, nb_in, len);
+                } else {
+                    for(i=0; i<len; i++){
+                        int64_t v=0;
+                        for(j=0; j<nb_in; j++)
+                            v+= (int64_t)ins[j][i] * coeffs[j];
+                        ((int16_t*)out->ch[out_i])[i]= av_clip_int16((v + 16384)>>15);
+                    }
                 }
             }
+            break;
+        }
         }
     }
     return 0;

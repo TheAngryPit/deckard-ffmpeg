@@ -102,6 +102,8 @@ FATE_CHECKASM = fate-checkasm-aacencdsp                                 \
                 fate-checkasm-vf_nlmeans                                \
                 fate-checkasm-vf_overlay                                \
                 fate-checkasm-vf_pp7                                    \
+                fate-checkasm-vf_psnr                                   \
+                fate-checkasm-vf_ssim                                   \
                 fate-checkasm-vf_threshold                              \
                 fate-checkasm-vf_tonemap                                \
                 fate-checkasm-vf_transpose                              \

@@ -1076,3 +1076,356 @@ mix6to2_s16_func mix6to2_s16,      rshrn
 mix6to2_s16_func mix6to2_clip_s16, sqrshrn
 mix8to2_s16_func mix8to2_s16,      rshrn
 mix8to2_s16_func mix8to2_clip_s16, sqrshrn
+
+/*
+ * void ff_mix_n_1_float_neon(float *out, const float *const *ins,
+ *                            const float *coeffs, int nb_in, int len)
+ * General N->1 FLTP rematrix kernel (16 samples/iter + 8/4/1 exact tails).
+ */
+function ff_mix_n_1_float_neon, export=1
+        cmp             w4, #0
+        b.le            9f
+        cmp             w3, #0
+        b.le            9f
+        sxtw            x7, w3
+        mov             x5, #0
+        subs            w4, w4, #16
+        b.lt            2f
+1:
+        ldr             x8, [x1]
+        ldr             s16, [x2]
+        add             x9, x8, x5
+        ldp             q0, q1, [x9]
+        ldp             q2, q3, [x9, #32]
+        fmul            v0.4s, v0.4s, v16.s[0]
+        fmul            v1.4s, v1.4s, v16.s[0]
+        fmul            v2.4s, v2.4s, v16.s[0]
+        fmul            v3.4s, v3.4s, v16.s[0]
+        mov             x6, #1
+        cmp             x6, x7
+        b.ge            12f
+11:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             s16, [x2, x6, lsl #2]
+        add             x9, x8, x5
+        ldp             q4, q5, [x9]
+        ldp             q6, q7, [x9, #32]
+        fmla            v0.4s, v4.4s, v16.s[0]
+        fmla            v1.4s, v5.4s, v16.s[0]
+        fmla            v2.4s, v6.4s, v16.s[0]
+        fmla            v3.4s, v7.4s, v16.s[0]
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            11b
+12:
+        stp             q0, q1, [x0], #32
+        stp             q2, q3, [x0], #32
+        add             x5, x5, #64
+        subs            w4, w4, #16
+        b.ge            1b
+2:
+        adds            w4, w4, #16
+        b.eq            9f
+        cmp             w4, #8
+        b.lt            3f
+        ldr             x8, [x1]
+        ldr             s16, [x2]
+        add             x9, x8, x5
+        ldp             q0, q1, [x9]
+        fmul            v0.4s, v0.4s, v16.s[0]
+        fmul            v1.4s, v1.4s, v16.s[0]
+        mov             x6, #1
+        cmp             x6, x7
+        b.ge            22f
+21:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             s16, [x2, x6, lsl #2]
+        add             x9, x8, x5
+        ldp             q4, q5, [x9]
+        fmla            v0.4s, v4.4s, v16.s[0]
+        fmla            v1.4s, v5.4s, v16.s[0]
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            21b
+22:
+        stp             q0, q1, [x0], #32
+        add             x5, x5, #32
+        subs            w4, w4, #8
+        b.eq            9f
+3:
+        cmp             w4, #4
+        b.lt            4f
+        ldr             x8, [x1]
+        ldr             s16, [x2]
+        ldr             q0, [x8, x5]
+        fmul            v0.4s, v0.4s, v16.s[0]
+        mov             x6, #1
+        cmp             x6, x7
+        b.ge            32f
+31:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             s16, [x2, x6, lsl #2]
+        ldr             q4, [x8, x5]
+        fmla            v0.4s, v4.4s, v16.s[0]
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            31b
+32:
+        str             q0, [x0], #16
+        add             x5, x5, #16
+        subs            w4, w4, #4
+        b.eq            9f
+4:
+        ldr             x8, [x1]
+        ldr             s16, [x2]
+        ldr             s0, [x8, x5]
+        fmul            s0, s0, s16
+        mov             x6, #1
+        cmp             x6, x7
+        b.ge            42f
+41:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             s16, [x2, x6, lsl #2]
+        ldr             s4, [x8, x5]
+        fmadd           s0, s4, s16, s0
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            41b
+42:
+        str             s0, [x0], #4
+        add             x5, x5, #4
+        subs            w4, w4, #1
+        b.ne            4b
+9:
+        ret
+endfunc
+
+/*
+ * void ff_mix_n_1_s16_neon(int16_t *out, const int16_t *const *ins,
+ *                          const int32_t *coeffs, int nb_in, int len)
+ * General N->1 S16P rematrix kernel (16 samples/iter + 8/4/1 exact tails).
+ * Caller guarantees all |coeffs[j]| <= 32767 and sum(|coeffs[j]|) <= 65535.
+ */
+function ff_mix_n_1_s16_neon, export=1
+        cmp             w4, #0
+        b.le            9f
+        cmp             w3, #0
+        b.le            9f
+        sxtw            x7, w3
+        mov             x5, #0
+        subs            w4, w4, #16
+        b.lt            2f
+1:
+        ldr             x8, [x1]
+        ldr             w10, [x2]
+        ins             v7.h[0], w10
+        add             x9, x8, x5
+        ldp             q4, q5, [x9]
+        smull           v0.4s, v4.4h, v7.h[0]
+        smull2          v1.4s, v4.8h, v7.h[0]
+        smull           v2.4s, v5.4h, v7.h[0]
+        smull2          v3.4s, v5.8h, v7.h[0]
+        mov             x6, #1
+        cmp             x6, x7
+        b.ge            12f
+11:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             w10, [x2, x6, lsl #2]
+        ins             v7.h[0], w10
+        add             x9, x8, x5
+        ldp             q4, q5, [x9]
+        smlal           v0.4s, v4.4h, v7.h[0]
+        smlal2          v1.4s, v4.8h, v7.h[0]
+        smlal           v2.4s, v5.4h, v7.h[0]
+        smlal2          v3.4s, v5.8h, v7.h[0]
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            11b
+12:
+        sqrshrn         v0.4h, v0.4s, #15
+        sqrshrn2        v0.8h, v1.4s, #15
+        sqrshrn         v2.4h, v2.4s, #15
+        sqrshrn2        v2.8h, v3.4s, #15
+        stp             q0, q2, [x0], #32
+        add             x5, x5, #32
+        subs            w4, w4, #16
+        b.ge            1b
+2:
+        adds            w4, w4, #16
+        b.eq            9f
+        cmp             w4, #8
+        b.lt            3f
+        ldr             x8, [x1]
+        ldr             w10, [x2]
+        ins             v7.h[0], w10
+        ldr             q4, [x8, x5]
+        smull           v0.4s, v4.4h, v7.h[0]
+        smull2          v1.4s, v4.8h, v7.h[0]
+        mov             x6, #1
+        cmp             x6, x7
+        b.ge            22f
+21:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             w10, [x2, x6, lsl #2]
+        ins             v7.h[0], w10
+        ldr             q4, [x8, x5]
+        smlal           v0.4s, v4.4h, v7.h[0]
+        smlal2          v1.4s, v4.8h, v7.h[0]
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            21b
+22:
+        sqrshrn         v0.4h, v0.4s, #15
+        sqrshrn2        v0.8h, v1.4s, #15
+        str             q0, [x0], #16
+        add             x5, x5, #16
+        subs            w4, w4, #8
+        b.eq            9f
+3:
+        cmp             w4, #4
+        b.lt            4f
+        ldr             x8, [x1]
+        ldr             w10, [x2]
+        ins             v7.h[0], w10
+        ldr             d4, [x8, x5]
+        smull           v0.4s, v4.4h, v7.h[0]
+        mov             x6, #1
+        cmp             x6, x7
+        b.ge            32f
+31:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             w10, [x2, x6, lsl #2]
+        ins             v7.h[0], w10
+        ldr             d4, [x8, x5]
+        smlal           v0.4s, v4.4h, v7.h[0]
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            31b
+32:
+        sqrshrn         v0.4h, v0.4s, #15
+        str             d0, [x0], #8
+        add             x5, x5, #8
+        subs            w4, w4, #4
+        b.eq            9f
+4:
+        mov             w11, #0
+        mov             x6, #0
+41:
+        ldr             x8, [x1, x6, lsl #3]
+        ldrsh           w9, [x8, x5]
+        ldr             w10, [x2, x6, lsl #2]
+        madd            w11, w9, w10, w11
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            41b
+        dup             v0.4s, w11
+        sqrshrn         v0.4h, v0.4s, #15
+        str             h0, [x0], #2
+        add             x5, x5, #2
+        subs            w4, w4, #1
+        b.ne            4b
+9:
+        ret
+endfunc
+
+/*
+ * void ff_mix_n_1_s32_neon(int32_t *out, const int32_t *const *ins,
+ *                          const int32_t *coeffs, int nb_in, int len)
+ * General N->1 S32P rematrix kernel (8 samples/iter + 4/1 exact tails).
+ * Exact 64-bit accumulation + av_clipl_int32((v + 16384) >> 15).
+ */
+function ff_mix_n_1_s32_neon, export=1
+        cmp             w4, #0
+        b.le            9f
+        cmp             w3, #0
+        b.le            9f
+        sxtw            x7, w3
+        mov             x5, #0
+        subs            w4, w4, #8
+        b.lt            2f
+1:
+        ldr             x8, [x1]
+        ldr             w10, [x2]
+        ins             v7.s[0], w10
+        add             x9, x8, x5
+        ldp             q4, q5, [x9]
+        smull           v0.2d, v4.2s, v7.s[0]
+        smull2          v1.2d, v4.4s, v7.s[0]
+        smull           v2.2d, v5.2s, v7.s[0]
+        smull2          v3.2d, v5.4s, v7.s[0]
+        mov             x6, #1
+        cmp             x6, x7
+        b.ge            12f
+11:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             w10, [x2, x6, lsl #2]
+        ins             v7.s[0], w10
+        add             x9, x8, x5
+        ldp             q4, q5, [x9]
+        smlal           v0.2d, v4.2s, v7.s[0]
+        smlal2          v1.2d, v4.4s, v7.s[0]
+        smlal           v2.2d, v5.2s, v7.s[0]
+        smlal2          v3.2d, v5.4s, v7.s[0]
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            11b
+12:
+        sqrshrn         v0.2s, v0.2d, #15
+        sqrshrn2        v0.4s, v1.2d, #15
+        sqrshrn         v2.2s, v2.2d, #15
+        sqrshrn2        v2.4s, v3.2d, #15
+        stp             q0, q2, [x0], #32
+        add             x5, x5, #32
+        subs            w4, w4, #8
+        b.ge            1b
+2:
+        adds            w4, w4, #8
+        b.eq            9f
+        cmp             w4, #4
+        b.lt            4f
+        ldr             x8, [x1]
+        ldr             w10, [x2]
+        ins             v7.s[0], w10
+        ldr             q4, [x8, x5]
+        smull           v0.2d, v4.2s, v7.s[0]
+        smull2          v1.2d, v4.4s, v7.s[0]
+        mov             x6, #1
+        cmp             x6, x7
+        b.ge            22f
+21:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             w10, [x2, x6, lsl #2]
+        ins             v7.s[0], w10
+        ldr             q4, [x8, x5]
+        smlal           v0.2d, v4.2s, v7.s[0]
+        smlal2          v1.2d, v4.4s, v7.s[0]
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            21b
+22:
+        sqrshrn         v0.2s, v0.2d, #15
+        sqrshrn2        v0.4s, v1.2d, #15
+        str             q0, [x0], #16
+        add             x5, x5, #16
+        subs            w4, w4, #4
+        b.eq            9f
+4:
+        mov             x11, #0
+        mov             x6, #0
+41:
+        ldr             x8, [x1, x6, lsl #3]
+        ldr             w9, [x8, x5]
+        ldr             w10, [x2, x6, lsl #2]
+        smaddl          x11, w9, w10, x11
+        add             x6, x6, #1
+        cmp             x6, x7
+        b.lt            41b
+        dup             v0.2d, x11
+        sqrshrn         v0.2s, v0.2d, #15
+        str             s0, [x0], #4
+        add             x5, x5, #4
+        subs            w4, w4, #1
+        b.ne            4b
+9:
+        ret
+endfunc

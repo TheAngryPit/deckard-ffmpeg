@@ -92,6 +92,9 @@ int av_base64_decode(uint8_t *out, const char *in_str, int out_size)
     unsigned bits = 0xff;
     unsigned v;
 
+    if (out && out_size < 0)
+        return AVERROR(EINVAL);
+
     if (!out)
         goto validity_check;
 
@@ -107,15 +110,15 @@ int av_base64_decode(uint8_t *out, const char *in_str, int out_size)
         dst += 3;
         in += 4;
     }
-    if (end - dst) {
+    if (end - dst > 0) {
         BASE64_DEC_STEP(0);
         BASE64_DEC_STEP(1);
         BASE64_DEC_STEP(2);
         BASE64_DEC_STEP(3);
         *dst++ = v >> 16;
-        if (end - dst)
+        if (end - dst > 0)
             *dst++ = v >> 8;
-        if (end - dst)
+        if (end - dst > 0)
             *dst++ = v;
         in += 4;
     }
@@ -132,11 +135,11 @@ validity_check:
     }
 
 out3:
-    if (end - dst)
+    if (end - dst > 0)
         *dst++ = v >> 10;
     v <<= 2;
 out2:
-    if (end - dst)
+    if (end - dst > 0)
         *dst++ = v >> 4;
 out1:
 out0:

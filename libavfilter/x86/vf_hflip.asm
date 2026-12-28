@@ -29,15 +29,20 @@ pb_flip_short: db 14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1
 
 SECTION .text
 
-;%1 byte or short, %2 b or w, %3 size in byte (1 for byte, 2 for short)
+;%1 byte, short, or dword, %2 b, w, or d, %3 size in byte (1, 2, or 4)
 %macro HFLIP 3
 cglobal hflip_%1, 3, 5, 3, src, dst, w, r, x
-    VBROADCASTI128    m0, [pb_flip_%1]
-    xor               xq, xq
-%if %3 == 1
     movsxdifnidn wq, wd
-%else ; short
-    add     wd, wd
+    test    wq, wq
+    jle .end
+%if %3 != 4
+    VBROADCASTI128    m0, [pb_flip_%1]
+%endif
+    xor               xq, xq
+%if %3 == 2
+    shl     wq, 1
+%elif %3 == 4
+    shl     wq, 2
 %endif
     mov     rq, wq
     and     rq, 2 * mmsize - 1
@@ -54,8 +59,13 @@ cglobal hflip_%1, 3, 5, 3, src, dst, w, r, x
         movu    m1, [srcq + xq -     mmsize + %3]
         movu    m2, [srcq + xq - 2 * mmsize + %3]
 %endif
+%if %3 == 4
+        pshufd  m1, m1, 0x1b
+        pshufd  m2, m2, 0x1b
+%else
         pshufb  m1, m0
         pshufb  m2, m0
+%endif
         neg     xq
         movu    [dstq + xq         ], m1
         movu    [dstq + xq + mmsize], m2
@@ -79,6 +89,9 @@ cglobal hflip_%1, 3, 5, 3, src, dst, w, r, x
         RET
 %endmacro
 
+INIT_XMM sse2
+HFLIP dword, d, 4
+
 INIT_XMM ssse3
 HFLIP byte, b, 1
 HFLIP short, w, 2
@@ -87,4 +100,5 @@ HFLIP short, w, 2
 INIT_YMM avx2
 HFLIP byte, b, 1
 HFLIP short, w, 2
+HFLIP dword, d, 4
 %endif

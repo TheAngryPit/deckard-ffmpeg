@@ -28,7 +28,7 @@
 static uint64_t sse_line_8bit(const uint8_t *main_line,  const uint8_t *ref_line, int outw)
 {
     int j;
-    unsigned m2 = 0;
+    uint64_t m2 = 0;
 
     for (j = 0; j < outw; j++) {
         unsigned error = main_line[j] - ref_line[j];
@@ -60,5 +60,7 @@ void ff_psnr_init(PSNRDSPContext *dsp, int bpp)
     dsp->sse_line = bpp > 8 ? sse_line_16bit : sse_line_8bit;
 #if ARCH_X86 && HAVE_X86ASM
     ff_psnr_init_x86(dsp, bpp);
+#elif ARCH_AARCH64
+    ff_psnr_init_aarch64(dsp, bpp);
 #endif
 }

@@ -314,22 +314,23 @@ av_cold int swr_init(struct SwrContext *s){
     }
 
     if (s->out_sample_rate!=s->in_sample_rate || (s->flags & SWR_FLAG_RESAMPLE)){
+        if (   s->int_sample_fmt != AV_SAMPLE_FMT_S16P
+            && s->int_sample_fmt != AV_SAMPLE_FMT_S32P
+            && s->int_sample_fmt != AV_SAMPLE_FMT_FLTP
+            && s->int_sample_fmt != AV_SAMPLE_FMT_DBLP) {
+            s->resampler->free(&s->resample);
+            av_log(s, AV_LOG_ERROR, "Resampling only supported with internal s16p/s32p/fltp/dblp\n");
+            ret = AVERROR(EINVAL);
+            goto fail;
+        }
         s->resample = s->resampler->init(s->resample, s->out_sample_rate, s->in_sample_rate, s->filter_size, s->phase_shift, s->linear_interp, s->cutoff, s->int_sample_fmt, s->filter_type, s->kaiser_beta, s->precision, s->cheby, s->exact_rational);
         if (!s->resample) {
             av_log(s, AV_LOG_ERROR, "Failed to initialize resampler\n");
-            return AVERROR(ENOMEM);
+            ret = AVERROR(ENOMEM);
+            goto fail;
         }
     }else
         s->resampler->free(&s->resample);
-    if(    s->int_sample_fmt != AV_SAMPLE_FMT_S16P
-        && s->int_sample_fmt != AV_SAMPLE_FMT_S32P
-        && s->int_sample_fmt != AV_SAMPLE_FMT_FLTP
-        && s->int_sample_fmt != AV_SAMPLE_FMT_DBLP
-        && s->resample){
-        av_log(s, AV_LOG_ERROR, "Resampling only supported with internal s16p/s32p/fltp/dblp\n");
-        ret = AVERROR(EINVAL);
-        goto fail;
-    }
 
 #define RSC 1 //FIXME finetune
     if(!s-> in.ch_count)
@@ -419,6 +420,14 @@ av_assert0(s->out.ch_count);
     }
 
     if(s->rematrix || s->dither.method) {
+        if (   s->int_sample_fmt != AV_SAMPLE_FMT_S16P
+            && s->int_sample_fmt != AV_SAMPLE_FMT_S32P
+            && s->int_sample_fmt != AV_SAMPLE_FMT_FLTP
+            && s->int_sample_fmt != AV_SAMPLE_FMT_DBLP) {
+            av_log(s, AV_LOG_ERROR, "Rematrixing and dithering only supported with internal s16p/s32p/fltp/dblp\n");
+            ret = AVERROR(EINVAL);
+            goto fail;
+        }
         ret = swri_rematrix_init(s);
         if (ret < 0)
             goto fail;

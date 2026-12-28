@@ -1,5 +1,6 @@
 # subsystems
-OBJS-$(CONFIG_AC3DSP)                   += aarch64/ac3dsp_init_aarch64.o
+OBJS-$(CONFIG_AC3DSP)                   += aarch64/ac3dsp_deckard_init_aarch64.o
+OBJS-$(CONFIG_BLOCKDSP)                 += aarch64/blockdsp_init_aarch64.o
 OBJS-$(CONFIG_BSWAPDSP)                 += aarch64/bswapdsp_init_aarch64.o
 OBJS-$(CONFIG_FDCTDSP)                  += aarch64/fdctdsp_init_aarch64.o
 OBJS-$(CONFIG_H264CHROMA)               += aarch64/h264chroma_init_aarch64.o
@@ -10,6 +11,7 @@ OBJS-$(CONFIG_H264QPEL)                 += aarch64/h264qpel_init_aarch64.o
 OBJS-$(CONFIG_HPELDSP)                  += aarch64/hpeldsp_init_aarch64.o
 OBJS-$(CONFIG_IDCTDSP)                  += aarch64/idctdsp_init_aarch64.o
 OBJS-$(CONFIG_JPEG2000DSP)              += aarch64/jpeg2000dsp_init_aarch64.o
+OBJS-$(CONFIG_LLVIDDSP)                 += aarch64/llviddsp_init_aarch64.o
 OBJS-$(CONFIG_LLVIDENCDSP)              += aarch64/llvidencdsp_init_aarch64.o
 OBJS-$(CONFIG_LPC)                      += aarch64/lpc_init_aarch64.o
 OBJS-$(CONFIG_ME_CMP)                   += aarch64/me_cmp_init_aarch64.o
@@ -64,10 +66,13 @@ OBJS-$(CONFIG_PRORES_AW_ENCODER)        += aarch64/proresencdsp_init_aarch64.o
 OBJS-$(CONFIG_PRORES_KS_ENCODER)        += aarch64/proresencdsp_init_aarch64.o
 OBJS-$(CONFIG_RV40_DECODER)             += aarch64/rv40dsp_init_aarch64.o
 OBJS-$(CONFIG_TRUEHD_DECODER)           += aarch64/mlpdsp_init_aarch64.o
+OBJS-$(CONFIG_UTVIDEO_DECODER)          += aarch64/utvideodsp_init_aarch64.o
 OBJS-$(CONFIG_VC1DSP)                   += aarch64/vc1dsp_init_aarch64.o
+OBJS-$(CONFIG_V210_DECODER)             += aarch64/v210dec_init_aarch64.o
 OBJS-$(CONFIG_V210_ENCODER)             += aarch64/v210enc_init.o
 OBJS-$(CONFIG_VORBIS_DECODER)           += aarch64/vorbisdsp_init.o
 OBJS-$(CONFIG_WEBP_DECODER)             += aarch64/webpdsp_init_aarch64.o
+OBJS-$(CONFIG_WEBP_ANIM_DECODER)        += aarch64/webpdsp_init_aarch64.o
 OBJS-$(CONFIG_VP9_DECODER)              += aarch64/vp9dsp_init_10bpp_aarch64.o \
                                            aarch64/vp9dsp_init_12bpp_aarch64.o \
                                            aarch64/vp9mc_aarch64.o             \
@@ -85,8 +90,8 @@ NEON-OBJS-$(CONFIG_AAC_DECODER)         += aarch64/sbrdsp_neon.o
 NEON-OBJS-$(CONFIG_AAC_ENCODER)         += aarch64/aacencdsp_neon.o
 NEON-OBJS-$(CONFIG_ALAC_DECODER)        += aarch64/alacdsp_neon.o
 NEON-OBJS-$(CONFIG_ALAC_ENCODER)        += aarch64/alacencdsp_neon.o
-NEON-OBJS-$(CONFIG_AC3DSP)              += aarch64/ac3dsp_neon.o               \
-                                           aarch64/ac3dsp_deckard_neon.o
+NEON-OBJS-$(CONFIG_AC3DSP)              += aarch64/ac3dsp_deckard_neon.o
+NEON-OBJS-$(CONFIG_BLOCKDSP)            += aarch64/blockdsp_neon.o
 NEON-OBJS-$(CONFIG_BSWAPDSP)            += aarch64/bswapdsp_neon.o
 NEON-OBJS-$(CONFIG_FDCTDSP)             += aarch64/fdctdsp_neon.o
 NEON-OBJS-$(CONFIG_H264CHROMA)          += aarch64/h264cmc_neon.o
@@ -100,6 +105,7 @@ NEON-OBJS-$(CONFIG_HUFFYUVDSP)          += aarch64/huffyuvdsp_neon.o
 NEON-OBJS-$(CONFIG_IDCTDSP)             += aarch64/idctdsp_neon.o              \
                                            aarch64/simple_idct_neon.o          \
                                            aarch64/simple_idct10_neon.o
+NEON-OBJS-$(CONFIG_LLVIDDSP)            += aarch64/llviddsp_neon.o
 NEON-OBJS-$(CONFIG_LLVIDENCDSP)         += aarch64/llvidencdsp_neon.o
 NEON-OBJS-$(CONFIG_LPC)                 += aarch64/lpc_neon.o
 NEON-OBJS-$(CONFIG_ME_CMP)              += aarch64/me_cmp_neon.o
@@ -149,9 +155,12 @@ NEON-OBJS-$(CONFIG_PRORES_ENCODER)      += aarch64/proresencdsp_neon.o
 NEON-OBJS-$(CONFIG_PRORES_AW_ENCODER)   += aarch64/proresencdsp_neon.o
 NEON-OBJS-$(CONFIG_PRORES_KS_ENCODER)   += aarch64/proresencdsp_neon.o
 NEON-OBJS-$(CONFIG_TRUEHD_DECODER)      += aarch64/mlpdsp_neon.o
+NEON-OBJS-$(CONFIG_UTVIDEO_DECODER)     += aarch64/utvideodsp_neon.o
+NEON-OBJS-$(CONFIG_V210_DECODER)        += aarch64/v210dec_neon.o
 NEON-OBJS-$(CONFIG_V210_ENCODER)        += aarch64/v210enc_neon.o
 NEON-OBJS-$(CONFIG_VORBIS_DECODER)      += aarch64/vorbisdsp_neon.o
 NEON-OBJS-$(CONFIG_WEBP_DECODER)        += aarch64/webpdsp_neon.o
+NEON-OBJS-$(CONFIG_WEBP_ANIM_DECODER)   += aarch64/webpdsp_neon.o
 NEON-OBJS-$(CONFIG_VP9_DECODER)         += aarch64/vp9ipred_16bpp_neon.o       \
                                            aarch64/vp9ipred_neon.o             \
                                            aarch64/vp9itxfm_16bpp_neon.o       \

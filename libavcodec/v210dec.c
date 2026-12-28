@@ -53,6 +53,9 @@ static av_cold int decode_init(AVCodecContext *avctx)
     s->thread_count  = av_clip(avctx->thread_count, 1, avctx->height/4);
     s->aligned_input = 0;
     ff_v210dec_init(s);
+#if ARCH_AARCH64
+    ff_v210_aarch64_init(s);
+#endif
 
     return 0;
 }
@@ -192,6 +195,9 @@ static int decode_frame(AVCodecContext *avctx, AVFrame *pic,
     if (aligned_input != s->aligned_input) {
         s->aligned_input = aligned_input;
         ff_v210dec_init(s);
+#if ARCH_AARCH64
+        ff_v210_aarch64_init(s);
+#endif
     }
 
     if ((ret = ff_thread_get_buffer(avctx, pic, 0)) < 0)

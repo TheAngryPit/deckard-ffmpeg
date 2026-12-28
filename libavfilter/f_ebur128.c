@@ -512,6 +512,8 @@ static int config_audio_output(AVFilterLink *outlink)
 
 #if ARCH_X86 && HAVE_X86ASM
     ff_ebur128_init_x86(&ebur128->dsp, nb_channels);
+#elif ARCH_AARCH64
+    ff_ebur128_init_aarch64(&ebur128->dsp, nb_channels);
 #endif
     return 0;
 }

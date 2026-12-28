@@ -24,7 +24,6 @@
 
 SECTION_RODATA
 pd_1f:  times 8 dd 1.0
-pd_3f:  times 8 dd 3.0
 pd_65535f:     times 8 dd 65535.0
 pd_65535_invf: times 8 dd 0x37800080 ;1.0/65535.0
 
@@ -217,9 +216,74 @@ endstruc
 %endif
 %endmacro
 
-%macro ADD3 4
-    addps %1, %2, %3
-    addps %1, %1, %4
+%macro PMULLD_MEM 4 ; dst_num, mem, tmp1_num, tmp2_num
+%if cpuflag(avx2)
+    vpmulld m%1, m%1, %2
+%elif cpuflag(avx)
+    vextractf128 xm%3, m%1, 1
+    vpmulld      xm%1, xm%1, %2
+    vpmulld      xm%3, xm%3, %2
+    vinsertf128  m%1, m%1, xm%3, 1
+%else
+    mova    m%3, %2
+    pshufd  m%4, m%1, 0xF5
+    pmuludq m%1, m%3
+    pmuludq m%4, m%3
+    shufps  m%1, m%4, 0x88
+    pshufd  m%1, m%1, 0xD8
+%endif
+%endmacro
+
+%macro MUL3D 3 ; reg_num, tmp1_num, tmp2_num
+%if cpuflag(avx2)
+    vpaddd m%2, m%1, m%1
+    vpaddd m%1, m%1, m%2
+%elif cpuflag(avx)
+    vextractf128 xm%2, m%1, 1
+    vpaddd       xm%3, xm%1, xm%1
+    vpaddd       xm%1, xm%1, xm%3
+    vpaddd       xm%3, xm%2, xm%2
+    vpaddd       xm%2, xm%2, xm%3
+    vinsertf128  m%1, m%1, xm%2, 1
+%else
+    mova  m%2, m%1
+    paddd m%1, m%1
+    paddd m%1, m%2
+%endif
+%endmacro
+
+%macro PADDD_DESTROY 3 ; dst_num, src_num (clobbered on avx1), tmp_num
+%if cpuflag(avx2)
+    vpaddd m%1, m%1, m%2
+%elif cpuflag(avx)
+    vextractf128 xm%3, m%1, 1
+    vpaddd       xm%1, xm%1, xm%2
+    vextractf128 xm%2, m%2, 1
+    vpaddd       xm%3, xm%3, xm%2
+    vinsertf128  m%1, m%1, xm%3, 1
+%else
+    paddd m%1, m%2
+%endif
+%endmacro
+
+%macro ADD3D 6 ; dst_num, a_num, b_num, c_num, tmp1_num, tmp2_num
+%if cpuflag(avx2)
+    vpaddd m%1, m%2, m%3
+    vpaddd m%1, m%1, m%4
+%elif cpuflag(avx)
+    vextractf128 xm%5, m%2, 1
+    vextractf128 xm%6, m%3, 1
+    vpaddd       xm%1, xm%2, xm%3
+    vpaddd       xm%5, xm%5, xm%6
+    vextractf128 xm%6, m%4, 1
+    vpaddd       xm%1, xm%1, xm%4
+    vpaddd       xm%5, xm%5, xm%6
+    vinsertf128  m%1, m%1, xm%5, 1
+%else
+    mova  m%1, m%2
+    paddd m%1, m%3
+    paddd m%1, m%4
+%endif
 %endmacro
 
 %macro FETCH_LUT3D_RGB 4
@@ -299,15 +363,23 @@ endstruc
     addps next_b, prev_b, m14 ; +1
     minps next_b, next_b, m13 ; clamp lutmax
 
-    ; prescale indices
-    mulps prev_r, prev_r, lut3dsize2m
-    mulps next_r, next_r, lut3dsize2m
+    ; convert indices to 32-bit integers before scaling (exact for any lutsize, avoiding float32 precision loss >= 178)
+    cvttps2dq prev_r, prev_r
+    cvttps2dq next_r, next_r
+    cvttps2dq prev_g, prev_g
+    cvttps2dq next_g, next_g
+    cvttps2dq prev_b, prev_b
+    cvttps2dq next_b, next_b
 
-    mulps prev_g, prev_g, lut3dsizem
-    mulps next_g, next_g, lut3dsizem
+    ; prescale integer indices: r*lutsize^2*3, g*lutsize*3, b*3
+    PMULLD_MEM 3, lut3dsize2m, 9, 10
+    PMULLD_MEM 6, lut3dsize2m, 9, 10
 
-    mulps prev_b, prev_b, [pd_3f]
-    mulps next_b, next_b, [pd_3f]
+    PMULLD_MEM 4, lut3dsizem,  9, 10
+    PMULLD_MEM 7, lut3dsizem,  9, 10
+
+    MUL3D 5, 9, 10
+    MUL3D 8, 9, 10
 
     ; cxxxa m10
     ; 1 is the delta that is the largest
@@ -338,28 +410,28 @@ endstruc
     ; g> !r>g && g>b
     andnps m9, m13, m14
     BLEND m12, prev_g, next_g, m9
-    addps m10, m10, m12
+    PADDD_DESTROY 10, 12, 9
 
     ; g< !g>b && r>g
     andnps m9, m14, m13
     BLEND m12, next_g, prev_g, m9
-    addps m11, m11, m12
+    PADDD_DESTROY 11, 12, 9
 
     ; b> !g>b && b>r
     andnps m9, m14, m15
     BLEND m12, prev_b, next_b, m9
-    addps m10, m10, m12
+    PADDD_DESTROY 10, 12, 9
 
     ; b< !b>r && g>b
     andnps m9, m15, m14
     BLEND m12, next_b, prev_b, m9
-    addps m11, m11, m12
+    PADDD_DESTROY 11, 12, 9
 
     ; c000 m12;
-    ADD3 m12, prev_r, prev_g, prev_b
+    ADD3D 12, 3, 4, 5, 9, 14
 
     ; c111 m13;
-    ADD3 m13, next_r, next_g, next_b
+    ADD3D 13, 6, 7, 8, 9, 14
 
     ; sort delta r,g,b x0 >= x1 >= x2
     minps m7, d_r, d_g
@@ -370,12 +442,6 @@ endstruc
 
     maxps x0, m8, d_b
     minps x1, m8, m7
-
-    ; convert indices to integer
-    cvttps2dq m12, m12
-    cvttps2dq m10, m10
-    cvttps2dq m11, m11
-    cvttps2dq m13, m13
 
     ; now the gathering festival
     mov tmpq, [ctxq + LUT3DContext.lut]
@@ -408,18 +474,19 @@ endstruc
 %endmacro
 
 %macro INIT_DATA_PTR 3
-    mov ptrq, [%2 + AVFrame.data     + %3 * 8]
-    mov tmpd, [%2 + AVFrame.linesize + %3 * 4]
-    imul tmpd, slice_startd
-    add ptrq, tmpq
-    mov %1, ptrq
+    mov    ptrq, [%2 + AVFrame.data     + %3 * 8]
+    movsxd tmpq, dword [%2 + AVFrame.linesize + %3 * 4]
+    movsxd tmp2q, slice_startd
+    imul   tmpq, tmp2q
+    add    ptrq, tmpq
+    mov    %1, ptrq
 %endmacro
 
 %macro INC_DATA_PTR 3
-    mov tmpd, [%2 + AVFrame.linesize + %3 * 4]
-    mov ptrq, %1
-    add ptrq, tmpq
-    mov %1, ptrq
+    movsxd tmpq, dword [%2 + AVFrame.linesize + %3 * 4]
+    mov    ptrq, %1
+    add    ptrq, tmpq
+    mov    %1, ptrq
 %endmacro
 
 %macro LOAD16 2
@@ -476,10 +543,10 @@ endstruc
 ; 4 - is float format
 %macro DEFINE_INTERP_FUNC 4
 cglobal interp_%1_%2, 7, 13, 16, mmsize*16+(8*8), ctx, prelut, src_image, dst_image, slice_start, slice_end, has_alpha, width, x, ptr, tmp, tmp2, tmp3
-    ; store lut max and lutsize
+    ; store lut max (float) and lutsize*3 (int32)
     mov tmpd, dword [ctxq + LUT3DContext.lutsize]
-    cvtsi2ss xm0, tmpd
-    mulss xm0, xm0, [pd_3f]
+    imul tmp2d, tmpd, 3
+    movd xm0, tmp2d
     VBROADCASTSS m0, xm0
     mova lut3dsizem, m0
     sub tmpd, 1
@@ -502,9 +569,10 @@ cglobal interp_%1_%2, 7, 13, 16, mmsize*16+(8*8), ctx, prelut, src_image, dst_im
     VBROADCASTSS m1, xm1
     mova scalebm, m1
 
-    ; store lutsize2
-    cvtsi2ss xm0, dword [ctxq + LUT3DContext.lutsize2]
-    mulss xm0, xm0, [pd_3f]
+    ; store lutsize2*3 (int32)
+    mov tmpd, dword [ctxq + LUT3DContext.lutsize2]
+    imul tmp2d, tmpd, 3
+    movd xm0, tmp2d
     VBROADCASTSS m0, xm0
     mova lut3dsize2m, m0
 
@@ -531,6 +599,10 @@ cglobal interp_%1_%2, 7, 13, 16, mmsize*16+(8*8), ctx, prelut, src_image, dst_im
     %%skip_init_prelut:
 
     mov widthd,  [src_imageq + AVFrame.width]
+    test widthd, widthd
+    jle %%end
+    cmp slice_startd, slice_endd
+    jge %%end
 
     ; gbra pixel order
     INIT_DATA_PTR srcrm, src_imageq, 2
@@ -643,6 +715,7 @@ cglobal interp_%1_%2, 7, 13, 16, mmsize*16+(8*8), ctx, prelut, src_image, dst_im
         cmp slice_startd, slice_endd
         jl %%loop_y
 
+%%end:
     RET
 %endmacro
 %if ARCH_X86_64

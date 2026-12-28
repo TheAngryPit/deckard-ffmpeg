@@ -151,7 +151,9 @@ av_cold void ff_idctdsp_init_x86(IDCTDSPContext *c, AVCodecContext *avctx,
 
         if (avctx->bits_per_raw_sample == 12 &&
             (avctx->idct_algo == FF_IDCT_AUTO ||
-             avctx->idct_algo == FF_IDCT_SIMPLEMMX)) {
+             avctx->idct_algo == FF_IDCT_SIMPLEAUTO ||
+             avctx->idct_algo == FF_IDCT_SIMPLEMMX ||
+             avctx->idct_algo == FF_IDCT_SIMPLE)) {
             if (EXTERNAL_SSE2(cpu_flags)) {
                 c->idct_put  = ff_simple_idct12_put_sse2;
                 c->idct_add  = NULL;

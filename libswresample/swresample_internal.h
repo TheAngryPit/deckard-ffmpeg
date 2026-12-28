@@ -43,6 +43,9 @@ typedef void (mix_1_1_func_type)(void *out, const void *in, const void *coeffp, 
 typedef void (mix_2_1_func_type)(void *out, const void *in1, const void *in2, const void *coeffp, integer index1, integer index2, integer len);
 
 typedef void (mix_any_func_type)(uint8_t *const *out, const uint8_t *const *in1, const void *coeffp, integer len);
+typedef void (mix_n_1_flt_func_type)(float *out, const float *const *in, const float *coeff, int nb_in, integer len);
+typedef void (mix_n_1_s16_func_type)(int16_t *out, const int16_t *const *in, const int32_t *coeff, int nb_in, integer len);
+typedef void (mix_n_1_s32_func_type)(int32_t *out, const int32_t *const *in, const int32_t *coeff, int nb_in, integer len);
 
 typedef struct AudioData{
     uint8_t *ch[SWR_CH_MAX];    ///< samples buffer per channel
@@ -194,6 +197,10 @@ struct SwrContext {
     mix_2_1_func_type *mix_2_1_simd;
 
     mix_any_func_type *mix_any_f;
+
+    mix_n_1_flt_func_type *mix_n_1_flt_simd;
+    mix_n_1_s16_func_type *mix_n_1_s16_simd;
+    mix_n_1_s32_func_type *mix_n_1_s32_simd;
 
     /* TODO: callbacks for ASM optimizations */
 };

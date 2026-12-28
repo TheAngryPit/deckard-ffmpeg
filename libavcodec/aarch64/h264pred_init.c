@@ -45,6 +45,7 @@ void ff_pred16x16_dc_neon(uint8_t *src, ptrdiff_t stride);
 void ff_pred16x16_128_dc_neon(uint8_t *src, ptrdiff_t stride);
 void ff_pred16x16_left_dc_neon(uint8_t *src, ptrdiff_t stride);
 void ff_pred16x16_top_dc_neon(uint8_t *src, ptrdiff_t stride);
+void ff_pred16x16_tm_vp8_neon(uint8_t *src, ptrdiff_t stride);
 
 void ff_pred8x8_vert_neon(uint8_t *src, ptrdiff_t stride);
 void ff_pred8x8_hor_neon(uint8_t *src, ptrdiff_t stride);
@@ -57,6 +58,7 @@ void ff_pred8x8_l0t_dc_neon(uint8_t *src, ptrdiff_t stride);
 void ff_pred8x8_0lt_dc_neon(uint8_t *src, ptrdiff_t stride);
 void ff_pred8x8_l00_dc_neon(uint8_t *src, ptrdiff_t stride);
 void ff_pred8x8_0l0_dc_neon(uint8_t *src, ptrdiff_t stride);
+void ff_pred8x8_tm_vp8_neon(uint8_t *src, ptrdiff_t stride);
 
 void ff_pred16x16_vert_neon_10(uint8_t *src, ptrdiff_t stride);
 void ff_pred16x16_hor_neon_10(uint8_t *src, ptrdiff_t stride);
@@ -99,6 +101,7 @@ void ff_pred4x4_vertical_left_neon(uint8_t *src, const uint8_t *topright, ptrdif
 void ff_pred4x4_vertical_right_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
 void ff_pred4x4_horizontal_down_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
 void ff_pred4x4_horizontal_up_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
+void ff_pred4x4_tm_vp8_neon(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
 
 void ff_pred4x4_dc_neon_10(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
 void ff_pred4x4_down_left_neon_10(uint8_t *src, const uint8_t *topright, ptrdiff_t stride);
@@ -145,6 +148,8 @@ static av_cold void h264_pred_init_neon(H264PredContext *h, int codec_id,
 #endif
             if (codec_id != AV_CODEC_ID_VP7 && codec_id != AV_CODEC_ID_VP8)
                 h->pred8x8[PLANE_PRED8x8] = ff_pred8x8_plane_neon;
+            else
+                h->pred8x8[PLANE_PRED8x8] = ff_pred8x8_tm_vp8_neon;
 #if ENABLE_INEFFICIENT_ASM
             h->pred8x8[DC_128_PRED8x8   ] = ff_pred8x8_128_dc_neon;
 #endif
@@ -185,6 +190,8 @@ static av_cold void h264_pred_init_neon(H264PredContext *h, int codec_id,
         if (codec_id == AV_CODEC_ID_VP7 || codec_id == AV_CODEC_ID_VP8 ||
             codec_id == AV_CODEC_ID_H264)
             h->pred4x4[DIAG_DOWN_LEFT_PRED] = ff_pred4x4_down_left_neon;
+        if (codec_id == AV_CODEC_ID_VP7 || codec_id == AV_CODEC_ID_VP8)
+            h->pred4x4[TM_VP8_PRED] = ff_pred4x4_tm_vp8_neon;
 
         h->pred8x8l[VERT_PRED           ] = ff_pred8x8l_vertical_neon;
         h->pred8x8l[HOR_PRED            ] = ff_pred8x8l_horizontal_neon;
@@ -211,6 +218,8 @@ static av_cold void h264_pred_init_neon(H264PredContext *h, int codec_id,
         if (codec_id != AV_CODEC_ID_SVQ3 && codec_id != AV_CODEC_ID_RV40 &&
             codec_id != AV_CODEC_ID_VP7 && codec_id != AV_CODEC_ID_VP8)
             h->pred16x16[PLANE_PRED8x8  ] = ff_pred16x16_plane_neon;
+        else if (codec_id == AV_CODEC_ID_VP7 || codec_id == AV_CODEC_ID_VP8)
+            h->pred16x16[PLANE_PRED8x8  ] = ff_pred16x16_tm_vp8_neon;
     }
     if (bit_depth == 10) {
         if (chroma_format_idc <= 1) {

@@ -29,6 +29,12 @@ void ff_ssim_4x4_line_xop  (const uint8_t *buf, ptrdiff_t buf_stride,
                             const uint8_t *ref, ptrdiff_t ref_stride,
                             int (*sums)[4], int w);
 double ff_ssim_end_line_sse4(const int (*sum0)[4], const int (*sum1)[4], int w);
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+void ff_ssim_4x4_line_avx2 (const uint8_t *buf, ptrdiff_t buf_stride,
+                            const uint8_t *ref, ptrdiff_t ref_stride,
+                            int (*sums)[4], int w);
+double ff_ssim_end_line_avx2(const int (*sum0)[4], const int (*sum1)[4], int w);
+#endif
 
 void ff_ssim_init_x86(SSIMDSPContext *dsp)
 {
@@ -42,4 +48,10 @@ void ff_ssim_init_x86(SSIMDSPContext *dsp)
         dsp->ssim_end_line = ff_ssim_end_line_sse4;
     if (EXTERNAL_XOP(cpu_flags))
         dsp->ssim_4x4_line = ff_ssim_4x4_line_xop;
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+    if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+        dsp->ssim_4x4_line = ff_ssim_4x4_line_avx2;
+        dsp->ssim_end_line = ff_ssim_end_line_avx2;
+    }
+#endif
 }

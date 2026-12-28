@@ -1554,3 +1554,297 @@ function ff_ac3_compute_mantissa_size_deckard_neon, export=1
         fmov            w0, s30
         ret
 endfunc
+
+/*
+ * void ff_float_to_fixed24_deckard_neon(int32_t *dst, const float *src, size_t len)
+ * Clean-room LGPL-2.1+ IEEE-754 float -> fixed24 conversion:
+ * dst[i] = lrintf(src[i] * (float)(1 << 24)) via fmul + fcvtns (round-to-nearest-even).
+ * x0 = dst, x1 = src, x2 = len (size_t)
+ */
+function ff_float_to_fixed24_deckard_neon, export=1
+        cbz             x2, 9f
+        movz            w3, #0x4b80, lsl #16    // (float)(1 << 24) = 16777216.0f
+        dup             v16.4s, w3
+
+        cmp             x2, #32
+        b.lo            2f
+        .p2align 4
+1:      ldp             q0, q1, [x1], #32
+        ldp             q2, q3, [x1], #32
+        ldp             q4, q5, [x1], #32
+        ldp             q6, q7, [x1], #32
+        fmul            v0.4s, v0.4s, v16.4s
+        fmul            v1.4s, v1.4s, v16.4s
+        fmul            v2.4s, v2.4s, v16.4s
+        fmul            v3.4s, v3.4s, v16.4s
+        fmul            v4.4s, v4.4s, v16.4s
+        fmul            v5.4s, v5.4s, v16.4s
+        fmul            v6.4s, v6.4s, v16.4s
+        fmul            v7.4s, v7.4s, v16.4s
+        fcvtns          v0.4s, v0.4s
+        fcvtns          v1.4s, v1.4s
+        fcvtns          v2.4s, v2.4s
+        fcvtns          v3.4s, v3.4s
+        fcvtns          v4.4s, v4.4s
+        fcvtns          v5.4s, v5.4s
+        fcvtns          v6.4s, v6.4s
+        fcvtns          v7.4s, v7.4s
+        stp             q0, q1, [x0], #32
+        stp             q2, q3, [x0], #32
+        stp             q4, q5, [x0], #32
+        stp             q6, q7, [x0], #32
+        sub             x2, x2, #32
+        cmp             x2, #32
+        b.hs            1b
+
+2:      cmp             x2, #8
+        b.lo            4f
+3:      ldp             q0, q1, [x1], #32
+        fmul            v0.4s, v0.4s, v16.4s
+        fmul            v1.4s, v1.4s, v16.4s
+        fcvtns          v0.4s, v0.4s
+        fcvtns          v1.4s, v1.4s
+        stp             q0, q1, [x0], #32
+        sub             x2, x2, #8
+        cmp             x2, #8
+        b.hs            3b
+
+4:      cmp             x2, #4
+        b.lo            5f
+        ldr             q0, [x1], #16
+        fmul            v0.4s, v0.4s, v16.4s
+        fcvtns          v0.4s, v0.4s
+        str             q0, [x0], #16
+        sub             x2, x2, #4
+
+5:      cbz             x2, 9f
+6:      ldr             s0, [x1], #4
+        fmul            s0, s0, s16
+        fcvtns          w4, s0
+        str             w4, [x0], #4
+        subs            x2, x2, #1
+        b.ne            6b
+9:      ret
+endfunc
+
+/*
+ * void ff_ac3_downmix_{3,4,5,6}_to_{1,2}_deckard_neon(float **samples, float **matrix, int len)
+ * 8 floats/iter NEON fmla downmix + 4-float and scalar tails.
+ * x0 = samples, x1 = matrix, w2 = len
+ */
+.macro ac3_downmix_neon in_ch, out_ch
+function ff_ac3_downmix_\in_ch\()_to_\out_ch\()_deckard_neon, export=1
+        cmp             w2, #0
+        b.le            9f
+
+        // Load matrix[0][0..in_ch-1] into v16 (and v17 for ch 4..5)
+        ldr             x9, [x1]
+.if \in_ch == 3
+        ldr             d16, [x9], #8
+        ld1             {v16.s}[2], [x9]
+.elseif \in_ch == 4
+        ldr             q16, [x9]
+.elseif \in_ch == 5
+        ldr             q16, [x9]
+        ldr             s17, [x9, #16]
+.else
+        ldr             q16, [x9]
+        ldr             d17, [x9, #16]
+.endif
+
+.if \out_ch == 2
+        // Load matrix[1][0..in_ch-1] into v18 (and v19 for ch 4..5)
+        ldr             x10, [x1, #8]
+.if \in_ch == 3
+        ldr             d18, [x10], #8
+        ld1             {v18.s}[2], [x10]
+.elseif \in_ch == 4
+        ldr             q18, [x10]
+.elseif \in_ch == 5
+        ldr             q18, [x10]
+        ldr             s19, [x10, #16]
+.else
+        ldr             q18, [x10]
+        ldr             d19, [x10, #16]
+.endif
+.endif
+
+        // Load input channel pointers into x3..x8
+        ldp             x3, x4, [x0]
+.if \in_ch == 3
+        ldr             x5, [x0, #16]
+.elseif \in_ch == 4
+        ldp             x5, x6, [x0, #16]
+.elseif \in_ch == 5
+        ldp             x5, x6, [x0, #16]
+        ldr             x7, [x0, #32]
+.else
+        ldp             x5, x6, [x0, #16]
+        ldp             x7, x8, [x0, #32]
+.endif
+
+        cmp             w2, #8
+        b.lt            2f
+
+        .p2align 4
+1:      ldp             q0, q1, [x3]
+        fmul            v20.4s, v0.4s, v16.s[0]
+        fmul            v21.4s, v1.4s, v16.s[0]
+.if \out_ch == 2
+        fmul            v22.4s, v0.4s, v18.s[0]
+        fmul            v23.4s, v1.4s, v18.s[0]
+        ldp             q2, q3, [x4]
+.else
+        ldp             q2, q3, [x4], #32
+.endif
+        fmla            v20.4s, v2.4s, v16.s[1]
+        fmla            v21.4s, v3.4s, v16.s[1]
+.if \out_ch == 2
+        fmla            v22.4s, v2.4s, v18.s[1]
+        fmla            v23.4s, v3.4s, v18.s[1]
+.endif
+        ldp             q0, q1, [x5], #32
+        fmla            v20.4s, v0.4s, v16.s[2]
+        fmla            v21.4s, v1.4s, v16.s[2]
+.if \out_ch == 2
+        fmla            v22.4s, v0.4s, v18.s[2]
+        fmla            v23.4s, v1.4s, v18.s[2]
+.endif
+.if \in_ch >= 4
+        ldp             q2, q3, [x6], #32
+        fmla            v20.4s, v2.4s, v16.s[3]
+        fmla            v21.4s, v3.4s, v16.s[3]
+.if \out_ch == 2
+        fmla            v22.4s, v2.4s, v18.s[3]
+        fmla            v23.4s, v3.4s, v18.s[3]
+.endif
+.endif
+.if \in_ch >= 5
+        ldp             q0, q1, [x7], #32
+        fmla            v20.4s, v0.4s, v17.s[0]
+        fmla            v21.4s, v1.4s, v17.s[0]
+.if \out_ch == 2
+        fmla            v22.4s, v0.4s, v19.s[0]
+        fmla            v23.4s, v1.4s, v19.s[0]
+.endif
+.endif
+.if \in_ch >= 6
+        ldp             q2, q3, [x8], #32
+        fmla            v20.4s, v2.4s, v17.s[1]
+        fmla            v21.4s, v3.4s, v17.s[1]
+.if \out_ch == 2
+        fmla            v22.4s, v2.4s, v19.s[1]
+        fmla            v23.4s, v3.4s, v19.s[1]
+.endif
+.endif
+        stp             q20, q21, [x3], #32
+.if \out_ch == 2
+        stp             q22, q23, [x4], #32
+.endif
+        sub             w2, w2, #8
+        cmp             w2, #8
+        b.ge            1b
+
+2:      cmp             w2, #4
+        b.lt            3f
+        ldr             q0, [x3]
+        fmul            v20.4s, v0.4s, v16.s[0]
+.if \out_ch == 2
+        fmul            v22.4s, v0.4s, v18.s[0]
+        ldr             q2, [x4]
+.else
+        ldr             q2, [x4], #16
+.endif
+        fmla            v20.4s, v2.4s, v16.s[1]
+.if \out_ch == 2
+        fmla            v22.4s, v2.4s, v18.s[1]
+.endif
+        ldr             q0, [x5], #16
+        fmla            v20.4s, v0.4s, v16.s[2]
+.if \out_ch == 2
+        fmla            v22.4s, v0.4s, v18.s[2]
+.endif
+.if \in_ch >= 4
+        ldr             q2, [x6], #16
+        fmla            v20.4s, v2.4s, v16.s[3]
+.if \out_ch == 2
+        fmla            v22.4s, v2.4s, v18.s[3]
+.endif
+.endif
+.if \in_ch >= 5
+        ldr             q0, [x7], #16
+        fmla            v20.4s, v0.4s, v17.s[0]
+.if \out_ch == 2
+        fmla            v22.4s, v0.4s, v19.s[0]
+.endif
+.endif
+.if \in_ch >= 6
+        ldr             q2, [x8], #16
+        fmla            v20.4s, v2.4s, v17.s[1]
+.if \out_ch == 2
+        fmla            v22.4s, v2.4s, v19.s[1]
+.endif
+.endif
+        str             q20, [x3], #16
+.if \out_ch == 2
+        str             q22, [x4], #16
+.endif
+        sub             w2, w2, #4
+
+3:      cbz             w2, 9f
+4:      ldr             s0, [x3]
+        fmul            v20.2s, v0.2s, v16.s[0]
+.if \out_ch == 2
+        fmul            v22.2s, v0.2s, v18.s[0]
+        ldr             s2, [x4]
+.else
+        ldr             s2, [x4], #4
+.endif
+        fmla            v20.2s, v2.2s, v16.s[1]
+.if \out_ch == 2
+        fmla            v22.2s, v2.2s, v18.s[1]
+.endif
+        ldr             s0, [x5], #4
+        fmla            v20.2s, v0.2s, v16.s[2]
+.if \out_ch == 2
+        fmla            v22.2s, v0.2s, v18.s[2]
+.endif
+.if \in_ch >= 4
+        ldr             s2, [x6], #4
+        fmla            v20.2s, v2.2s, v16.s[3]
+.if \out_ch == 2
+        fmla            v22.2s, v2.2s, v18.s[3]
+.endif
+.endif
+.if \in_ch >= 5
+        ldr             s0, [x7], #4
+        fmla            v20.2s, v0.2s, v17.s[0]
+.if \out_ch == 2
+        fmla            v22.2s, v0.2s, v19.s[0]
+.endif
+.endif
+.if \in_ch >= 6
+        ldr             s2, [x8], #4
+        fmla            v20.2s, v2.2s, v17.s[1]
+.if \out_ch == 2
+        fmla            v22.2s, v2.2s, v19.s[1]
+.endif
+.endif
+        str             s20, [x3], #4
+.if \out_ch == 2
+        str             s22, [x4], #4
+.endif
+        subs            w2, w2, #1
+        b.ne            4b
+9:      ret
+endfunc
+.endm
+
+ac3_downmix_neon 3, 1
+ac3_downmix_neon 3, 2
+ac3_downmix_neon 4, 1
+ac3_downmix_neon 4, 2
+ac3_downmix_neon 5, 1
+ac3_downmix_neon 5, 2
+ac3_downmix_neon 6, 1
+ac3_downmix_neon 6, 2

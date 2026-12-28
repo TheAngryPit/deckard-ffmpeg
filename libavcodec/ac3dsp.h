@@ -150,5 +150,6 @@ void ff_ac3dsp_downmix_fixed(AC3DSPContext *c, int32_t **samples, int16_t **matr
                              int out_ch, int in_ch, int len);
 
 void ff_ac3dsp_set_downmix_x86(AC3DSPContext *c);
+void ff_ac3dsp_set_downmix_aarch64(AC3DSPContext *c);
 
 #endif /* AVCODEC_AC3DSP_H */

@@ -1,23 +1,43 @@
+OBJS-$(CONFIG_SCENE_SAD)                     += aarch64/scene_sad_init.o
+
+OBJS-$(CONFIG_BLACKDETECT_FILTER)            += aarch64/vf_blackdetect_init.o
 OBJS-$(CONFIG_BLEND_FILTER)                  += aarch64/vf_blend_init_aarch64.o
 OBJS-$(CONFIG_BWDIF_FILTER)                  += aarch64/vf_bwdif_init_aarch64.o
 OBJS-$(CONFIG_COLORDETECT_FILTER)            += aarch64/vf_colordetect_init.o
 OBJS-$(CONFIG_COLORSPACE_FILTER)             += aarch64/colorspacedsp_init.o
+OBJS-$(CONFIG_EBUR128_FILTER)                += aarch64/f_ebur128_init.o
 OBJS-$(CONFIG_GBLUR_FILTER)                  += aarch64/vf_gblur_init_aarch64.o
+OBJS-$(CONFIG_HFLIP_FILTER)                  += aarch64/vf_hflip_init.o
+OBJS-$(CONFIG_IDET_FILTER)                   += aarch64/vf_idet_init.o
 OBJS-$(CONFIG_NLMEANS_FILTER)                += aarch64/vf_nlmeans_init.o
 OBJS-$(CONFIG_OVERLAY_FILTER)                += aarch64/vf_overlay_init_aarch64.o
+OBJS-$(CONFIG_PSNR_FILTER)                   += aarch64/vf_psnr_init.o
+OBJS-$(CONFIG_SSIM_FILTER)                   += aarch64/vf_ssim_init.o
 OBJS-$(CONFIG_TBLEND_FILTER)                 += aarch64/vf_blend_init_aarch64.o
+OBJS-$(CONFIG_THRESHOLD_FILTER)              += aarch64/vf_threshold_init.o
 OBJS-$(CONFIG_TONEMAP_FILTER)                += aarch64/tonemapdsp_init.o
 OBJS-$(CONFIG_TRANSPOSE_FILTER)              += aarch64/vf_transpose_init_aarch64.o
+OBJS-$(CONFIG_XPSNR_FILTER)                  += aarch64/vf_psnr_init.o
 OBJS-$(CONFIG_YADIF_FILTER)                  += aarch64/vf_yadif_init_aarch64.o
 
+NEON-OBJS-$(CONFIG_SCENE_SAD)                += aarch64/scene_sad_neon.o
+
+NEON-OBJS-$(CONFIG_BLACKDETECT_FILTER)       += aarch64/vf_blackdetect_neon.o
 NEON-OBJS-$(CONFIG_BLEND_FILTER)             += aarch64/vf_blend_neon.o
 NEON-OBJS-$(CONFIG_BWDIF_FILTER)             += aarch64/vf_bwdif_neon.o
 NEON-OBJS-$(CONFIG_COLORDETECT_FILTER)       += aarch64/vf_colordetect_neon.o
 NEON-OBJS-$(CONFIG_COLORSPACE_FILTER)        += aarch64/colorspacedsp_neon.o
+NEON-OBJS-$(CONFIG_EBUR128_FILTER)           += aarch64/f_ebur128_neon.o
 NEON-OBJS-$(CONFIG_GBLUR_FILTER)             += aarch64/vf_gblur_neon.o
+NEON-OBJS-$(CONFIG_HFLIP_FILTER)             += aarch64/vf_hflip_neon.o
+NEON-OBJS-$(CONFIG_IDET_FILTER)              += aarch64/vf_idet_neon.o
 NEON-OBJS-$(CONFIG_NLMEANS_FILTER)           += aarch64/vf_nlmeans_neon.o
 NEON-OBJS-$(CONFIG_OVERLAY_FILTER)           += aarch64/vf_overlay_neon.o
+NEON-OBJS-$(CONFIG_PSNR_FILTER)              += aarch64/vf_psnr_neon.o
+NEON-OBJS-$(CONFIG_SSIM_FILTER)              += aarch64/vf_ssim_neon.o
 NEON-OBJS-$(CONFIG_TBLEND_FILTER)            += aarch64/vf_blend_neon.o
+NEON-OBJS-$(CONFIG_THRESHOLD_FILTER)         += aarch64/vf_threshold_neon.o
 NEON-OBJS-$(CONFIG_TONEMAP_FILTER)           += aarch64/tonemapdsp_neon.o
 NEON-OBJS-$(CONFIG_TRANSPOSE_FILTER)         += aarch64/vf_transpose_neon.o
+NEON-OBJS-$(CONFIG_XPSNR_FILTER)             += aarch64/vf_psnr_neon.o
 NEON-OBJS-$(CONFIG_YADIF_FILTER)             += aarch64/vf_yadif_neon.o
