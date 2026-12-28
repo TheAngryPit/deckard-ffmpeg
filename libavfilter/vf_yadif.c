@@ -293,6 +293,8 @@ static int config_output(AVFilterLink *outlink)
 
 #if ARCH_X86 && HAVE_X86ASM
     ff_yadif_init_x86(s);
+#elif ARCH_AARCH64
+    ff_yadif_init_aarch64(s);
 #endif
 
     return 0;

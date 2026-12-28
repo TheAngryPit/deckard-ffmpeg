@@ -25,44 +25,85 @@
 
 int ff_overlay_row_44_sse4(uint8_t *d, uint8_t *da, uint8_t *s, uint8_t *a,
                            int w, ptrdiff_t alinesize);
-
 int ff_overlay_row_20_sse4(uint8_t *d, uint8_t *da, uint8_t *s, uint8_t *a,
                            int w, ptrdiff_t alinesize);
-
 int ff_overlay_row_22_sse4(uint8_t *d, uint8_t *da, uint8_t *s, uint8_t *a,
                            int w, ptrdiff_t alinesize);
+
+#if ARCH_X86_64
+int ff_overlay_row_44_avx2(uint8_t *d, uint8_t *da, uint8_t *s, uint8_t *a,
+                           int w, ptrdiff_t alinesize);
+int ff_overlay_row_20_avx2(uint8_t *d, uint8_t *da, uint8_t *s, uint8_t *a,
+                           int w, ptrdiff_t alinesize);
+int ff_overlay_row_22_avx2(uint8_t *d, uint8_t *da, uint8_t *s, uint8_t *a,
+                           int w, ptrdiff_t alinesize);
+
+int ff_overlay_row_44_avx512(uint8_t *d, uint8_t *da, uint8_t *s, uint8_t *a,
+                             int w, ptrdiff_t alinesize);
+int ff_overlay_row_20_avx512(uint8_t *d, uint8_t *da, uint8_t *s, uint8_t *a,
+                             int w, ptrdiff_t alinesize);
+int ff_overlay_row_22_avx512(uint8_t *d, uint8_t *da, uint8_t *s, uint8_t *a,
+                             int w, ptrdiff_t alinesize);
+#endif
 
 av_cold void ff_overlay_init_x86(AVFilterContext *ctx)
 {
     OverlayContext *s = ctx->priv;
     const AVFilterLink *main = ctx->inputs[0];
-    const AVFilterLink *overlay = ctx->inputs[0];
+    const AVFilterLink *overlay = ctx->inputs[1];
     int cpu_flags = av_get_cpu_flags();
     int main_has_alpha = s->main_has_alpha;
 
-    if (EXTERNAL_SSE4(cpu_flags) &&
-        (s->format == OVERLAY_FORMAT_YUV444 ||
-         s->format == OVERLAY_FORMAT_GBRP) &&
-        overlay->alpha_mode != AVALPHA_MODE_PREMULTIPLIED && !main_has_alpha) {
-        s->blend_row[0] = ff_overlay_row_44_sse4;
-        s->blend_row[1] = ff_overlay_row_44_sse4;
-        s->blend_row[2] = ff_overlay_row_44_sse4;
+    if (overlay->alpha_mode == AVALPHA_MODE_PREMULTIPLIED || main_has_alpha)
+        return;
+
+    if (EXTERNAL_SSE4(cpu_flags)) {
+        if (s->format == OVERLAY_FORMAT_YUV444 || s->format == OVERLAY_FORMAT_GBRP) {
+            s->blend_row[0] = ff_overlay_row_44_sse4;
+            s->blend_row[1] = ff_overlay_row_44_sse4;
+            s->blend_row[2] = ff_overlay_row_44_sse4;
+        } else if (main->format == AV_PIX_FMT_YUV420P && s->format == OVERLAY_FORMAT_YUV420) {
+            s->blend_row[0] = ff_overlay_row_44_sse4;
+            s->blend_row[1] = ff_overlay_row_20_sse4;
+            s->blend_row[2] = ff_overlay_row_20_sse4;
+        } else if (s->format == OVERLAY_FORMAT_YUV422) {
+            s->blend_row[0] = ff_overlay_row_44_sse4;
+            s->blend_row[1] = ff_overlay_row_22_sse4;
+            s->blend_row[2] = ff_overlay_row_22_sse4;
+        }
     }
 
-    if (EXTERNAL_SSE4(cpu_flags) &&
-        (main->format == AV_PIX_FMT_YUV420P) &&
-        (s->format == OVERLAY_FORMAT_YUV420) &&
-        overlay->alpha_mode != AVALPHA_MODE_PREMULTIPLIED && !main_has_alpha) {
-        s->blend_row[0] = ff_overlay_row_44_sse4;
-        s->blend_row[1] = ff_overlay_row_20_sse4;
-        s->blend_row[2] = ff_overlay_row_20_sse4;
+#if ARCH_X86_64
+    if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+        if (s->format == OVERLAY_FORMAT_YUV444 || s->format == OVERLAY_FORMAT_GBRP) {
+            s->blend_row[0] = ff_overlay_row_44_avx2;
+            s->blend_row[1] = ff_overlay_row_44_avx2;
+            s->blend_row[2] = ff_overlay_row_44_avx2;
+        } else if (main->format == AV_PIX_FMT_YUV420P && s->format == OVERLAY_FORMAT_YUV420) {
+            s->blend_row[0] = ff_overlay_row_44_avx2;
+            s->blend_row[1] = ff_overlay_row_20_avx2;
+            s->blend_row[2] = ff_overlay_row_20_avx2;
+        } else if (s->format == OVERLAY_FORMAT_YUV422) {
+            s->blend_row[0] = ff_overlay_row_44_avx2;
+            s->blend_row[1] = ff_overlay_row_22_avx2;
+            s->blend_row[2] = ff_overlay_row_22_avx2;
+        }
     }
 
-    if (EXTERNAL_SSE4(cpu_flags) &&
-        (s->format == OVERLAY_FORMAT_YUV422) &&
-        overlay->alpha_mode != AVALPHA_MODE_PREMULTIPLIED && !main_has_alpha) {
-        s->blend_row[0] = ff_overlay_row_44_sse4;
-        s->blend_row[1] = ff_overlay_row_22_sse4;
-        s->blend_row[2] = ff_overlay_row_22_sse4;
+    if (EXTERNAL_AVX512(cpu_flags)) {
+        if (s->format == OVERLAY_FORMAT_YUV444 || s->format == OVERLAY_FORMAT_GBRP) {
+            s->blend_row[0] = ff_overlay_row_44_avx512;
+            s->blend_row[1] = ff_overlay_row_44_avx512;
+            s->blend_row[2] = ff_overlay_row_44_avx512;
+        } else if (main->format == AV_PIX_FMT_YUV420P && s->format == OVERLAY_FORMAT_YUV420) {
+            s->blend_row[0] = ff_overlay_row_44_avx512;
+            s->blend_row[1] = ff_overlay_row_20_avx512;
+            s->blend_row[2] = ff_overlay_row_20_avx512;
+        } else if (s->format == OVERLAY_FORMAT_YUV422) {
+            s->blend_row[0] = ff_overlay_row_44_avx512;
+            s->blend_row[1] = ff_overlay_row_22_avx512;
+            s->blend_row[2] = ff_overlay_row_22_avx512;
+        }
     }
+#endif
 }

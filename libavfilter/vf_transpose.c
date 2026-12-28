@@ -221,6 +221,7 @@ static int config_props_output(AVFilterLink *outlink)
 
     for (int i = 0; i < 4; i++) {
         TransVtable *v = &s->vtables[i];
+        v->transpose_16x16 = NULL;
         switch (s->pixsteps[i]) {
         case 1: v->transpose_block = transpose_block_8_c;
                 v->transpose_8x8   = transpose_8x8_8_c;  break;
@@ -242,6 +243,12 @@ static int config_props_output(AVFilterLink *outlink)
         TransVtable *v = &s->vtables[i];
 
         ff_transpose_init_x86(v, s->pixsteps[i]);
+    }
+#elif ARCH_AARCH64
+    for (int i = 0; i < 4; i++) {
+        TransVtable *v = &s->vtables[i];
+
+        ff_transpose_init_aarch64(v, s->pixsteps[i]);
     }
 #endif
 
@@ -304,7 +311,34 @@ static int filter_slice(AVFilterContext *ctx, void *arg, int jobnr,
             dstlinesize *= -1;
         }
 
-        for (y = start; y < end - 7; y += 8) {
+        y = start;
+        if (v->transpose_16x16) {
+            for (; y < end - 15; y += 16) {
+                for (x = 0; x < outw - 15; x += 16) {
+                    v->transpose_16x16(src + x * srclinesize + y * pixstep,
+                                       srclinesize,
+                                       dst + (y - start) * dstlinesize + x * pixstep,
+                                       dstlinesize);
+                }
+                for (; x < outw - 7; x += 8) {
+                    v->transpose_8x8(src + x * srclinesize + y * pixstep,
+                                     srclinesize,
+                                     dst + (y - start) * dstlinesize + x * pixstep,
+                                     dstlinesize);
+                    v->transpose_8x8(src + x * srclinesize + (y + 8) * pixstep,
+                                     srclinesize,
+                                     dst + (y + 8 - start) * dstlinesize + x * pixstep,
+                                     dstlinesize);
+                }
+                if (outw - x > 0)
+                    v->transpose_block(src + x * srclinesize + y * pixstep,
+                                       srclinesize,
+                                       dst + (y - start) * dstlinesize + x * pixstep,
+                                       dstlinesize, outw - x, 16);
+            }
+        }
+
+        for (; y < end - 7; y += 8) {
             for (x = 0; x < outw - 7; x += 8) {
                 v->transpose_8x8(src + x * srclinesize + y * pixstep,
                                  srclinesize,
@@ -315,7 +349,7 @@ static int filter_slice(AVFilterContext *ctx, void *arg, int jobnr,
                 v->transpose_block(src + x * srclinesize + y * pixstep,
                                    srclinesize,
                                    dst + (y - start) * dstlinesize + x * pixstep,
-                                   dstlinesize, outw - x, end - y);
+                                   dstlinesize, outw - x, 8);
         }
 
         if (end - y > 0)

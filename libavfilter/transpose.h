@@ -43,8 +43,11 @@ typedef struct TransVtable {
     void (*transpose_block)(uint8_t *src, ptrdiff_t src_linesize,
                             uint8_t *dst, ptrdiff_t dst_linesize,
                             int w, int h);
+    void (*transpose_16x16)(uint8_t *src, ptrdiff_t src_linesize,
+                            uint8_t *dst, ptrdiff_t dst_linesize);
 } TransVtable;
 
 void ff_transpose_init_x86(TransVtable *v, int pixstep);
+void ff_transpose_init_aarch64(TransVtable *v, int pixstep);
 
 #endif

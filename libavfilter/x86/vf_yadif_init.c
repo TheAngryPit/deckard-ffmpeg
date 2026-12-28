@@ -87,7 +87,24 @@ av_cold void ff_yadif_init_x86(YADIFContext *yadif)
         if (EXTERNAL_AVX512(cpu_flags))
             yadif->filter_line = ff_yadif_filter_line_16bit_avx512;
 #endif
-    } else if ( bit_depth >= 9 && bit_depth <= 14) {
+    } else if (bit_depth == 14) {
+        /* Upstream 10bit SSE2/SSSE3 uses signed int16 pcmpgtw/pminsw on 3-tap
+         * spatial scores reaching 3*16383 = 49149 > INT16_MAX (32767),
+         * silently corrupting 14-bit edges. Route SSE2/SSSE3/SSE4 to 32-bit
+         * 16bit kernels; AVX2/AVX-512 use unsigned vpminuw (exact to 14-bit). */
+        if (EXTERNAL_SSE2(cpu_flags))
+            yadif->filter_line = ff_yadif_filter_line_16bit_sse2;
+        if (EXTERNAL_SSSE3(cpu_flags))
+            yadif->filter_line = ff_yadif_filter_line_16bit_ssse3;
+        if (EXTERNAL_SSE4(cpu_flags))
+            yadif->filter_line = ff_yadif_filter_line_16bit_sse4;
+#if ARCH_X86_64
+        if (EXTERNAL_AVX2_FAST(cpu_flags))
+            yadif->filter_line = ff_yadif_filter_line_10bit_avx2;
+        if (EXTERNAL_AVX512(cpu_flags))
+            yadif->filter_line = ff_yadif_filter_line_10bit_avx512;
+#endif
+    } else if (bit_depth >= 9 && bit_depth <= 13) {
         if (EXTERNAL_SSE2(cpu_flags))
             yadif->filter_line = ff_yadif_filter_line_10bit_sse2;
         if (EXTERNAL_SSSE3(cpu_flags))

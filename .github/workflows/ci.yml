@@ -52,7 +52,7 @@ jobs:
             --enable-demuxer=mov,matroska,avi,mpegts,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac,mxf \
             --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_d10,mxf_opatom \
             --enable-parser=h264,hevc,vvc,vp9,av1,av2,gif,webp,jpeg2000,aac,opus \
-            --enable-filter=scale,format,null,anull,gblur,blend,colorspace,tonemap,yadif,nlmeans
+            --enable-filter=scale,format,null,anull,gblur,blend,tblend,colorspace,tonemap,yadif,nlmeans,overlay,transpose
       - name: Build FFmpeg & checkasm
         run: make -C build -j$(nproc) ffmpeg ffprobe tests/checkasm/checkasm
       - name: Static x86-64 NASM ISA & ABI Linter (I-029 — Zero EVEX/ICL/YMM/INIT_ZMM Violations)
@@ -156,6 +156,9 @@ jobs:
           W10_X86=$(./build/tests/checkasm/checkasm --test=exrdsp --function='*(dwa_csc_to_linear|half_to_float|wav_decode_*p2|wav_decode_*ox2)*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=sw_ops --function='*lut_3d*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_colorspace --function='*apply_lut*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_tonemap --bench 2>&1)
           echo "$W10_X86"
           echo "::notice title=Wave 10 x86_64 EXR DWAA/PIZ + HDR LUT3D + Tonemap/Colorspace::$(echo "$W10_X86" | grep -E '(dwa_csc_to_linear_|half_to_float_|wav_decode_14_(p2|ox2_p1)_|lut_3d_xyz_dynamic_|apply_lut_|tonemap_(hable|mobius|reinhard)_desat_)' | head -n 24 | tr '\n' ' ' || true)"
+          VF_X86=$(./build/tests/checkasm/checkasm --test=vf_overlay --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_transpose --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_yadif --bench 2>&1)
+          echo "$VF_X86"
+          echo "::notice title=x86_64 libavfilter Pack (vf_overlay + vf_transpose + vf_yadif)::$(echo "$VF_X86" | grep -E '(overlay_row_|transpose_|yadif_14bit_)' | head -n 24 | tr '\n' ' ' || true)"
           # Zero-PGO identical-binary real 4K60 H.264 8-bit benchmark on Linux GCC (interleaved 5-run median, FULL 240-frame SHA-256)
           curl -fsSL -o /tmp/jf_4k_avc_40m.mp4 "https://repo.jellyfin.org/test-videos/SDR/AVC/Test%20Jellyfin%204K%20AVC%2040M.mp4"
           CPU_MODEL=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)
@@ -489,7 +492,7 @@ jobs:
               --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,dsf,iff,av2,ivf,gif,flac,aac,image2,mxf \
               --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_opatom \
               --enable-parser=gif,flac,av2 \
-              --enable-filter=scale,format,aformat,aresample,null,anull,v360,blend,colorspace,tonemap \
+              --enable-filter=scale,format,aformat,aresample,null,anull,v360,gblur,blend,tblend,overlay,transpose,yadif,colorspace,tonemap \
               --extra-cflags="-fno-sanitize=alignment,shift-base -fno-sanitize-recover=all"
             make -j$(nproc) ffmpeg
           )
@@ -1046,7 +1049,7 @@ jobs:
             --enable-demuxer=mov,matroska,avi,ogg,rawvideo,wav,av2,ivf,gif,webp_pipe,flac,truehd,mlp,ac3,eac3,mxf \
             --enable-muxer=mp4,mov,ipod,matroska,avi,ogg,opus,adts,image2,rawvideo,null,ivf,gif,flac,mxf,mxf_opatom \
             --enable-parser=h264,hevc,vvc,vp9,av1,av2,gif,webp,jpeg2000,aac,flac,mlp,ac3 \
-            --enable-filter=scale,format,aformat,aresample,null,anull,nlmeans,fps,split,palettegen,paletteuse,colorspace,tonemap
+            --enable-filter=scale,format,aformat,aresample,null,anull,nlmeans,fps,split,palettegen,paletteuse,colorspace,tonemap,gblur,blend,tblend,overlay,transpose,yadif
       - name: Build FFmpeg & checkasm on ARM64
         run: |
           if ! make -C build -j$(sysctl -n hw.ncpu) ffmpeg ffprobe tests/checkasm/checkasm > build.log 2>&1; then
@@ -1128,6 +1131,9 @@ jobs:
           W10_ARM=$(./build/tests/checkasm/checkasm --test=exrdsp --function='*(dwa_csc_to_linear|wav_decode_*p2|wav_decode_*ox2)*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=sw_ops --function='*lut_3d*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_colorspace --function='*(apply_lut|multiply3x3|yuv2rgb_420p10|rgb2yuv_420p10|yuv2yuv_420p10to10)*' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_tonemap --bench 2>&1)
           echo "$W10_ARM"
           echo "::notice title=Wave 10 Apple Silicon EXR DWAA/PIZ + HDR LUT3D + Colorspace/Tonemap NEON::$(echo "$W10_ARM" | grep -E '(dwa_csc_to_linear_|wav_decode_14_(p2|ox2_p1)_|lut_3d_xyz_dynamic_|apply_lut_|yuv2rgb_420p10_|rgb2yuv_420p10_|tonemap_(hable|reinhard|clip)_desat_)' | head -n 24 | tr '\n' ' ' || true)"
+          VF_ARM=$(./build/tests/checkasm/checkasm --test=vf_gblur --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_overlay --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_blend --function='(average|grainmerge|multiply|addition|difference|grainmerge_16|phoenix_16)' --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_transpose --bench 2>&1; ./build/tests/checkasm/checkasm --test=vf_yadif --bench 2>&1)
+          echo "$VF_ARM"
+          echo "::notice title=Apple Silicon First-Ever libavfilter NEON Pack (gblur/overlay/blend/transpose/yadif)::$(echo "$VF_ARM" | grep -E '(horiz_slice_|verti_slice_|overlay_row_|average_|grainmerge_|multiply_|transpose_|yadif_)' | head -n 28 | tr '\n' ' ' || true)"
           DYLD_LIBRARY_PATH=$PWD/build/libavcodec:$PWD/build/libavformat:$PWD/build/libavutil:$PWD/build/libswscale:$PWD/build/libswresample:$PWD/build/libavfilter \
           python3 -c '
           import subprocess, hashlib

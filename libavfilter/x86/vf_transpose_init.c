@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2019 Paul B Mahol
+ * Copyright (C) 2026 Tim Soret
  *
  * This file is part of FFmpeg.
  *
@@ -23,25 +24,50 @@
 #include "libavutil/x86/cpu.h"
 #include "libavfilter/transpose.h"
 
-void ff_transpose_8x8_8_sse2(uint8_t *src,
-                             ptrdiff_t src_linesize,
-                             uint8_t *dst,
-                             ptrdiff_t dst_linesize);
+void ff_transpose_8x8_8_sse2(uint8_t *src, ptrdiff_t src_linesize,
+                             uint8_t *dst, ptrdiff_t dst_linesize);
+void ff_transpose_8x8_16_sse2(uint8_t *src, ptrdiff_t src_linesize,
+                              uint8_t *dst, ptrdiff_t dst_linesize);
+void ff_transpose_8x8_32_sse2(uint8_t *src, ptrdiff_t src_linesize,
+                              uint8_t *dst, ptrdiff_t dst_linesize);
 
-void ff_transpose_8x8_16_sse2(uint8_t *src,
-                              ptrdiff_t src_linesize,
-                              uint8_t *dst,
-                              ptrdiff_t dst_linesize);
+#if ARCH_X86_64
+void ff_transpose_8x8_8_avx2(uint8_t *src, ptrdiff_t src_linesize,
+                             uint8_t *dst, ptrdiff_t dst_linesize);
+void ff_transpose_16x16_8_avx2(uint8_t *src, ptrdiff_t src_linesize,
+                               uint8_t *dst, ptrdiff_t dst_linesize);
+void ff_transpose_16x16_16_avx2(uint8_t *src, ptrdiff_t src_linesize,
+                                uint8_t *dst, ptrdiff_t dst_linesize);
+void ff_transpose_16x16_32_avx512(uint8_t *src, ptrdiff_t src_linesize,
+                                  uint8_t *dst, ptrdiff_t dst_linesize);
+#endif
 
 av_cold void ff_transpose_init_x86(TransVtable *v, int pixstep)
 {
     int cpu_flags = av_get_cpu_flags();
 
-    if (EXTERNAL_SSE2(cpu_flags) && pixstep == 1) {
-        v->transpose_8x8 = ff_transpose_8x8_8_sse2;
+    if (EXTERNAL_SSE2(cpu_flags)) {
+        if (pixstep == 1)
+            v->transpose_8x8 = ff_transpose_8x8_8_sse2;
+        else if (pixstep == 2)
+            v->transpose_8x8 = ff_transpose_8x8_16_sse2;
+        else if (pixstep == 4)
+            v->transpose_8x8 = ff_transpose_8x8_32_sse2;
     }
 
-    if (EXTERNAL_SSE2(cpu_flags) && pixstep == 2) {
-        v->transpose_8x8 = ff_transpose_8x8_16_sse2;
+#if ARCH_X86_64
+    if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+        if (pixstep == 1) {
+            v->transpose_8x8   = ff_transpose_8x8_8_avx2;
+            v->transpose_16x16 = ff_transpose_16x16_8_avx2;
+        } else if (pixstep == 2) {
+            v->transpose_16x16 = ff_transpose_16x16_16_avx2;
+        }
     }
+
+    if (EXTERNAL_AVX512(cpu_flags)) {
+        if (pixstep == 4)
+            v->transpose_16x16 = ff_transpose_16x16_32_avx512;
+    }
+#endif
 }

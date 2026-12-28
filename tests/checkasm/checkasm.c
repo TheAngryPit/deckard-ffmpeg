@@ -324,6 +324,9 @@ static const CheckasmTest tests[] = {
     #if CONFIG_NLMEANS_FILTER
         { "vf_nlmeans", checkasm_check_nlmeans },
     #endif
+    #if CONFIG_OVERLAY_FILTER
+        { "vf_overlay", checkasm_check_vf_overlay },
+    #endif
     #if CONFIG_PP7_FILTER
         { "vf_pp7", checkasm_check_vf_pp7 },
     #endif
@@ -333,8 +336,14 @@ static const CheckasmTest tests[] = {
     #if CONFIG_TONEMAP_FILTER
         { "vf_tonemap", checkasm_check_vf_tonemap },
     #endif
+    #if CONFIG_TRANSPOSE_FILTER
+        { "vf_transpose", checkasm_check_vf_transpose },
+    #endif
     #if CONFIG_SOBEL_FILTER
         { "vf_sobel", checkasm_check_vf_sobel },
+    #endif
+    #if CONFIG_YADIF_FILTER
+        { "vf_yadif", checkasm_check_vf_yadif },
     #endif
 #endif
 #if CONFIG_SWSCALE

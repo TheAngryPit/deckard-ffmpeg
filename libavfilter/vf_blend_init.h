@@ -192,6 +192,8 @@ av_unused static void ff_blend_init(FilterParams *param, int depth)
 
 #if ARCH_X86 && HAVE_X86ASM
     ff_blend_init_x86(param, depth);
+#elif ARCH_AARCH64
+    ff_blend_init_aarch64(param, depth);
 #endif
 }
 
