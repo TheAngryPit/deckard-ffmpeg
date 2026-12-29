@@ -106,6 +106,97 @@ static av_always_inline int get_cabac_inline_aarch64(CABACContext *c,
     return bit;
 }
 
+/* Register-resident 64-bit CABAC decode (32-bit AV_RB32 refill): state value,
+ * 64-bit low (range << 33), range and bytestream live in CPU registers with
+ * 2x fewer refill branches/mispredicts, zero STLF stalls, and zero "memory"
+ * clobber inside tight residual-coding loops. */
+#define get_cabac_state_bs64_reg get_cabac_state_bs64_aarch64_reg
+static av_always_inline int get_cabac_state_bs64_aarch64_reg(int *state_p,
+                                                             uint64_t *low_p,
+                                                             int *range_p,
+                                                             const uint8_t **bs_p,
+                                                             const uint8_t *bs_end)
+{
+    int s = *state_p;
+    uint64_t low = *low_p;
+    int range = *range_p;
+    const uint8_t *bs = *bs_p;
+    int bit;
+    void *reg_a, *reg_c;
+    uint64_t tmp;
+
+    __asm__ volatile(
+        "and        %w[r_c]       , %w[range]   , #0xC0             \n\t"
+        "add        %w[r_c]       , %w[s]       , %w[r_c], lsl #1   \n\t"
+        "ldrb       %w[r_a]       , [%[tables], %w[r_c], uxtw]      \n\t"
+        "sub        %w[r_c]       , %w[range]   , %w[r_a]           \n\t"
+        "subs       %[tmp]        , %[low]      , %[r_c], lsl #33   \n\t"
+        "csel       %[low]        , %[tmp]      , %[low], gt        \n\t"
+        "csel       %w[range]     , %w[r_a]     , %w[r_c], gt       \n\t"
+        "cinv       %w[bit]       , %w[s]       , gt                \n\t"
+        "clz        %w[tmp]       , %w[range]                       \n\t"
+        "add        %[r_a]        , %[tables]   , %[mlps_off]       \n\t"
+        "sub        %w[tmp]       , %w[tmp]     , #23               \n\t"
+        "ldrb       %w[s]         , [%[r_a], %w[bit], sxtw]         \n\t"
+        "lsl        %[low]        , %[low]      , %[tmp]            \n\t"
+        "lsl        %w[range]     , %w[range]   , %w[tmp]           \n\t"
+        "tst        %w[low]       , %w[low]                         \n\t"
+        "b.ne       3f                                              \n\t"
+        "cbz        %[low]        , 3f                              \n\t"
+        "sub        %[r_a]        , %[bs_end]   , %[bs]             \n\t"
+        "cmp        %[r_a]        , #4                              \n\t"
+        "b.lt       1f                                              \n\t"
+        "ldr        %w[tmp]       , [%[bs]]                         \n\t"
+        "add        %[bs]         , %[bs]       , #4                \n\t"
+        "rbit       %[r_c]        , %[low]                          \n\t"
+        "rev        %w[tmp]       , %w[tmp]                         \n\t"
+        "clz        %[r_c]        , %[r_c]                          \n\t"
+        "lsl        %[tmp]        , %[tmp]      , #1                \n\t"
+        "mov        %w[r_a]       , #0xFFFFFFFF                     \n\t"
+        "sub        %w[r_c]       , %w[r_c]     , #32               \n\t"
+        "sub        %[tmp]        , %[tmp]      , %[r_a]            \n\t"
+        "lsl        %[tmp]        , %[tmp]      , %[r_c]            \n\t"
+        "add        %[low]        , %[low]      , %[tmp]            \n\t"
+        "b          3f                                              \n\t"
+        "1:                                                         \n\t"
+        "ldrh       %w[tmp]       , [%[bs]]                         \n\t"
+#if !UNCHECKED_BITSTREAM_READER
+        "cmp        %[bs]         , %[bs_end]                       \n\t"
+        "b.ge       2f                                              \n\t"
+#endif
+        "add        %[bs]         , %[bs]       , #2                \n\t"
+        "2:                                                         \n\t"
+        "rbit       %[r_c]        , %[low]                          \n\t"
+        "rev        %w[tmp]       , %w[tmp]                         \n\t"
+        "clz        %[r_c]        , %[r_c]                          \n\t"
+        "lsr        %w[tmp]       , %w[tmp]     , #15               \n\t"
+        "mov        %w[r_a]       , #0xFFFF                         \n\t"
+        "sub        %w[r_c]       , %w[r_c]     , #16               \n\t"
+        "sub        %[tmp]        , %[tmp]      , %[r_a]            \n\t"
+        "lsl        %[tmp]        , %[tmp]      , %[r_c]            \n\t"
+        "add        %[low]        , %[low]      , %[tmp]            \n\t"
+        "3:                                                         \n\t"
+        :    [bit]"=&r"(bit),
+               [s]"+&r"(s),
+             [low]"+&r"(low),
+           [range]"+&r"(range),
+              [bs]"+&r"(bs),
+             [r_a]"=&r"(reg_a),
+             [r_c]"=&r"(reg_c),
+             [tmp]"=&r"(tmp)
+        :  [bs_end]"r"(bs_end),
+           [tables]"r"(ff_h264_cabac_tables + H264_LPS_RANGE_OFFSET),
+         [mlps_off]"I"(H264_MLPS_STATE_OFFSET + 128 - H264_LPS_RANGE_OFFSET)
+        : "cc"
+    );
+
+    *state_p = s;
+    *low_p   = low;
+    *range_p = range;
+    *bs_p    = bs;
+    return bit & 1;
+}
+
 #define get_cabac_bypass_reg get_cabac_bypass_aarch64_reg
 static av_always_inline int get_cabac_bypass_aarch64_reg(CABACContext *c,
                                                          int *low_p,

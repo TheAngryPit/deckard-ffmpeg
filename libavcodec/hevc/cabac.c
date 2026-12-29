@@ -29,6 +29,230 @@
 #include "hevc.h"
 #include "hevcdec.h"
 
+#if ARCH_X86_64 && HAVE_INLINE_ASM && !defined(_MSC_VER) && (defined(__GNUC__) || defined(__clang__))
+#include <cpuid.h>
+#include <stdatomic.h>
+#include "libavutil/cpu.h"
+
+/* Runtime check for BMI1 + BMI2 + ABM/LZCNT (Haswell+, Skylake+, Zen+). */
+static int hevc_cabac_has_bmi2_lzcnt(void)
+{
+    static atomic_int cached = -1;
+    int v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (v < 0) {
+        int flags = av_get_cpu_flags();
+        v = 0;
+        if ((flags & (AV_CPU_FLAG_BMI1 | AV_CPU_FLAG_BMI2)) ==
+            (AV_CPU_FLAG_BMI1 | AV_CPU_FLAG_BMI2)) {
+            unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
+            if (__get_cpuid(0x80000001u, &eax, &ebx, &ecx, &edx) && (ecx & (1u << 5)))
+                v = 1;
+        }
+        atomic_store_explicit(&cached, v, memory_order_relaxed);
+    }
+    return v;
+}
+
+static av_always_inline int get_cabac_state_bs64_x86_bmi2_reg(int *state_p,
+                                                              uint64_t *low_p,
+                                                              int *range_p,
+                                                              const uint8_t **bs_p,
+                                                              const uint8_t *bs_end,
+                                                              const uint8_t *tables)
+{
+    int s = *state_p;
+    uint64_t low = *low_p;
+    int range = *range_p;
+    const uint8_t *bs = *bs_p;
+    int bit;
+    unsigned tmp, tmp2;
+    uint64_t tmp3;
+
+    __asm__ volatile(
+        "movl   %[s], %[bit]                        \n\t"
+        "movl   %[range], %[tmp]                    \n\t"
+        "andl   $0xC0, %[range]                     \n\t"
+        "leal   (%q[bit], %q[range], 2), %[tmp2]    \n\t"
+        "movzbl (%[tables], %q[tmp2]), %[range]     \n\t"
+        "subl   %[range], %[tmp]                    \n\t"
+        "movl   %[tmp], %[tmp2]                     \n\t"
+        "shlq   $33, %q[tmp]                        \n\t"
+        "movq   %[low], %[tmp3]                     \n\t"
+        "subq   %q[tmp], %[tmp3]                    \n\t"
+        "cmpq   %[low], %q[tmp]                     \n\t"
+        "cmovae %[tmp2], %[range]                   \n\t"
+        "cmovb  %[tmp3], %[low]                     \n\t"
+        "sbbl   %[tmp2], %[tmp2]                    \n\t"
+        "xorl   %[tmp2], %[bit]                     \n\t"
+        "lzcntl %[range], %[tmp]                    \n\t"
+        "movslq %[bit], %q[tmp2]                    \n\t"
+        "movzbl 640(%[tables], %q[tmp2]), %[s]      \n\t"
+        "subl   $23, %[tmp]                         \n\t"
+        "shlxl  %[tmp], %[range], %[range]          \n\t"
+        "shlxq  %q[tmp], %[low], %[low]             \n\t"
+        "testl  %k[low], %k[low]                    \n\t"
+        "jnz    3f                                  \n\t"
+        "testq  %[low], %[low]                      \n\t"
+        "jz     3f                                  \n\t"
+        "movq   %[bs_end], %[tmp3]                  \n\t"
+        "subq   %[bs], %[tmp3]                      \n\t"
+        "cmpq   $4, %[tmp3]                         \n\t"
+        "jl     1f                                  \n\t"
+        "movl   (%[bs]), %[tmp]                     \n\t"
+        "addq   $4, %[bs]                           \n\t"
+        "tzcntq %[low], %q[tmp2]                    \n\t"
+        "bswapl %[tmp]                              \n\t"
+        "addq   %q[tmp], %q[tmp]                    \n\t"
+        "movl   $0xFFFFFFFF, %k[tmp3]               \n\t"
+        "subl   $32, %[tmp2]                        \n\t"
+        "subq   %[tmp3], %q[tmp]                    \n\t"
+        "shlxq  %q[tmp2], %q[tmp], %q[tmp]          \n\t"
+        "addq   %q[tmp], %[low]                     \n\t"
+        "jmp    3f                                  \n\t"
+        "1:                                         \n\t"
+        "movzwl (%[bs]), %[tmp]                     \n\t"
+#if !UNCHECKED_BITSTREAM_READER
+        "cmpq   %[bs_end], %[bs]                    \n\t"
+        "jge    2f                                  \n\t"
+#endif
+        "addq   $2, %[bs]                           \n\t"
+        "2:                                         \n\t"
+        "tzcntq %[low], %q[tmp2]                    \n\t"
+        "bswapl %[tmp]                              \n\t"
+        "shrl   $15, %[tmp]                         \n\t"
+        "subl   $16, %[tmp2]                        \n\t"
+        "subq   $0xFFFF, %q[tmp]                    \n\t"
+        "shlxq  %q[tmp2], %q[tmp], %q[tmp]          \n\t"
+        "addq   %q[tmp], %[low]                     \n\t"
+        "3:                                         \n\t"
+        : [bit]"=&r"(bit),
+          [s]"+&r"(s),
+          [low]"+&r"(low),
+          [range]"+&r"(range),
+          [bs]"+&r"(bs),
+          [tmp]"=&r"(tmp),
+          [tmp2]"=&r"(tmp2),
+          [tmp3]"=&r"(tmp3)
+        : [bs_end]"r"(bs_end),
+          [tables]"r"(tables)
+        : "cc"
+    );
+
+    *state_p = s;
+    *low_p   = low;
+    *range_p = range;
+    *bs_p    = bs;
+    return bit & 1;
+}
+#define HEVC_HAVE_CABAC_BMI2 1
+#else
+#define HEVC_HAVE_CABAC_BMI2 0
+#endif
+
+static av_always_inline void cabac64_refill(uint64_t *low_p,
+                                            const uint8_t **bs_p,
+                                            const uint8_t *bs_end)
+{
+    uint64_t low = *low_p;
+    const uint8_t *bs = *bs_p;
+    if (!low)
+        return;
+    if ((bs_end - bs) >= 4) {
+        int i = ff_ctzll(low) - 32;
+        uint32_t v = AV_RB32(bs);
+        bs += 4;
+        low += (uint64_t)((int64_t)((uint64_t)v << 1) - 0xFFFFFFFFLL) << i;
+    } else {
+        int i = ff_ctzll(low) - 16;
+        uint32_t v = AV_RB16(bs);
+#if !UNCHECKED_BITSTREAM_READER
+        if (bs < bs_end)
+#endif
+            bs += 2;
+        low += (uint64_t)((int64_t)(v << 1) - 0xFFFF) << i;
+    }
+    *low_p = low;
+    *bs_p  = bs;
+}
+
+static av_always_inline void cabac64_store(CABACContext *c, uint64_t low64,
+                                           int range, const uint8_t *bs)
+{
+    if (low64) {
+        int tz = ff_ctzll(low64);
+        if (tz < 16) {
+            uint32_t v = AV_RB16(bs - 2);
+            low64 -= (uint64_t)((int64_t)(v << 1) - 0xFFFF) << tz;
+            bs -= 2;
+        }
+    }
+    c->low        = (int)(low64 >> 16);
+    c->range      = range;
+    c->bytestream = bs;
+}
+
+static av_always_inline int cabac64_bypass(uint64_t *low_p, int range,
+                                           const uint8_t **bs_p,
+                                           const uint8_t *bs_end)
+{
+    uint64_t low = *low_p;
+    uint64_t r = (uint64_t)range << 33;
+    int bit;
+    low += low;
+    if (low >= r) {
+        low -= r;
+        bit = 1;
+    } else {
+        bit = 0;
+    }
+    *low_p = low;
+    if (!(uint32_t)low)
+        cabac64_refill(low_p, bs_p, bs_end);
+    return bit;
+}
+
+#ifndef get_cabac_state_bs64_reg
+static av_always_inline int get_cabac_state_bs64_c_reg(int *state_p,
+                                                       uint64_t *low_p,
+                                                       int *range_p,
+                                                       const uint8_t **bs_p,
+                                                       const uint8_t *bs_end,
+                                                       const uint8_t *tables)
+{
+    int s = *state_p;
+    uint64_t low = *low_p;
+    int range = *range_p;
+    int RangeLPS = tables[2 * (range & 0xC0) + s];
+    int bit, shift;
+    uint64_t lps_mask, r_mps;
+
+    range -= RangeLPS;
+    r_mps = (uint64_t)range << 33;
+    lps_mask = (uint64_t)((int64_t)(r_mps - low) >> 63);
+
+    low   -= r_mps & lps_mask;
+    range += (RangeLPS - range) & (int)lps_mask;
+
+    s ^= (int)lps_mask;
+    *state_p = tables[640 + s];
+    bit = s & 1;
+
+    shift = ff_h264_norm_shift[range];
+    range <<= shift;
+    low   <<= shift;
+    *low_p   = low;
+    *range_p = range;
+    if (!(uint32_t)low)
+        cabac64_refill(low_p, bs_p, bs_end);
+    return bit;
+}
+#define HEVC_GET_CABAC_STATE_BS64(st_p, low_p, range_p, bs_p, bs_end, tables) \
+    get_cabac_state_bs64_c_reg(st_p, low_p, range_p, bs_p, bs_end, tables)
+#else
+#define HEVC_GET_CABAC_STATE_BS64(st_p, low_p, range_p, bs_p, bs_end, tables) \
+    get_cabac_state_bs64_reg(st_p, low_p, range_p, bs_p, bs_end)
+#endif
+
 #define CABAC_MAX_BIN 31
 
 // ELEM(NAME, NUM_BINS)
@@ -883,121 +1107,6 @@ int ff_hevc_res_scale_sign_flag(HEVCLocalContext *lc, int idx)
     return GET_CABAC(RES_SCALE_SIGN_FLAG_OFFSET + idx);
 }
 
-static av_always_inline void last_significant_coeff_xy_prefix_decode(HEVCLocalContext *lc, int c_idx,
-                                                   int log2_size, int *last_scx_prefix, int *last_scy_prefix)
-{
-    int i = 0;
-    int max = (log2_size << 1) - 1;
-    int ctx_offset, ctx_shift;
-
-    if (!c_idx) {
-        ctx_offset = 3 * (log2_size - 2)  + ((log2_size - 1) >> 2);
-        ctx_shift = (log2_size + 1) >> 2;
-    } else {
-        ctx_offset = 15;
-        ctx_shift = log2_size - 2;
-    }
-#ifdef get_cabac_inline_reg
-    {
-        int cabac_low   = lc->cc.low;
-        int cabac_range = lc->cc.range;
-        uint8_t *x_state = &lc->cabac_state[LAST_SIGNIFICANT_COEFF_X_PREFIX_OFFSET + ctx_offset];
-        uint8_t *y_state = &lc->cabac_state[LAST_SIGNIFICANT_COEFF_Y_PREFIX_OFFSET + ctx_offset];
-
-        while (i < max &&
-               get_cabac_inline_reg(&lc->cc, x_state + (i >> ctx_shift),
-                                    &cabac_low, &cabac_range))
-            i++;
-        *last_scx_prefix = i;
-
-        i = 0;
-        while (i < max &&
-               get_cabac_inline_reg(&lc->cc, y_state + (i >> ctx_shift),
-                                    &cabac_low, &cabac_range))
-            i++;
-        *last_scy_prefix = i;
-
-        lc->cc.low   = cabac_low;
-        lc->cc.range = cabac_range;
-    }
-#else
-    while (i < max &&
-           GET_CABAC(LAST_SIGNIFICANT_COEFF_X_PREFIX_OFFSET + (i >> ctx_shift) + ctx_offset))
-        i++;
-    *last_scx_prefix = i;
-
-    i = 0;
-    while (i < max &&
-           GET_CABAC(LAST_SIGNIFICANT_COEFF_Y_PREFIX_OFFSET + (i >> ctx_shift) + ctx_offset))
-        i++;
-    *last_scy_prefix = i;
-#endif
-}
-
-static av_always_inline int last_significant_coeff_suffix_decode(HEVCLocalContext *lc,
-                                                 int last_significant_coeff_prefix)
-{
-    int i;
-    int length = (last_significant_coeff_prefix >> 1) - 1;
-#ifdef get_cabac_bypass_reg
-    int cabac_low   = lc->cc.low;
-    int cabac_range = lc->cc.range;
-    int value = get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
-
-    for (i = 1; i < length; i++)
-        value = (value << 1) | get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
-    lc->cc.low = cabac_low;
-    return value;
-#else
-    int value = get_cabac_bypass(&lc->cc);
-
-    for (i = 1; i < length; i++)
-        value = (value << 1) | get_cabac_bypass(&lc->cc);
-    return value;
-#endif
-}
-
-static av_always_inline int significant_coeff_group_flag_decode(HEVCLocalContext *lc, int c_idx, int ctx_cg)
-{
-    int inc;
-
-    inc = FFMIN(ctx_cg, 1) + (c_idx>0 ? 2 : 0);
-
-    return GET_CABAC(SIGNIFICANT_COEFF_GROUP_FLAG_OFFSET + inc);
-}
-#ifndef get_cabac_inline_reg
-static av_always_inline int significant_coeff_flag_decode(HEVCLocalContext *lc, int n,
-                                           int offset, const uint8_t *ctx_idx_map)
-{
-    int inc = ctx_idx_map[n] + offset;
-    return GET_CABAC(SIGNIFICANT_COEFF_FLAG_OFFSET + inc);
-}
-#endif
-
-static av_always_inline int significant_coeff_flag_decode_0(HEVCLocalContext *lc, int c_idx, int offset)
-{
-    return GET_CABAC(SIGNIFICANT_COEFF_FLAG_OFFSET + offset);
-}
-
-#ifndef get_cabac_inline_reg
-static av_always_inline int coeff_abs_level_greater1_flag_decode(HEVCLocalContext *lc, int c_idx, int inc)
-{
-
-    if (c_idx > 0)
-        inc += 16;
-
-    return GET_CABAC(COEFF_ABS_LEVEL_GREATER1_FLAG_OFFSET + inc);
-}
-#endif
-
-static av_always_inline int coeff_abs_level_greater2_flag_decode(HEVCLocalContext *lc, int c_idx, int inc)
-{
-    if (c_idx > 0)
-        inc += 4;
-
-    return GET_CABAC(COEFF_ABS_LEVEL_GREATER2_FLAG_OFFSET + inc);
-}
-
 /* Exact ceil(2^39 / d) for d = c->range in [256, 510].
  * For y = x >> 17 < d * 65536 (n <= 16), ((uint64_t)y * inv_range[d-256]) >> 39
  * equals floor(x / (d << 17)) with mathematically zero rounding error. */
@@ -1036,738 +1145,719 @@ static const uint32_t hevc_cabac_inv_range[256] = {
     1090785346U, 1088625375U, 1086473941U, 1084330994U, 1082196485U, 1080070362U, 1077952577U, 1075843081U,
 };
 
-static av_always_inline uint32_t cabac_div_range(uint64_t x, int range, int n)
+static av_always_inline uint32_t cabac64_div_range(uint64_t x, int range, int n)
 {
     if (n <= 16 && (unsigned)(range - 256) <= 255U) {
-        uint64_t y = x >> (CABAC_BITS + 1);
+        uint64_t y = x >> 33;
         return (uint32_t)((y * hevc_cabac_inv_range[range - 256]) >> 39);
     }
-    return (uint32_t)(x / ((uint64_t)range << (CABAC_BITS + 1)));
+    return (uint32_t)(x / ((uint64_t)range << 33));
 }
 
-/* a run of bypass bins is the quotient of the offset by range << 17 */
-static av_always_inline int cabac_bypass_bits(CABACContext *c, int n)
+static av_always_inline int cabac64_bypass_bits(uint64_t *low_p, int range,
+                                                const uint8_t **bs_p,
+                                                const uint8_t *bs_end, int n)
 {
-    int avail = CABAC_BITS - ff_ctz(c->low);
-    int range = c->range;
-    uint64_t x, r = (uint64_t)range << (CABAC_BITS + 1);
-    const uint8_t *bytestream = c->bytestream;
+    uint64_t low = *low_p;
+    uint64_t r = (uint64_t)range << 33;
+    int avail = low ? (32 - ff_ctzll(low)) : 0;
 
-    if (n < avail) {
-        x = (uint64_t)c->low << n;
-    } else {
-        int fill = (int)(AV_RB16(bytestream) << 1) - CABAC_MASK;
-
-        x = (uint64_t)((((int64_t)c->low << avail) + fill)) << (n - avail);
-#if !UNCHECKED_BITSTREAM_READER
-        if (bytestream < c->bytestream_end)
-#endif
-            bytestream += CABAC_BITS / 8;
-    }
-
-    if (x < r << n) {
-        uint32_t q = cabac_div_range(x, range, n);
-        c->low = (int)(x - (uint64_t)q * r);
-        c->bytestream = bytestream;
+    if (n < avail && low < r && n <= 16) {
+        uint64_t x = low << n;
+        uint32_t q = cabac64_div_range(x, range, n);
+        *low_p = x - (uint64_t)q * r;
         return q;
     } else {
         int ret = 0;
-#ifdef get_cabac_bypass_reg
-        int cabac_low = c->low;
-
         for (int i = 0; i < n; i++)
-            ret = (ret << 1) | get_cabac_bypass_reg(c, &cabac_low, range);
-        c->low = cabac_low;
-#else
-        for (int i = 0; i < n; i++)
-            ret = (ret << 1) | get_cabac_bypass(c);
-#endif
+            ret = (ret << 1) | cabac64_bypass(low_p, range, bs_p, bs_end);
         return ret;
     }
 }
 
-/* leading ones of the quotient, consumed only up to the first zero */
-static av_always_inline int cabac_unary_prefix(CABACContext *c, int max)
+static av_always_inline int cabac64_unary_prefix(uint64_t *low_p, int range,
+                                                 const uint8_t **bs_p,
+                                                 const uint8_t *bs_end, int max)
 {
     int prefix = 0;
+    uint64_t r = (uint64_t)range << 33;
 
     while (prefix < max) {
-        int avail = CABAC_BITS - ff_ctz(c->low);
+        uint64_t low = *low_p;
+        int avail = low ? (32 - ff_ctzll(low)) : 0;
         int n = FFMIN(avail - 1, max - prefix);
-        int range = c->range;
-        uint64_t r = (uint64_t)range << (CABAC_BITS + 1);
-        uint64_t x = (uint64_t)c->low << n;
+        uint64_t x;
         int q, t;
 
-        if (n < 1 || x >= r << n) {
-            if (!get_cabac_bypass(c))
+        if (n > 16)
+            n = 16;
+        if (n < 1 || low >= r) {
+            if (!cabac64_bypass(low_p, range, bs_p, bs_end))
                 return prefix;
             prefix++;
             continue;
         }
-
-        q = cabac_div_range(x, range, n);
+        x = low << n;
+        q = cabac64_div_range(x, range, n);
         t = ~q & ((1 << n) - 1);
         if (t) {
             int p = n - 1 - av_log2(t);
             int k = n - (p + 1);
-
-            c->low = (int)((x >> k) - ((uint64_t)(q >> k) * r));
+            *low_p = (x >> k) - ((uint64_t)(q >> k) * r);
             return prefix + p;
         }
-        c->low = (int)(x - (uint64_t)q * r);
+        *low_p = x - (uint64_t)q * r;
         prefix += n;
     }
     return prefix;
 }
 
-static av_always_inline int coeff_abs_level_remaining_decode(HEVCLocalContext *lc, int rc_rice_param)
+static av_always_inline int cabac64_coeff_abs_level_remaining(void *logctx,
+                                                              uint64_t *low_p, int range,
+                                                              const uint8_t **bs_p,
+                                                              const uint8_t *bs_end,
+                                                              int rc_rice_param)
 {
-    int prefix;
+    int prefix = cabac64_unary_prefix(low_p, range, bs_p, bs_end, CABAC_MAX_BIN);
     int suffix = 0;
-    int last_coeff_abs_level_remaining;
-    int i;
-
-    prefix = cabac_unary_prefix(&lc->cc, CABAC_MAX_BIN);
 
     if (prefix < 3) {
         if (rc_rice_param > 2)
-            suffix = cabac_bypass_bits(&lc->cc, rc_rice_param);
+            suffix = cabac64_bypass_bits(low_p, range, bs_p, bs_end, rc_rice_param);
         else if (rc_rice_param) {
-#ifdef get_cabac_bypass_reg
-            int cabac_low   = lc->cc.low;
-            int cabac_range = lc->cc.range;
-            for (i = 0; i < rc_rice_param; i++)
-                suffix = (suffix << 1) | get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
-            lc->cc.low = cabac_low;
-#else
-            for (i = 0; i < rc_rice_param; i++)
-                suffix = (suffix << 1) | get_cabac_bypass(&lc->cc);
-#endif
+            for (int i = 0; i < rc_rice_param; i++)
+                suffix = (suffix << 1) | cabac64_bypass(low_p, range, bs_p, bs_end);
         }
-        last_coeff_abs_level_remaining = (prefix << rc_rice_param) + suffix;
+        return (prefix << rc_rice_param) + suffix;
     } else {
         int prefix_minus3 = prefix - 3;
         int k;
-
         if (prefix == CABAC_MAX_BIN || prefix_minus3 + rc_rice_param > 16 + 6) {
-            av_log(lc->logctx, AV_LOG_ERROR, "CABAC_MAX_BIN : %d\n", prefix);
+            av_log(logctx, AV_LOG_ERROR, "CABAC_MAX_BIN : %d\n", prefix);
             return 0;
         }
-
         k = prefix_minus3 + rc_rice_param;
         if (k > 16) {
-            suffix  = cabac_bypass_bits(&lc->cc, 16) << (k - 16);
-            suffix |= cabac_bypass_bits(&lc->cc, k - 16);
+            suffix  = cabac64_bypass_bits(low_p, range, bs_p, bs_end, 16) << (k - 16);
+            suffix |= cabac64_bypass_bits(low_p, range, bs_p, bs_end, k - 16);
         } else if (k > 2) {
-            suffix = cabac_bypass_bits(&lc->cc, k);
+            suffix = cabac64_bypass_bits(low_p, range, bs_p, bs_end, k);
         } else if (k) {
-#ifdef get_cabac_bypass_reg
-            int cabac_low   = lc->cc.low;
-            int cabac_range = lc->cc.range;
-            for (i = 0; i < k; i++)
-                suffix = (suffix << 1) | get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
-            lc->cc.low = cabac_low;
-#else
-            for (i = 0; i < k; i++)
-                suffix = (suffix << 1) | get_cabac_bypass(&lc->cc);
-#endif
+            for (int i = 0; i < k; i++)
+                suffix = (suffix << 1) | cabac64_bypass(low_p, range, bs_p, bs_end);
         }
-        last_coeff_abs_level_remaining = (((1 << prefix_minus3) + 3 - 1)
-                                              << rc_rice_param) + suffix;
+        return (((1 << prefix_minus3) + 3 - 1) << rc_rice_param) + suffix;
     }
-    return last_coeff_abs_level_remaining;
 }
 
-static av_always_inline int coeff_sign_flag_decode(HEVCLocalContext *lc, uint8_t nb)
+static av_always_inline int cabac64_sign_flag(uint64_t *low_p, int range,
+                                              const uint8_t **bs_p,
+                                              const uint8_t *bs_end, uint8_t nb)
 {
-    int i;
     int ret = 0;
-
     if (nb > 2)
-        return cabac_bypass_bits(&lc->cc, nb);
-
-#ifdef get_cabac_bypass_reg
-    if (nb) {
-        int cabac_low   = lc->cc.low;
-        int cabac_range = lc->cc.range;
-        for (i = 0; i < nb; i++)
-            ret = (ret << 1) | get_cabac_bypass_reg(&lc->cc, &cabac_low, cabac_range);
-        lc->cc.low = cabac_low;
-    }
-#else
-    for (i = 0; i < nb; i++)
-        ret = (ret << 1) | get_cabac_bypass(&lc->cc);
-#endif
+        return cabac64_bypass_bits(low_p, range, bs_p, bs_end, nb);
+    for (int i = 0; i < nb; i++)
+        ret = (ret << 1) | cabac64_bypass(low_p, range, bs_p, bs_end);
     return ret;
 }
 
-void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
-                                 int x0, int y0,
-                                int log2_trafo_size, enum ScanType scan_idx,
-                                int c_idx)
-{
+#define HEVC_RESIDUAL_CODING_BODY(FN_NAME, DECODE_BIN)                                  \
+static av_always_inline void FN_NAME(HEVCLocalContext *lc, const HEVCPPS *pps,          \
+                                     int x0, int y0, int log2_trafo_size,               \
+                                     enum ScanType scan_idx, int c_idx)                 \
+{                                                                                       \
+    const HEVCContext *const s = lc->parent;                                            \
+    const HEVCSPS   *const sps = pps->sps;                                              \
+    av_unused const uint8_t *const cabac_tables = ff_h264_cabac_tables + H264_LPS_RANGE_OFFSET; \
+    int transform_skip_flag = 0;                                                        \
+    int last_significant_coeff_x, last_significant_coeff_y;                             \
+    int last_scan_pos, n_end, num_coeff = 0, greater1_ctx = 1;                          \
+    int num_last_subset, max_xy, col_limit, clear_rows;                                 \
+    int x_cg_last_sig, y_cg_last_sig;                                                   \
+    const uint8_t *scan_x_cg, *scan_y_cg, *scan_x_off, *scan_y_off;                     \
+    ptrdiff_t stride = s->cur_frame->f->linesize[c_idx];                                \
+    int hshift = sps->hshift[c_idx];                                                    \
+    int vshift = sps->vshift[c_idx];                                                    \
+    uint8_t *dst = &s->cur_frame->f->data[c_idx][(y0 >> vshift) * stride +              \
+                                          ((x0 >> hshift) << sps->pixel_shift)];        \
+    int16_t *coeffs = (int16_t*)(c_idx ? lc->edge_emu_buffer2 : lc->edge_emu_buffer);   \
+    uint8_t significant_coeff_group_flag[8][8];                                         \
+    int explicit_rdpcm_flag = 0, explicit_rdpcm_dir_flag = 0;                           \
+    int trafo_size = 1 << log2_trafo_size;                                              \
+    int i, qp, shift, add, scale, scale_m;                                              \
+    static const uint8_t level_scale[] = { 40, 45, 51, 57, 64, 72 };                    \
+    const uint8_t *scale_matrix = NULL;                                                 \
+    uint8_t dc_scale;                                                                   \
+    int pred_mode_intra = (c_idx == 0) ? lc->tu.intra_pred_mode :                       \
+                                         lc->tu.intra_pred_mode_c;                      \
+    uint64_t cabac_low;                                                                 \
+    int cabac_range;                                                                    \
+    const uint8_t *cabac_bs, *const cabac_bs_end = lc->cc.bytestream_end;               \
+                                                                                        \
+    if (log2_trafo_size == 3) {                                                         \
+        AV_WN16(&significant_coeff_group_flag[0][0], 0);                                \
+        AV_WN16(&significant_coeff_group_flag[1][0], 0);                                \
+    } else if (log2_trafo_size == 4) {                                                  \
+        AV_WN32(&significant_coeff_group_flag[0][0], 0);                                \
+        AV_WN32(&significant_coeff_group_flag[1][0], 0);                                \
+        AV_WN32(&significant_coeff_group_flag[2][0], 0);                                \
+        AV_WN32(&significant_coeff_group_flag[3][0], 0);                                \
+    } else if (log2_trafo_size == 5) {                                                  \
+        memset(significant_coeff_group_flag, 0, sizeof(significant_coeff_group_flag));  \
+    }                                                                                   \
+                                                                                        \
+    if (!lc->cu.cu_transquant_bypass_flag) {                                            \
+        static const int qp_c[] = { 29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37 }; \
+        static const uint8_t rem6[51 + 4 * 6 + 1] = {                                   \
+            0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2,              \
+            3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5,              \
+            0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3,           \
+            4, 5, 0, 1, 2, 3, 4, 5, 0, 1                                                \
+        };                                                                              \
+        static const uint8_t div6[51 + 4 * 6 + 1] = {                                   \
+            0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3,  3,  3,            \
+            3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6,  6,  6,            \
+            7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10,       \
+            10, 10, 11, 11, 11, 11, 11, 11, 12, 12                                      \
+        };                                                                              \
+        int qp_y = lc->qp_y;                                                            \
+        if (pps->transform_skip_enabled_flag &&                                         \
+            log2_trafo_size <= pps->log2_max_transform_skip_block_size) {               \
+            transform_skip_flag = hevc_transform_skip_flag_decode(lc, c_idx);           \
+        }                                                                               \
+        if (c_idx == 0) {                                                               \
+            qp = qp_y + sps->qp_bd_offset;                                              \
+        } else {                                                                        \
+            int qp_i, offset;                                                           \
+            if (c_idx == 1)                                                             \
+                offset = pps->cb_qp_offset + s->sh.slice_cb_qp_offset +                 \
+                         lc->tu.cu_qp_offset_cb;                                        \
+            else                                                                        \
+                offset = pps->cr_qp_offset + s->sh.slice_cr_qp_offset +                 \
+                         lc->tu.cu_qp_offset_cr;                                        \
+            qp_i = av_clip(qp_y + offset, - sps->qp_bd_offset, 57);                     \
+            if (sps->chroma_format_idc == 1) {                                          \
+                if (qp_i < 30)                                                          \
+                    qp = qp_i;                                                          \
+                else if (qp_i > 43)                                                     \
+                    qp = qp_i - 6;                                                      \
+                else                                                                    \
+                    qp = qp_c[qp_i - 30];                                               \
+            } else {                                                                    \
+                qp = (qp_i > 51) ? 51 : qp_i;                                           \
+            }                                                                           \
+            qp += sps->qp_bd_offset;                                                    \
+        }                                                                               \
+        shift    = sps->bit_depth + log2_trafo_size - 5;                                \
+        add      = 1 << (shift-1);                                                      \
+        scale    = level_scale[rem6[qp]] << (div6[qp]);                                 \
+        scale_m  = 16;                                                                  \
+        dc_scale = 16;                                                                  \
+        if (sps->scaling_list_enabled && !(transform_skip_flag && log2_trafo_size > 2)) { \
+            const ScalingList *sl = pps->scaling_list_data_present_flag ?               \
+                &pps->scaling_list : &sps->scaling_list;                                \
+            int matrix_id = 3 * (lc->cu.pred_mode != MODE_INTRA) + c_idx;               \
+            scale_matrix = sl->sl[log2_trafo_size - 2][matrix_id];                      \
+            if (log2_trafo_size >= 4)                                                   \
+                dc_scale = sl->sl_dc[log2_trafo_size - 4][matrix_id];                   \
+        }                                                                               \
+    } else {                                                                            \
+        shift = 0; add = 0; scale = 0; dc_scale = 0;                                    \
+    }                                                                                   \
+                                                                                        \
+    if (lc->cu.pred_mode == MODE_INTER && sps->explicit_rdpcm_enabled &&                \
+        (transform_skip_flag || lc->cu.cu_transquant_bypass_flag)) {                    \
+        explicit_rdpcm_flag = explicit_rdpcm_flag_decode(lc, c_idx);                    \
+        if (explicit_rdpcm_flag)                                                        \
+            explicit_rdpcm_dir_flag = explicit_rdpcm_dir_flag_decode(lc, c_idx);        \
+    }                                                                                   \
+                                                                                        \
+    cabac_low   = (uint64_t)(uint32_t)lc->cc.low << 16;                                 \
+    cabac_range = lc->cc.range;                                                         \
+    cabac_bs    = lc->cc.bytestream;                                                    \
+    {                                                                                   \
+        int max_p = (log2_trafo_size << 1) - 1;                                         \
+        int ctx_off, ctx_sh, li;                                                        \
+        uint8_t *x_sp, *y_sp;                                                           \
+        if (!c_idx) {                                                                   \
+            ctx_off = 3 * (log2_trafo_size - 2) + ((log2_trafo_size - 1) >> 2);         \
+            ctx_sh  = (log2_trafo_size + 1) >> 2;                                       \
+        } else {                                                                        \
+            ctx_off = 15;                                                               \
+            ctx_sh  = log2_trafo_size - 2;                                              \
+        }                                                                               \
+        x_sp = &lc->cabac_state[LAST_SIGNIFICANT_COEFF_X_PREFIX_OFFSET + ctx_off];      \
+        y_sp = &lc->cabac_state[LAST_SIGNIFICANT_COEFF_Y_PREFIX_OFFSET + ctx_off];      \
+        for (li = 0; li < max_p; li++) {                                                \
+            uint8_t *sp = x_sp + (li >> ctx_sh);                                        \
+            int st = *sp;                                                               \
+            int b = DECODE_BIN(&st, &cabac_low, &cabac_range,                           \
+                               &cabac_bs, cabac_bs_end, cabac_tables);                  \
+            *sp = st;                                                                   \
+            if (!b) break;                                                              \
+        }                                                                               \
+        last_significant_coeff_x = li;                                                  \
+        for (li = 0; li < max_p; li++) {                                                \
+            uint8_t *sp = y_sp + (li >> ctx_sh);                                        \
+            int st = *sp;                                                               \
+            int b = DECODE_BIN(&st, &cabac_low, &cabac_range,                           \
+                               &cabac_bs, cabac_bs_end, cabac_tables);                  \
+            *sp = st;                                                                   \
+            if (!b) break;                                                              \
+        }                                                                               \
+        last_significant_coeff_y = li;                                                  \
+    }                                                                                   \
+    if (last_significant_coeff_x > 3) {                                                 \
+        int len = (last_significant_coeff_x >> 1) - 1;                                  \
+        int suffix = cabac64_bypass_bits(&cabac_low, cabac_range,                       \
+                                         &cabac_bs, cabac_bs_end, len);                 \
+        last_significant_coeff_x = (1 << len) * (2 + (last_significant_coeff_x & 1)) + suffix; \
+    }                                                                                   \
+    if (last_significant_coeff_y > 3) {                                                 \
+        int len = (last_significant_coeff_y >> 1) - 1;                                  \
+        int suffix = cabac64_bypass_bits(&cabac_low, cabac_range,                       \
+                                         &cabac_bs, cabac_bs_end, len);                 \
+        last_significant_coeff_y = (1 << len) * (2 + (last_significant_coeff_y & 1)) + suffix; \
+    }                                                                                   \
+    if (scan_idx == SCAN_VERT)                                                          \
+        FFSWAP(int, last_significant_coeff_x, last_significant_coeff_y);                \
+                                                                                        \
+    x_cg_last_sig = last_significant_coeff_x >> 2;                                      \
+    y_cg_last_sig = last_significant_coeff_y >> 2;                                      \
+    switch (scan_idx) {                                                                 \
+    case SCAN_DIAG: {                                                                   \
+        int last_x_c = last_significant_coeff_x & 3;                                    \
+        int last_y_c = last_significant_coeff_y & 3;                                    \
+        scan_x_off = ff_hevc_diag_scan4x4_x;                                            \
+        scan_y_off = ff_hevc_diag_scan4x4_y;                                            \
+        num_coeff = diag_scan4x4_inv[last_y_c][last_x_c];                               \
+        if (trafo_size == 4) {                                                          \
+            scan_x_cg = scan_1x1; scan_y_cg = scan_1x1;                                 \
+        } else if (trafo_size == 8) {                                                   \
+            num_coeff += diag_scan2x2_inv[y_cg_last_sig][x_cg_last_sig] << 4;           \
+            scan_x_cg = diag_scan2x2_x; scan_y_cg = diag_scan2x2_y;                     \
+        } else if (trafo_size == 16) {                                                  \
+            num_coeff += diag_scan4x4_inv[y_cg_last_sig][x_cg_last_sig] << 4;           \
+            scan_x_cg = ff_hevc_diag_scan4x4_x; scan_y_cg = ff_hevc_diag_scan4x4_y;     \
+        } else {                                                                        \
+            num_coeff += diag_scan8x8_inv[y_cg_last_sig][x_cg_last_sig] << 4;           \
+            scan_x_cg = ff_hevc_diag_scan8x8_x; scan_y_cg = ff_hevc_diag_scan8x8_y;     \
+        }                                                                               \
+        break;                                                                          \
+    }                                                                                   \
+    case SCAN_HORIZ:                                                                    \
+        scan_x_cg = horiz_scan2x2_x; scan_y_cg = horiz_scan2x2_y;                       \
+        scan_x_off = horiz_scan4x4_x; scan_y_off = horiz_scan4x4_y;                     \
+        num_coeff = horiz_scan8x8_inv[last_significant_coeff_y][last_significant_coeff_x]; \
+        break;                                                                          \
+    default:                                                                            \
+        scan_x_cg = horiz_scan2x2_y; scan_y_cg = horiz_scan2x2_x;                       \
+        scan_x_off = horiz_scan4x4_y; scan_y_off = horiz_scan4x4_x;                     \
+        num_coeff = horiz_scan8x8_inv[last_significant_coeff_x][last_significant_coeff_y]; \
+        break;                                                                          \
+    }                                                                                   \
+    num_coeff++;                                                                        \
+    num_last_subset = (num_coeff - 1) >> 4;                                             \
+                                                                                        \
+    max_xy = FFMAX(last_significant_coeff_x, last_significant_coeff_y);                 \
+    col_limit = last_significant_coeff_x + last_significant_coeff_y + 4;                \
+    if (max_xy < 4)                                                                     \
+        col_limit = FFMIN(4, col_limit);                                                \
+    else if (max_xy < 8)                                                                \
+        col_limit = FFMIN(8, col_limit);                                                \
+    else if (max_xy < 12)                                                               \
+        col_limit = FFMIN(24, col_limit);                                               \
+                                                                                        \
+    clear_rows = trafo_size;                                                            \
+    if (!lc->cu.cu_transquant_bypass_flag && !transform_skip_flag &&                    \
+        !(lc->cu.pred_mode == MODE_INTRA && c_idx == 0 && log2_trafo_size == 2)) {      \
+        if (max_xy == 0)                                                                \
+            clear_rows = 0;                                                             \
+    }                                                                                   \
+    if (clear_rows)                                                                     \
+        memset(coeffs, 0, clear_rows * trafo_size * sizeof(int16_t));                   \
+                                                                                        \
+    for (i = num_last_subset; i >= 0; i--) {                                            \
+        int n, m, x_cg, y_cg, x_c, y_c, pos;                                            \
+        int implicit_non_zero_coeff = 0;                                                \
+        int64_t trans_coeff_level;                                                      \
+        int prev_sig = 0;                                                               \
+        int offset = i << 4;                                                            \
+        int rice_init = 0;                                                              \
+        uint8_t significant_coeff_flag_idx[16];                                         \
+        uint8_t nb_significant_coeff_flag = 0;                                          \
+                                                                                        \
+        x_cg = scan_x_cg[i];                                                            \
+        y_cg = scan_y_cg[i];                                                            \
+                                                                                        \
+        if ((i < num_last_subset) && (i > 0)) {                                         \
+            int ctx_cg = 0;                                                             \
+            if (x_cg < (1 << (log2_trafo_size - 2)) - 1)                                \
+                ctx_cg += significant_coeff_group_flag[x_cg + 1][y_cg];                 \
+            if (y_cg < (1 << (log2_trafo_size - 2)) - 1)                                \
+                ctx_cg += significant_coeff_group_flag[x_cg][y_cg + 1];                 \
+            {                                                                           \
+                int cg_inc = FFMIN(ctx_cg, 1) + (c_idx > 0 ? 2 : 0);                    \
+                uint8_t *cg_sp = &lc->cabac_state[SIGNIFICANT_COEFF_GROUP_FLAG_OFFSET + cg_inc]; \
+                int cg_st = *cg_sp;                                                     \
+                significant_coeff_group_flag[x_cg][y_cg] =                              \
+                    DECODE_BIN(&cg_st, &cabac_low, &cabac_range,                        \
+                               &cabac_bs, cabac_bs_end, cabac_tables);                  \
+                *cg_sp = cg_st;                                                         \
+            }                                                                           \
+            implicit_non_zero_coeff = 1;                                                \
+        } else {                                                                        \
+            significant_coeff_group_flag[x_cg][y_cg] =                                  \
+                ((x_cg == x_cg_last_sig && y_cg == y_cg_last_sig) ||                    \
+                 (x_cg == 0 && y_cg == 0));                                             \
+        }                                                                               \
+                                                                                        \
+        last_scan_pos = num_coeff - offset - 1;                                         \
+        if (i == num_last_subset) {                                                     \
+            n_end = last_scan_pos - 1;                                                  \
+            significant_coeff_flag_idx[0] = last_scan_pos;                              \
+            nb_significant_coeff_flag = 1;                                              \
+        } else {                                                                        \
+            n_end = 15;                                                                 \
+        }                                                                               \
+                                                                                        \
+        if (x_cg < ((1 << log2_trafo_size) - 1) >> 2)                                   \
+            prev_sig = !!significant_coeff_group_flag[x_cg + 1][y_cg];                  \
+        if (y_cg < ((1 << log2_trafo_size) - 1) >> 2)                                   \
+            prev_sig += (!!significant_coeff_group_flag[x_cg][y_cg + 1] << 1);          \
+                                                                                        \
+        if (significant_coeff_group_flag[x_cg][y_cg] && n_end >= 0) {                   \
+            static const uint8_t ctx_idx_map[3][5 * 16] = {                             \
+                {                                                                       \
+                    0, 2, 1, 6, 3, 4, 7, 6, 4, 5, 7, 8, 5, 8, 8, 8,                     \
+                    1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                     \
+                    2, 1, 2, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 0, 0, 0,                     \
+                    2, 2, 1, 2, 1, 0, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0,                     \
+                    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,                     \
+                },                                                                      \
+                {                                                                       \
+                    0, 1, 4, 5, 2, 3, 4, 5, 6, 6, 8, 8, 7, 7, 8, 8,                     \
+                    1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,                     \
+                    2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,                     \
+                    2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0,                     \
+                    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,                     \
+                },                                                                      \
+                {                                                                       \
+                    0, 2, 6, 7, 1, 3, 6, 7, 4, 4, 8, 8, 5, 5, 8, 8,                     \
+                    1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,                     \
+                    2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0,                     \
+                    2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,                     \
+                    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,                     \
+                },                                                                      \
+            };                                                                          \
+            const uint8_t *ctx_idx_map_p;                                               \
+            int scf_offset = 0;                                                         \
+            int nb0 = nb_significant_coeff_flag;                                        \
+            int is_ts_ctx = sps->transform_skip_context_enabled &&                      \
+                            (transform_skip_flag || lc->cu.cu_transquant_bypass_flag);  \
+            uint8_t *scf_state;                                                         \
+            if (is_ts_ctx) {                                                            \
+                ctx_idx_map_p = &ctx_idx_map[scan_idx][4 * 16];                         \
+                scf_offset = (c_idx == 0) ? 40 : (14 + 27);                             \
+            } else {                                                                    \
+                if (c_idx != 0)                                                         \
+                    scf_offset = 27;                                                    \
+                if (log2_trafo_size == 2) {                                             \
+                    ctx_idx_map_p = &ctx_idx_map[scan_idx][0];                          \
+                } else {                                                                \
+                    ctx_idx_map_p = &ctx_idx_map[scan_idx][(prev_sig + 1) << 4];        \
+                    if (c_idx == 0) {                                                   \
+                        if (x_cg > 0 || y_cg > 0)                                       \
+                            scf_offset += 3;                                            \
+                        scf_offset += (log2_trafo_size == 3) ?                          \
+                            ((scan_idx == SCAN_DIAG) ? 9 : 15) : 21;                    \
+                    } else {                                                            \
+                        scf_offset += (log2_trafo_size == 3) ? 9 : 12;                  \
+                    }                                                                   \
+                }                                                                       \
+            }                                                                           \
+            scf_state = &lc->cabac_state[SIGNIFICANT_COEFF_FLAG_OFFSET + scf_offset];   \
+            if (is_ts_ctx || (log2_trafo_size != 2 && prev_sig == 3)) {                 \
+                int st = scf_state[2];                                                  \
+                for (n = n_end; n > 0; n--) {                                           \
+                    int sig = DECODE_BIN(&st, &cabac_low, &cabac_range,                 \
+                                         &cabac_bs, cabac_bs_end, cabac_tables);        \
+                    significant_coeff_flag_idx[nb_significant_coeff_flag] = n;          \
+                    nb_significant_coeff_flag += sig;                                   \
+                }                                                                       \
+                scf_state[2] = st;                                                      \
+            } else if (log2_trafo_size != 2 && prev_sig == 0 && scan_idx == SCAN_DIAG) {\
+                int st0 = scf_state[0];                                                 \
+                int st1 = scf_state[1];                                                 \
+                for (n = n_end; n >= 6; n--) {                                          \
+                    int sig = DECODE_BIN(&st0, &cabac_low, &cabac_range,                \
+                                         &cabac_bs, cabac_bs_end, cabac_tables);        \
+                    significant_coeff_flag_idx[nb_significant_coeff_flag] = n;          \
+                    nb_significant_coeff_flag += sig;                                   \
+                }                                                                       \
+                for (; n > 0; n--) {                                                    \
+                    int sig = DECODE_BIN(&st1, &cabac_low, &cabac_range,                \
+                                         &cabac_bs, cabac_bs_end, cabac_tables);        \
+                    significant_coeff_flag_idx[nb_significant_coeff_flag] = n;          \
+                    nb_significant_coeff_flag += sig;                                   \
+                }                                                                       \
+                scf_state[0] = st0;                                                     \
+                scf_state[1] = st1;                                                     \
+            } else if (log2_trafo_size != 2) {                                          \
+                uint32_t st3 = (uint32_t)scf_state[0] |                                 \
+                               ((uint32_t)scf_state[1] << 8) |                          \
+                               ((uint32_t)scf_state[2] << 16);                          \
+                for (n = n_end; n > 0; n--) {                                           \
+                    int sh = ctx_idx_map_p[n] << 3;                                     \
+                    int st = (int)((st3 >> sh) & 0xFFu);                                \
+                    int sig = DECODE_BIN(&st, &cabac_low, &cabac_range,                 \
+                                         &cabac_bs, cabac_bs_end, cabac_tables);        \
+                    st3 = (st3 & ~(0xFFu << sh)) | ((uint32_t)st << sh);                \
+                    significant_coeff_flag_idx[nb_significant_coeff_flag] = n;          \
+                    nb_significant_coeff_flag += sig;                                   \
+                }                                                                       \
+                scf_state[0] = (uint8_t)st3;                                            \
+                scf_state[1] = (uint8_t)(st3 >> 8);                                     \
+                scf_state[2] = (uint8_t)(st3 >> 16);                                    \
+            } else {                                                                    \
+                for (n = n_end; n > 0; n--) {                                           \
+                    uint8_t *sp = scf_state + ctx_idx_map_p[n];                         \
+                    int st = *sp;                                                       \
+                    int sig = DECODE_BIN(&st, &cabac_low, &cabac_range,                 \
+                                         &cabac_bs, cabac_bs_end, cabac_tables);        \
+                    *sp = st;                                                           \
+                    significant_coeff_flag_idx[nb_significant_coeff_flag] = n;          \
+                    nb_significant_coeff_flag += sig;                                   \
+                }                                                                       \
+            }                                                                           \
+            if (nb_significant_coeff_flag != nb0)                                       \
+                implicit_non_zero_coeff = 0;                                            \
+            if (implicit_non_zero_coeff == 0) {                                         \
+                if (is_ts_ctx) {                                                        \
+                    scf_offset = (c_idx == 0) ? 42 : (16 + 27);                         \
+                } else if (i == 0) {                                                    \
+                    scf_offset = (c_idx == 0) ? 0 : 27;                                 \
+                } else {                                                                \
+                    scf_offset = 2 + scf_offset;                                        \
+                }                                                                       \
+                {                                                                       \
+                    uint8_t *sp0 = &lc->cabac_state[SIGNIFICANT_COEFF_FLAG_OFFSET + scf_offset]; \
+                    int st = *sp0;                                                      \
+                    significant_coeff_flag_idx[nb_significant_coeff_flag] = 0;          \
+                    nb_significant_coeff_flag += DECODE_BIN(&st, &cabac_low, &cabac_range, \
+                                                            &cabac_bs, cabac_bs_end, cabac_tables); \
+                    *sp0 = st;                                                          \
+                }                                                                       \
+            } else {                                                                    \
+                significant_coeff_flag_idx[nb_significant_coeff_flag] = 0;              \
+                nb_significant_coeff_flag++;                                            \
+            }                                                                           \
+        }                                                                               \
+                                                                                        \
+        n_end = nb_significant_coeff_flag;                                              \
+        if (n_end) {                                                                    \
+            int first_nz_pos_in_cg, last_nz_pos_in_cg;                                  \
+            int c_rice_param = 0, first_greater1_coeff_idx = -1;                        \
+            uint8_t coeff_abs_level_greater1_flag[8];                                   \
+            uint16_t coeff_sign_flag;                                                   \
+            int sum_abs = 0, sign_hidden, sb_type = 0, gt1_mask = 0;                    \
+            int ctx_set = (i > 0 && c_idx == 0) ? 2 : 0;                                \
+            if (sps->persistent_rice_adaptation_enabled) {                              \
+                sb_type = 2 * (c_idx == 0 ? 1 : 0) +                                    \
+                          (transform_skip_flag || lc->cu.cu_transquant_bypass_flag);    \
+                c_rice_param = lc->stat_coeff[sb_type] / 4;                             \
+            }                                                                           \
+            if (!(i == num_last_subset) && greater1_ctx == 0)                           \
+                ctx_set++;                                                              \
+            greater1_ctx = 1;                                                           \
+            last_nz_pos_in_cg = significant_coeff_flag_idx[0];                          \
+            {                                                                           \
+                uint8_t *gt1_base = &lc->cabac_state[COEFF_ABS_LEVEL_GREATER1_FLAG_OFFSET + \
+                                                     (c_idx > 0 ? 16 : 0) + (ctx_set << 2)]; \
+                uint32_t st4 = (uint32_t)gt1_base[0] |                                  \
+                               ((uint32_t)gt1_base[1] << 8) |                           \
+                               ((uint32_t)gt1_base[2] << 16) |                          \
+                               ((uint32_t)gt1_base[3] << 24);                           \
+                int m_end = n_end > 8 ? 8 : n_end;                                      \
+                for (m = 0; m < m_end; m++) {                                           \
+                    int sh = greater1_ctx << 3;                                         \
+                    int st = (int)((st4 >> sh) & 0xFFu);                                \
+                    int flag = DECODE_BIN(&st, &cabac_low, &cabac_range,                \
+                                          &cabac_bs, cabac_bs_end, cabac_tables);       \
+                    st4 = (st4 & ~(0xFFu << sh)) | ((uint32_t)st << sh);                \
+                    coeff_abs_level_greater1_flag[m] = flag;                            \
+                    gt1_mask |= flag << m;                                              \
+                    greater1_ctx = (greater1_ctx + (greater1_ctx - 1U < 2)) & (flag - 1);\
+                }                                                                       \
+                gt1_base[0] = (uint8_t)st4;                                             \
+                gt1_base[1] = (uint8_t)(st4 >> 8);                                      \
+                gt1_base[2] = (uint8_t)(st4 >> 16);                                     \
+                gt1_base[3] = (uint8_t)(st4 >> 24);                                     \
+            }                                                                           \
+            if (gt1_mask)                                                               \
+                first_greater1_coeff_idx = ff_ctz(gt1_mask);                            \
+            first_nz_pos_in_cg = significant_coeff_flag_idx[n_end - 1];                 \
+            if (lc->cu.cu_transquant_bypass_flag ||                                     \
+                (lc->cu.pred_mode == MODE_INTRA &&                                      \
+                 sps->implicit_rdpcm_enabled && transform_skip_flag &&                  \
+                 (pred_mode_intra == 10 || pred_mode_intra == 26)) ||                   \
+                explicit_rdpcm_flag)                                                    \
+                sign_hidden = 0;                                                        \
+            else                                                                        \
+                sign_hidden = (last_nz_pos_in_cg - first_nz_pos_in_cg >= 4);            \
+            if (first_greater1_coeff_idx != -1) {                                       \
+                uint8_t *gt2_sp = &lc->cabac_state[COEFF_ABS_LEVEL_GREATER2_FLAG_OFFSET + \
+                                                   (c_idx > 0 ? 4 : 0) + ctx_set];      \
+                int st = *gt2_sp;                                                       \
+                coeff_abs_level_greater1_flag[first_greater1_coeff_idx] +=              \
+                    DECODE_BIN(&st, &cabac_low, &cabac_range,                           \
+                               &cabac_bs, cabac_bs_end, cabac_tables);                  \
+                *gt2_sp = st;                                                           \
+            }                                                                           \
+            if (!pps->sign_data_hiding_flag || !sign_hidden) {                          \
+                coeff_sign_flag = cabac64_sign_flag(&cabac_low, cabac_range,            \
+                                                    &cabac_bs, cabac_bs_end,            \
+                                                    nb_significant_coeff_flag)          \
+                                  << (16 - nb_significant_coeff_flag);                  \
+            } else {                                                                    \
+                coeff_sign_flag = cabac64_sign_flag(&cabac_low, cabac_range,            \
+                                                    &cabac_bs, cabac_bs_end,            \
+                                                    nb_significant_coeff_flag - 1)      \
+                                  << (16 - (nb_significant_coeff_flag - 1));            \
+            }                                                                           \
+            {                                                                           \
+                const int fast_dequant = !lc->cu.cu_transquant_bypass_flag && !scale_matrix; \
+                const int64_t scale16 = (int64_t)scale << 4;                            \
+                const int hide_sign = pps->sign_data_hiding_flag && sign_hidden;        \
+                const int persistent_rice = sps->persistent_rice_adaptation_enabled;    \
+                int16_t *cg_coeffs = coeffs + ((y_cg << 2) << log2_trafo_size) + (x_cg << 2); \
+                for (m = 0; m < n_end; m++) {                                           \
+                    int64_t sign;                                                       \
+                    int need_rem = 1;                                                   \
+                    n = significant_coeff_flag_idx[m];                                  \
+                    trans_coeff_level = 1;                                              \
+                    if (m < 8) {                                                        \
+                        trans_coeff_level += coeff_abs_level_greater1_flag[m];          \
+                        need_rem = (trans_coeff_level == ((m == first_greater1_coeff_idx) ? 3 : 2)); \
+                    }                                                                   \
+                    if (need_rem) {                                                     \
+                        int last_coeff_abs_level_remaining =                            \
+                            cabac64_coeff_abs_level_remaining(lc->logctx,               \
+                                &cabac_low, cabac_range, &cabac_bs, cabac_bs_end,       \
+                                c_rice_param);                                          \
+                        trans_coeff_level += last_coeff_abs_level_remaining;            \
+                        if (trans_coeff_level > (3 << c_rice_param))                    \
+                            c_rice_param = persistent_rice ? c_rice_param + 1 : FFMIN(c_rice_param + 1, 4); \
+                        if (persistent_rice && !rice_init) {                            \
+                            int c_rice_p_init = lc->stat_coeff[sb_type] / 4;            \
+                            if (last_coeff_abs_level_remaining >= (3 << c_rice_p_init)) \
+                                lc->stat_coeff[sb_type]++;                              \
+                            else if (2 * last_coeff_abs_level_remaining < (1 << c_rice_p_init)) \
+                                if (lc->stat_coeff[sb_type] > 0)                        \
+                                    lc->stat_coeff[sb_type]--;                          \
+                            rice_init = 1;                                              \
+                        }                                                               \
+                    }                                                                   \
+                    if (hide_sign) {                                                    \
+                        sum_abs += trans_coeff_level;                                   \
+                        if (m == n_end - 1 && (sum_abs & 1))                            \
+                            trans_coeff_level = -trans_coeff_level;                     \
+                    }                                                                   \
+                    sign = -(int64_t)(coeff_sign_flag >> 15);                           \
+                    trans_coeff_level = (trans_coeff_level ^ sign) - sign;              \
+                    coeff_sign_flag <<= 1;                                              \
+                    if (fast_dequant) {                                                 \
+                        trans_coeff_level = (trans_coeff_level * scale16 + add) >> shift; \
+                        cg_coeffs[(scan_y_off[n] << log2_trafo_size) + scan_x_off[n]] = \
+                            FFMAX(FFMIN(trans_coeff_level, 32767), -32768);             \
+                    } else if (!lc->cu.cu_transquant_bypass_flag) {                     \
+                        GET_COORD(offset, n);                                           \
+                        if (y_c || x_c || log2_trafo_size < 4) {                        \
+                            switch (log2_trafo_size) {                                  \
+                            case 3: pos = (y_c << 3) + x_c; break;                      \
+                            case 4: pos = ((y_c >> 1) << 3) + (x_c >> 1); break;        \
+                            case 5: pos = ((y_c >> 2) << 3) + (x_c >> 2); break;        \
+                            default: pos = (y_c << 2) + x_c; break;                     \
+                            }                                                           \
+                            scale_m = scale_matrix[pos];                                \
+                        } else {                                                        \
+                            scale_m = dc_scale;                                         \
+                        }                                                               \
+                        trans_coeff_level = (trans_coeff_level * (int64_t)scale * (int64_t)scale_m + add) >> shift; \
+                        coeffs[y_c * trafo_size + x_c] = FFMAX(FFMIN(trans_coeff_level, 32767), -32768); \
+                    } else {                                                            \
+                        cg_coeffs[(scan_y_off[n] << log2_trafo_size) + scan_x_off[n]] = trans_coeff_level; \
+                    }                                                                   \
+                }                                                                       \
+            }                                                                           \
+        }                                                                               \
+    }                                                                                   \
+    cabac64_store(&lc->cc, cabac_low, cabac_range, cabac_bs);                           \
+                                                                                        \
+    if (lc->cu.cu_transquant_bypass_flag) {                                             \
+        if (explicit_rdpcm_flag || (sps->implicit_rdpcm_enabled &&                      \
+                                    (pred_mode_intra == 10 || pred_mode_intra == 26))) {\
+            int mode = sps->implicit_rdpcm_enabled ? (pred_mode_intra == 26) : explicit_rdpcm_dir_flag; \
+            s->hevcdsp.transform_rdpcm(coeffs, log2_trafo_size, mode);                  \
+        }                                                                               \
+    } else {                                                                            \
+        if (transform_skip_flag) {                                                      \
+            int rot = sps->transform_skip_rotation_enabled &&                           \
+                      log2_trafo_size == 2 &&                                           \
+                      lc->cu.pred_mode == MODE_INTRA;                                   \
+            if (rot) {                                                                  \
+                for (i = 0; i < 8; i++)                                                 \
+                    FFSWAP(int16_t, coeffs[i], coeffs[16 - i - 1]);                     \
+            }                                                                           \
+            s->hevcdsp.dequant(coeffs, log2_trafo_size);                                \
+            if (explicit_rdpcm_flag || (sps->implicit_rdpcm_enabled &&                  \
+                                        lc->cu.pred_mode == MODE_INTRA &&               \
+                                        (pred_mode_intra == 10 || pred_mode_intra == 26))) { \
+                int mode = explicit_rdpcm_flag ? explicit_rdpcm_dir_flag : (pred_mode_intra == 26); \
+                s->hevcdsp.transform_rdpcm(coeffs, log2_trafo_size, mode);              \
+            }                                                                           \
+        } else if (lc->cu.pred_mode == MODE_INTRA && c_idx == 0 && log2_trafo_size == 2) { \
+            s->hevcdsp.transform_4x4_luma(coeffs);                                      \
+        } else {                                                                        \
+            if (max_xy == 0)                                                            \
+                s->hevcdsp.idct_dc[log2_trafo_size - 2](coeffs);                        \
+            else                                                                        \
+                s->hevcdsp.idct[log2_trafo_size - 2](coeffs, col_limit);                \
+        }                                                                               \
+    }                                                                                   \
+    if (lc->tu.cross_pf) {                                                              \
+        int16_t *coeffs_y = (int16_t*)lc->edge_emu_buffer;                              \
+        for (i = 0; i < (trafo_size * trafo_size); i++)                                 \
+            coeffs[i] = coeffs[i] + ((lc->tu.res_scale_val * coeffs_y[i]) >> 3);        \
+    }                                                                                   \
+    s->hevcdsp.add_residual[log2_trafo_size - 2](dst, coeffs, stride);                  \
+}
+
 #define GET_COORD(offset, n)                                    \
     do {                                                        \
         x_c = (x_cg << 2) + scan_x_off[n];                      \
         y_c = (y_cg << 2) + scan_y_off[n];                      \
     } while (0)
-    const HEVCContext *const s = lc->parent;
-    const HEVCSPS   *const sps = pps->sps;
-    int transform_skip_flag = 0;
 
-    int last_significant_coeff_x, last_significant_coeff_y;
-    int last_scan_pos;
-    int n_end;
-    int num_coeff = 0;
-    int greater1_ctx = 1;
+HEVC_RESIDUAL_CODING_BODY(hevc_hls_residual_coding_default, HEVC_GET_CABAC_STATE_BS64)
 
-    int num_last_subset;
-    int max_xy, col_limit, clear_rows;
-    int x_cg_last_sig, y_cg_last_sig;
-
-    const uint8_t *scan_x_cg, *scan_y_cg, *scan_x_off, *scan_y_off;
-
-    ptrdiff_t stride = s->cur_frame->f->linesize[c_idx];
-    int hshift = sps->hshift[c_idx];
-    int vshift = sps->vshift[c_idx];
-    uint8_t *dst = &s->cur_frame->f->data[c_idx][(y0 >> vshift) * stride +
-                                          ((x0 >> hshift) << sps->pixel_shift)];
-    int16_t *coeffs = (int16_t*)(c_idx ? lc->edge_emu_buffer2 : lc->edge_emu_buffer);
-    uint8_t significant_coeff_group_flag[8][8] = {{0}};
-    int explicit_rdpcm_flag = 0;
-    int explicit_rdpcm_dir_flag;
-
-    int trafo_size = 1 << log2_trafo_size;
-    int i;
-    int qp,shift,add,scale,scale_m;
-    static const uint8_t level_scale[] = { 40, 45, 51, 57, 64, 72 };
-    const uint8_t *scale_matrix = NULL;
-    uint8_t dc_scale;
-    int pred_mode_intra = (c_idx == 0) ? lc->tu.intra_pred_mode :
-                                         lc->tu.intra_pred_mode_c;
-
-    // Derive QP for dequant
-    if (!lc->cu.cu_transquant_bypass_flag) {
-        static const int qp_c[] = { 29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37 };
-        static const uint8_t rem6[51 + 4 * 6 + 1] = {
-            0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2,
-            3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5,
-            0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3,
-            4, 5, 0, 1, 2, 3, 4, 5, 0, 1
-        };
-
-        static const uint8_t div6[51 + 4 * 6 + 1] = {
-            0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3,  3,  3,
-            3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6,  6,  6,
-            7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10,
-            10, 10, 11, 11, 11, 11, 11, 11, 12, 12
-        };
-        int qp_y = lc->qp_y;
-
-        if (pps->transform_skip_enabled_flag &&
-            log2_trafo_size <= pps->log2_max_transform_skip_block_size) {
-            transform_skip_flag = hevc_transform_skip_flag_decode(lc, c_idx);
-        }
-
-        if (c_idx == 0) {
-            qp = qp_y + sps->qp_bd_offset;
-        } else {
-            int qp_i, offset;
-
-            if (c_idx == 1)
-                offset = pps->cb_qp_offset + s->sh.slice_cb_qp_offset +
-                         lc->tu.cu_qp_offset_cb;
-            else
-                offset = pps->cr_qp_offset + s->sh.slice_cr_qp_offset +
-                         lc->tu.cu_qp_offset_cr;
-
-            qp_i = av_clip(qp_y + offset, - sps->qp_bd_offset, 57);
-            if (sps->chroma_format_idc == 1) {
-                if (qp_i < 30)
-                    qp = qp_i;
-                else if (qp_i > 43)
-                    qp = qp_i - 6;
-                else
-                    qp = qp_c[qp_i - 30];
-            } else {
-                if (qp_i > 51)
-                    qp = 51;
-                else
-                    qp = qp_i;
-            }
-
-            qp += sps->qp_bd_offset;
-        }
-
-        shift    = sps->bit_depth + log2_trafo_size - 5;
-        add      = 1 << (shift-1);
-        scale    = level_scale[rem6[qp]] << (div6[qp]);
-        scale_m  = 16; // default when no custom scaling lists.
-        dc_scale = 16;
-
-        if (sps->scaling_list_enabled && !(transform_skip_flag && log2_trafo_size > 2)) {
-            const ScalingList *sl = pps->scaling_list_data_present_flag ?
-            &pps->scaling_list : &sps->scaling_list;
-            int matrix_id = lc->cu.pred_mode != MODE_INTRA;
-
-            matrix_id = 3 * matrix_id + c_idx;
-
-            scale_matrix = sl->sl[log2_trafo_size - 2][matrix_id];
-            if (log2_trafo_size >= 4)
-                dc_scale = sl->sl_dc[log2_trafo_size - 4][matrix_id];
-        }
-    } else {
-        shift        = 0;
-        add          = 0;
-        scale        = 0;
-        dc_scale     = 0;
-    }
-
-    if (lc->cu.pred_mode == MODE_INTER && sps->explicit_rdpcm_enabled &&
-        (transform_skip_flag || lc->cu.cu_transquant_bypass_flag)) {
-        explicit_rdpcm_flag = explicit_rdpcm_flag_decode(lc, c_idx);
-        if (explicit_rdpcm_flag) {
-            explicit_rdpcm_dir_flag = explicit_rdpcm_dir_flag_decode(lc, c_idx);
-        }
-    }
-
-    last_significant_coeff_xy_prefix_decode(lc, c_idx, log2_trafo_size,
-                                           &last_significant_coeff_x, &last_significant_coeff_y);
-
-    if (last_significant_coeff_x > 3) {
-        int suffix = last_significant_coeff_suffix_decode(lc, last_significant_coeff_x);
-        last_significant_coeff_x = (1 << ((last_significant_coeff_x >> 1) - 1)) *
-        (2 + (last_significant_coeff_x & 1)) +
-        suffix;
-    }
-
-    if (last_significant_coeff_y > 3) {
-        int suffix = last_significant_coeff_suffix_decode(lc, last_significant_coeff_y);
-        last_significant_coeff_y = (1 << ((last_significant_coeff_y >> 1) - 1)) *
-        (2 + (last_significant_coeff_y & 1)) +
-        suffix;
-    }
-
-    if (scan_idx == SCAN_VERT)
-        FFSWAP(int, last_significant_coeff_x, last_significant_coeff_y);
-
-    x_cg_last_sig = last_significant_coeff_x >> 2;
-    y_cg_last_sig = last_significant_coeff_y >> 2;
-
-    switch (scan_idx) {
-    case SCAN_DIAG: {
-        int last_x_c = last_significant_coeff_x & 3;
-        int last_y_c = last_significant_coeff_y & 3;
-
-        scan_x_off = ff_hevc_diag_scan4x4_x;
-        scan_y_off = ff_hevc_diag_scan4x4_y;
-        num_coeff = diag_scan4x4_inv[last_y_c][last_x_c];
-        if (trafo_size == 4) {
-            scan_x_cg = scan_1x1;
-            scan_y_cg = scan_1x1;
-        } else if (trafo_size == 8) {
-            num_coeff += diag_scan2x2_inv[y_cg_last_sig][x_cg_last_sig] << 4;
-            scan_x_cg = diag_scan2x2_x;
-            scan_y_cg = diag_scan2x2_y;
-        } else if (trafo_size == 16) {
-            num_coeff += diag_scan4x4_inv[y_cg_last_sig][x_cg_last_sig] << 4;
-            scan_x_cg = ff_hevc_diag_scan4x4_x;
-            scan_y_cg = ff_hevc_diag_scan4x4_y;
-        } else { // trafo_size == 32
-            num_coeff += diag_scan8x8_inv[y_cg_last_sig][x_cg_last_sig] << 4;
-            scan_x_cg = ff_hevc_diag_scan8x8_x;
-            scan_y_cg = ff_hevc_diag_scan8x8_y;
-        }
-        break;
-    }
-    case SCAN_HORIZ:
-        scan_x_cg = horiz_scan2x2_x;
-        scan_y_cg = horiz_scan2x2_y;
-        scan_x_off = horiz_scan4x4_x;
-        scan_y_off = horiz_scan4x4_y;
-        num_coeff = horiz_scan8x8_inv[last_significant_coeff_y][last_significant_coeff_x];
-        break;
-    default: //SCAN_VERT
-        scan_x_cg = horiz_scan2x2_y;
-        scan_y_cg = horiz_scan2x2_x;
-        scan_x_off = horiz_scan4x4_y;
-        scan_y_off = horiz_scan4x4_x;
-        num_coeff = horiz_scan8x8_inv[last_significant_coeff_x][last_significant_coeff_y];
-        break;
-    }
-    num_coeff++;
-    num_last_subset = (num_coeff - 1) >> 4;
-
-    max_xy = FFMAX(last_significant_coeff_x, last_significant_coeff_y);
-    col_limit = last_significant_coeff_x + last_significant_coeff_y + 4;
-    if (max_xy < 4)
-        col_limit = FFMIN(4, col_limit);
-    else if (max_xy < 8)
-        col_limit = FFMIN(8, col_limit);
-    else if (max_xy < 12)
-        col_limit = FFMIN(24, col_limit);
-
-    // idct_dc reads coeffs[0] only and writes the whole block: no clear needed
-    clear_rows = trafo_size;
-    if (!lc->cu.cu_transquant_bypass_flag && !transform_skip_flag &&
-        !(lc->cu.pred_mode == MODE_INTRA && c_idx == 0 && log2_trafo_size == 2)) {
-        if (max_xy == 0)
-            clear_rows = 0;
-    }
-    if (clear_rows)
-        memset(coeffs, 0, clear_rows * trafo_size * sizeof(int16_t));
-
-    for (i = num_last_subset; i >= 0; i--) {
-        int n, m;
-        int x_cg, y_cg, x_c, y_c, pos;
-        int implicit_non_zero_coeff = 0;
-        int64_t trans_coeff_level;
-        int prev_sig = 0;
-        int offset = i << 4;
-        int rice_init = 0;
-
-        uint8_t significant_coeff_flag_idx[16];
-        uint8_t nb_significant_coeff_flag = 0;
-
-        x_cg = scan_x_cg[i];
-        y_cg = scan_y_cg[i];
-
-        if ((i < num_last_subset) && (i > 0)) {
-            int ctx_cg = 0;
-            if (x_cg < (1 << (log2_trafo_size - 2)) - 1)
-                ctx_cg += significant_coeff_group_flag[x_cg + 1][y_cg];
-            if (y_cg < (1 << (log2_trafo_size - 2)) - 1)
-                ctx_cg += significant_coeff_group_flag[x_cg][y_cg + 1];
-
-            significant_coeff_group_flag[x_cg][y_cg] =
-                significant_coeff_group_flag_decode(lc, c_idx, ctx_cg);
-            implicit_non_zero_coeff = 1;
-        } else {
-            significant_coeff_group_flag[x_cg][y_cg] =
-            ((x_cg == x_cg_last_sig && y_cg == y_cg_last_sig) ||
-             (x_cg == 0 && y_cg == 0));
-        }
-
-        last_scan_pos = num_coeff - offset - 1;
-
-        if (i == num_last_subset) {
-            n_end = last_scan_pos - 1;
-            significant_coeff_flag_idx[0] = last_scan_pos;
-            nb_significant_coeff_flag = 1;
-        } else {
-            n_end = 15;
-        }
-
-        if (x_cg < ((1 << log2_trafo_size) - 1) >> 2)
-            prev_sig = !!significant_coeff_group_flag[x_cg + 1][y_cg];
-        if (y_cg < ((1 << log2_trafo_size) - 1) >> 2)
-            prev_sig += (!!significant_coeff_group_flag[x_cg][y_cg + 1] << 1);
-
-        if (significant_coeff_group_flag[x_cg][y_cg] && n_end >= 0) {
-            // ctx_idx_map composed with the intra-CG scan, indexed by scan position
-            static const uint8_t ctx_idx_map[3][5 * 16] = {
-                { // SCAN_DIAG
-                    0, 2, 1, 6, 3, 4, 7, 6, 4, 5, 7, 8, 5, 8, 8, 8, // log2_trafo_size == 2
-                    1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // prev_sig == 0
-                    2, 1, 2, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 0, 0, 0, // prev_sig == 1
-                    2, 2, 1, 2, 1, 0, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, // prev_sig == 2
-                    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, // default
-                },
-                { // SCAN_HORIZ
-                    0, 1, 4, 5, 2, 3, 4, 5, 6, 6, 8, 8, 7, 7, 8, 8,
-                    1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
-                    2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-                    2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0,
-                    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-                },
-                { // SCAN_VERT
-                    0, 2, 6, 7, 1, 3, 6, 7, 4, 4, 8, 8, 5, 5, 8, 8,
-                    1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
-                    2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0,
-                    2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-                    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-                },
-            };
-            const uint8_t *ctx_idx_map_p;
-            int scf_offset = 0;
-            int nb0;
-            if (sps->transform_skip_context_enabled &&
-                (transform_skip_flag || lc->cu.cu_transquant_bypass_flag)) {
-                ctx_idx_map_p = &ctx_idx_map[scan_idx][4 * 16];
-                if (c_idx == 0) {
-                    scf_offset = 40;
-                } else {
-                    scf_offset = 14 + 27;
-                }
-            } else {
-                if (c_idx != 0)
-                    scf_offset = 27;
-                if (log2_trafo_size == 2) {
-                    ctx_idx_map_p = &ctx_idx_map[scan_idx][0];
-                } else {
-                    ctx_idx_map_p = &ctx_idx_map[scan_idx][(prev_sig + 1) << 4];
-                    if (c_idx == 0) {
-                        if ((x_cg > 0 || y_cg > 0))
-                            scf_offset += 3;
-                        if (log2_trafo_size == 3) {
-                            scf_offset += (scan_idx == SCAN_DIAG) ? 9 : 15;
-                        } else {
-                            scf_offset += 21;
-                        }
-                    } else {
-                        if (log2_trafo_size == 3)
-                            scf_offset += 9;
-                        else
-                            scf_offset += 12;
-                    }
-                }
-            }
-            // the flag is a fresh bin: store always, advance conditionally
-            nb0 = nb_significant_coeff_flag;
-#ifdef get_cabac_inline_reg
-            {
-                int cabac_low   = lc->cc.low;
-                int cabac_range = lc->cc.range;
-                uint8_t *scf_state = &lc->cabac_state[SIGNIFICANT_COEFF_FLAG_OFFSET + scf_offset];
-                for (n = n_end; n > 0; n--) {
-                    int sig = get_cabac_inline_reg(&lc->cc, scf_state + ctx_idx_map_p[n],
-                                                   &cabac_low, &cabac_range);
-                    significant_coeff_flag_idx[nb_significant_coeff_flag] = n;
-                    nb_significant_coeff_flag += sig;
-                }
-                lc->cc.low   = cabac_low;
-                lc->cc.range = cabac_range;
-            }
-#else
-            for (n = n_end; n > 0; n--) {
-                int sig = significant_coeff_flag_decode(lc, n, scf_offset, ctx_idx_map_p);
-                significant_coeff_flag_idx[nb_significant_coeff_flag] = n;
-                nb_significant_coeff_flag += sig;
-            }
+#if HEVC_HAVE_CABAC_BMI2
+HEVC_RESIDUAL_CODING_BODY(hevc_hls_residual_coding_bmi2, get_cabac_state_bs64_x86_bmi2_reg)
 #endif
-            if (nb_significant_coeff_flag != nb0)
-                implicit_non_zero_coeff = 0;
-            if (implicit_non_zero_coeff == 0) {
-                if (sps->transform_skip_context_enabled &&
-                    (transform_skip_flag || lc->cu.cu_transquant_bypass_flag)) {
-                    if (c_idx == 0) {
-                        scf_offset = 42;
-                    } else {
-                        scf_offset = 16 + 27;
-                    }
-                } else {
-                    if (i == 0) {
-                        if (c_idx == 0)
-                            scf_offset = 0;
-                        else
-                            scf_offset = 27;
-                    } else {
-                        scf_offset = 2 + scf_offset;
-                    }
-                }
-                significant_coeff_flag_idx[nb_significant_coeff_flag] = 0;
-                nb_significant_coeff_flag +=
-                    significant_coeff_flag_decode_0(lc, c_idx, scf_offset);
-            } else {
-                significant_coeff_flag_idx[nb_significant_coeff_flag] = 0;
-                nb_significant_coeff_flag++;
-            }
-        }
 
-        n_end = nb_significant_coeff_flag;
-
-
-        if (n_end) {
-            int first_nz_pos_in_cg;
-            int last_nz_pos_in_cg;
-            int c_rice_param = 0;
-            int first_greater1_coeff_idx = -1;
-            uint8_t coeff_abs_level_greater1_flag[8];
-            uint16_t coeff_sign_flag;
-            int sum_abs = 0;
-            int sign_hidden;
-            int sb_type;
-            int gt1_mask = 0;
-
-
-            // initialize first elem of coeff_bas_level_greater1_flag
-            int ctx_set = (i > 0 && c_idx == 0) ? 2 : 0;
-
-            if (sps->persistent_rice_adaptation_enabled) {
-                if (!transform_skip_flag && !lc->cu.cu_transquant_bypass_flag)
-                    sb_type = 2 * (c_idx == 0 ? 1 : 0);
-                else
-                    sb_type = 2 * (c_idx == 0 ? 1 : 0) + 1;
-                c_rice_param = lc->stat_coeff[sb_type] / 4;
-            }
-
-            if (!(i == num_last_subset) && greater1_ctx == 0)
-                ctx_set++;
-            greater1_ctx = 1;
-            last_nz_pos_in_cg = significant_coeff_flag_idx[0];
-
-            // fresh bins: branchless context update, first set index from the mask
-#ifdef get_cabac_inline_reg
-            {
-                int cabac_low   = lc->cc.low;
-                int cabac_range = lc->cc.range;
-                uint8_t *gt1_base = &lc->cabac_state[COEFF_ABS_LEVEL_GREATER1_FLAG_OFFSET +
-                                                     (c_idx > 0 ? 16 : 0) + (ctx_set << 2)];
-                int m_end = n_end > 8 ? 8 : n_end;
-                for (m = 0; m < m_end; m++) {
-                    int flag = get_cabac_inline_reg(&lc->cc, gt1_base + greater1_ctx,
-                                                    &cabac_low, &cabac_range);
-                    coeff_abs_level_greater1_flag[m] = flag;
-                    gt1_mask |= flag << m;
-                    greater1_ctx = (greater1_ctx + (greater1_ctx - 1U < 2)) & (flag - 1);
-                }
-                lc->cc.low   = cabac_low;
-                lc->cc.range = cabac_range;
-            }
-#else
-            for (m = 0; m < (n_end > 8 ? 8 : n_end); m++) {
-                int inc  = (ctx_set << 2) + greater1_ctx;
-                int flag = coeff_abs_level_greater1_flag_decode(lc, c_idx, inc);
-                coeff_abs_level_greater1_flag[m] = flag;
-                gt1_mask |= flag << m;
-                greater1_ctx = (greater1_ctx + (greater1_ctx - 1U < 2)) & (flag - 1);
-            }
+void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
+                                 int x0, int y0,
+                                 int log2_trafo_size, enum ScanType scan_idx,
+                                 int c_idx)
+{
+#if HEVC_HAVE_CABAC_BMI2
+    if (hevc_cabac_has_bmi2_lzcnt()) {
+        hevc_hls_residual_coding_bmi2(lc, pps, x0, y0, log2_trafo_size, scan_idx, c_idx);
+        return;
+    }
 #endif
-            if (gt1_mask)
-                first_greater1_coeff_idx = ff_ctz(gt1_mask);
-            first_nz_pos_in_cg = significant_coeff_flag_idx[n_end - 1];
-
-            if (lc->cu.cu_transquant_bypass_flag ||
-                (lc->cu.pred_mode ==  MODE_INTRA  &&
-                 sps->implicit_rdpcm_enabled  &&  transform_skip_flag  &&
-                 (pred_mode_intra == 10 || pred_mode_intra  ==  26 )) ||
-                 explicit_rdpcm_flag)
-                sign_hidden = 0;
-            else
-                sign_hidden = (last_nz_pos_in_cg - first_nz_pos_in_cg >= 4);
-
-            if (first_greater1_coeff_idx != -1) {
-                coeff_abs_level_greater1_flag[first_greater1_coeff_idx] += coeff_abs_level_greater2_flag_decode(lc, c_idx, ctx_set);
-            }
-            if (!pps->sign_data_hiding_flag || !sign_hidden ) {
-                coeff_sign_flag = coeff_sign_flag_decode(lc, nb_significant_coeff_flag) << (16 - nb_significant_coeff_flag);
-            } else {
-                coeff_sign_flag = coeff_sign_flag_decode(lc, nb_significant_coeff_flag - 1) << (16 - (nb_significant_coeff_flag - 1));
-            }
-
-            {
-                const int fast_dequant = !lc->cu.cu_transquant_bypass_flag && !scale_matrix;
-                const int64_t scale16 = (int64_t)scale << 4;
-                const int hide_sign = pps->sign_data_hiding_flag && sign_hidden;
-                const int persistent_rice = sps->persistent_rice_adaptation_enabled;
-                int16_t *cg_coeffs = coeffs + ((y_cg << 2) << log2_trafo_size) + (x_cg << 2);
-
-                for (m = 0; m < n_end; m++) {
-                    int64_t sign;
-                    int need_rem = 1;
-
-                    n = significant_coeff_flag_idx[m];
-                    trans_coeff_level = 1;
-                    if (m < 8) {
-                        trans_coeff_level += coeff_abs_level_greater1_flag[m];
-                        need_rem = (trans_coeff_level == ((m == first_greater1_coeff_idx) ? 3 : 2));
-                    }
-                    if (need_rem) {
-                        int last_coeff_abs_level_remaining = coeff_abs_level_remaining_decode(lc, c_rice_param);
-
-                        trans_coeff_level += last_coeff_abs_level_remaining;
-                        if (trans_coeff_level > (3 << c_rice_param))
-                            c_rice_param = persistent_rice ? c_rice_param + 1 : FFMIN(c_rice_param + 1, 4);
-                        if (persistent_rice && !rice_init) {
-                            int c_rice_p_init = lc->stat_coeff[sb_type] / 4;
-                            if (last_coeff_abs_level_remaining >= (3 << c_rice_p_init))
-                                lc->stat_coeff[sb_type]++;
-                            else if (2 * last_coeff_abs_level_remaining < (1 << c_rice_p_init))
-                                if (lc->stat_coeff[sb_type] > 0)
-                                    lc->stat_coeff[sb_type]--;
-                            rice_init = 1;
-                        }
-                    }
-                    if (hide_sign) {
-                        sum_abs += trans_coeff_level;
-                        if (m == n_end - 1 && (sum_abs & 1))
-                            trans_coeff_level = -trans_coeff_level;
-                    }
-                    // equiprobable sign: apply it branchless
-                    sign = -(int64_t)(coeff_sign_flag >> 15);
-                    trans_coeff_level = (trans_coeff_level ^ sign) - sign;
-                    coeff_sign_flag <<= 1;
-                    if (fast_dequant) {
-                        trans_coeff_level = (trans_coeff_level * scale16 + add) >> shift;
-                        cg_coeffs[(scan_y_off[n] << log2_trafo_size) + scan_x_off[n]] =
-                            FFMAX(FFMIN(trans_coeff_level, 32767), -32768);
-                    } else if (!lc->cu.cu_transquant_bypass_flag) {
-                        GET_COORD(offset, n);
-                        if (y_c || x_c || log2_trafo_size < 4) {
-                            switch (log2_trafo_size) {
-                                case 3: pos = (y_c << 3) + x_c; break;
-                                case 4: pos = ((y_c >> 1) << 3) + (x_c >> 1); break;
-                                case 5: pos = ((y_c >> 2) << 3) + (x_c >> 2); break;
-                                default: pos = (y_c << 2) + x_c; break;
-                            }
-                            scale_m = scale_matrix[pos];
-                        } else {
-                            scale_m = dc_scale;
-                        }
-                        trans_coeff_level = (trans_coeff_level * (int64_t)scale * (int64_t)scale_m + add) >> shift;
-                        coeffs[y_c * trafo_size + x_c] = FFMAX(FFMIN(trans_coeff_level, 32767), -32768);
-                    } else {
-                        cg_coeffs[(scan_y_off[n] << log2_trafo_size) + scan_x_off[n]] = trans_coeff_level;
-                    }
-                }
-            }
-        }
-    }
-
-    if (lc->cu.cu_transquant_bypass_flag) {
-        if (explicit_rdpcm_flag || (sps->implicit_rdpcm_enabled &&
-                                    (pred_mode_intra == 10 || pred_mode_intra == 26))) {
-            int mode = sps->implicit_rdpcm_enabled ? (pred_mode_intra == 26) : explicit_rdpcm_dir_flag;
-
-            s->hevcdsp.transform_rdpcm(coeffs, log2_trafo_size, mode);
-        }
-    } else {
-        if (transform_skip_flag) {
-            int rot = sps->transform_skip_rotation_enabled &&
-                      log2_trafo_size == 2 &&
-                      lc->cu.pred_mode == MODE_INTRA;
-            if (rot) {
-                for (i = 0; i < 8; i++)
-                    FFSWAP(int16_t, coeffs[i], coeffs[16 - i - 1]);
-            }
-
-            s->hevcdsp.dequant(coeffs, log2_trafo_size);
-
-            if (explicit_rdpcm_flag || (sps->implicit_rdpcm_enabled &&
-                                        lc->cu.pred_mode == MODE_INTRA &&
-                                        (pred_mode_intra == 10 || pred_mode_intra == 26))) {
-                int mode = explicit_rdpcm_flag ? explicit_rdpcm_dir_flag : (pred_mode_intra == 26);
-
-                s->hevcdsp.transform_rdpcm(coeffs, log2_trafo_size, mode);
-            }
-        } else if (lc->cu.pred_mode == MODE_INTRA && c_idx == 0 && log2_trafo_size == 2) {
-            s->hevcdsp.transform_4x4_luma(coeffs);
-        } else {
-            if (max_xy == 0)
-                s->hevcdsp.idct_dc[log2_trafo_size - 2](coeffs);
-            else
-                s->hevcdsp.idct[log2_trafo_size - 2](coeffs, col_limit);
-        }
-    }
-    if (lc->tu.cross_pf) {
-        int16_t *coeffs_y = (int16_t*)lc->edge_emu_buffer;
-
-        for (i = 0; i < (trafo_size * trafo_size); i++) {
-            coeffs[i] = coeffs[i] + ((lc->tu.res_scale_val * coeffs_y[i]) >> 3);
-        }
-    }
-    s->hevcdsp.add_residual[log2_trafo_size-2](dst, coeffs, stride);
+    hevc_hls_residual_coding_default(lc, pps, x0, y0, log2_trafo_size, scan_idx, c_idx);
 }
 
 void ff_hevc_hls_mvd_coding(HEVCLocalContext *lc, int x0, int y0, int log2_cb_size)

@@ -676,21 +676,18 @@ static void deblocking_filter_CTB(const HEVCContext *s, const HEVCLayerContext *
 
 static av_always_inline int mvf_equal(const MvField *a, const MvField *b)
 {
-    return !memcmp(a, b, offsetof(MvField, pred_flag) + sizeof(a->pred_flag));
+    return AV_RN64(a->mv) == AV_RN64(b->mv) &&
+           AV_RN16(a->ref_idx) == AV_RN16(b->ref_idx) &&
+           a->pred_flag == b->pred_flag;
 }
 
 static av_always_inline int mvf_run_equal(const MvField *a, const MvField *b, int m)
 {
-    const size_t tail = offsetof(MvField, pred_flag) + sizeof(a->pred_flag);
-
-    switch (m) {
-    case 15: return !memcmp(a, b, 15 * sizeof(*a) + tail);
-    case 12: return !memcmp(a, b, 12 * sizeof(*a) + tail);
-    case  7: return !memcmp(a, b,  7 * sizeof(*a) + tail);
-    case  4: return !memcmp(a, b,  4 * sizeof(*a) + tail);
-    case  3: return !memcmp(a, b,  3 * sizeof(*a) + tail);
-    default: return !memcmp(a, b, tail);
+    for (int k = 0; k <= m; k++) {
+        if (!mvf_equal(&a[k], &b[k]))
+            return 0;
     }
+    return 1;
 }
 
 static int boundary_strength(const HEVCContext *s, const MvField *curr, const MvField *neigh,
@@ -870,7 +867,16 @@ void ff_hevc_deblocking_boundary_strengths(HEVCLocalContext *lc, const HEVCLayer
                 uint8_t *bs_h = &l->horizontal_bs[(x0 + (y0 + j) * l->bs_width) >> 2];
 
                 if (mvf_run_equal(top, curr, n - 1)) {
-                    memset(bs_h, 0, n);
+                    if (n == 4) {
+                        AV_WN32(bs_h, 0);
+                    } else if (n == 8) {
+                        AV_WN64(bs_h, 0);
+                    } else if (n == 16) {
+                        AV_WN64(bs_h,     0);
+                        AV_WN64(bs_h + 8, 0);
+                    } else {
+                        memset(bs_h, 0, n);
+                    }
                 } else {
                     for (i = 0; i < n; i++)
                         bs_h[i] = mvf_equal(&curr[i], &top[i]) ? 0 : boundary_strength(s, &curr[i], &top[i], rpl);
