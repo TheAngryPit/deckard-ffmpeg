@@ -161,6 +161,26 @@ endstruc
 %endif
 %endmacro
 
+; Non-commutative maxps/minps: x86inc.asm marks maxps/minps commutative and
+; swaps src1/src2 on AVX/AVX2 when src2 is m8..m15 to save 1 VEX byte, breaking
+; NaN sanitization (vmaxps(0, NaN) == NaN -> vcvttps2dq == 0x80000000 -> SIGSEGV!).
+; Use raw vmaxps/vminps on AVX/AVX2 so %3 (zero / bound) always remains src2.
+%macro MAXPS_NANSAFE 3
+%if cpuflag(avx)
+    vmaxps %1, %2, %3
+%else
+    maxps  %1, %2, %3
+%endif
+%endmacro
+
+%macro MINPS_NANSAFE 3
+%if cpuflag(avx)
+    vminps %1, %2, %3
+%else
+    minps  %1, %2, %3
+%endif
+%endmacro
+
 ; 1 - dst
 ; 2 - index
 ; 3 - min
@@ -171,13 +191,13 @@ endstruc
     subps m5, m%1, %3 ; v - min
     mulps m5, m5, %4  ; v * scale
     ; clamp
-    maxps m5, m5, m15 ; max zero, Max first, NAN set to zero
-    minps m5, m5, m13 ; min lut max
+    MAXPS_NANSAFE m5, m5, m15 ; max zero, Max first, NAN set to zero
+    MINPS_NANSAFE m5, m5, m13 ; min lut max
 
     FLOORPS m3, m5    ; prev index
     subps m5, m5, m3  ; d
     addps m4, m3, m14 ; p+1 = n index
-    minps m4, m4, m13 ; clamp n idex
+    MINPS_NANSAFE m4, m4, m13 ; clamp n idex
 
     mov tmpq, [prelutq + Lut3DPreLut.lut + %2*8]
     cvttps2dq m6, m3
@@ -195,8 +215,8 @@ endstruc
 ; assumes lut max m13, zero m15
 %macro APPLY_SCALE 2
    mulps m%1, m%1, %2
-   maxps m%1, m%1, m15 ; Max first, NAN set to zero
-   minps m%1, m%1, m13
+   MAXPS_NANSAFE m%1, m%1, m15 ; Max first, NAN set to zero
+   MINPS_NANSAFE m%1, m%1, m13
 %endmacro
 
 %macro BLEND 4
@@ -355,13 +375,13 @@ endstruc
 
     ; setup next index
     addps next_r, prev_r, m14 ; +1
-    minps next_r, next_r, m13 ; clamp lutmax
+    MINPS_NANSAFE next_r, next_r, m13 ; clamp lutmax
 
     addps next_g, prev_g, m14 ; +1
-    minps next_g, next_g, m13 ; clamp lutmax
+    MINPS_NANSAFE next_g, next_g, m13 ; clamp lutmax
 
     addps next_b, prev_b, m14 ; +1
-    minps next_b, next_b, m13 ; clamp lutmax
+    MINPS_NANSAFE next_b, next_b, m13 ; clamp lutmax
 
     ; convert indices to 32-bit integers before scaling (exact for any lutsize, avoiding float32 precision loss >= 178)
     cvttps2dq prev_r, prev_r
@@ -516,8 +536,8 @@ endstruc
 
 %macro STORE16 2
     mulps m%2, m%2, m5  ; [pd_65535f]
-    minps m%2, m%2, m5  ; [pd_65535f]
-    maxps m%2, m%2, m15 ; zero
+    MAXPS_NANSAFE m%2, m%2, m15 ; zero (NaN -> 0)
+    MINPS_NANSAFE m%2, m%2, m5  ; [pd_65535f]
     cvttps2dq m%2, m%2
     %if mmsize > 16
         vextractf128 xm4, m%2, 1

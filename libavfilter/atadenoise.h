@@ -37,6 +37,8 @@ typedef struct ATADenoiseDSPContext {
                           int thra, int thrb, const float *weight);
 } ATADenoiseDSPContext;
 
+void ff_atadenoise_init_dsp(ATADenoiseDSPContext *dsp, int depth, int algorithm, const float *sigma);
 void ff_atadenoise_init_x86(ATADenoiseDSPContext *dsp, int depth, int algorithm, const float *sigma);
+void ff_atadenoise_init_aarch64(ATADenoiseDSPContext *dsp, int depth, int algorithm, const float *sigma);
 
 #endif /* AVFILTER_ATADENOISE_H */

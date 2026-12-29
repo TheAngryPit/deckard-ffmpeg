@@ -33,6 +33,7 @@ typedef struct AudioFIRDSPContext {
                       ptrdiff_t len);
 } AudioFIRDSPContext;
 
+void ff_afir_init_aarch64(AudioFIRDSPContext *s);
 void ff_afir_init_riscv(AudioFIRDSPContext *s);
 void ff_afir_init_x86(AudioFIRDSPContext *s);
 
@@ -75,7 +76,9 @@ av_unused static void ff_afir_init(AudioFIRDSPContext *dsp)
     dsp->fcmul_add = fcmul_add_c;
     dsp->dcmul_add = dcmul_add_c;
 
-#if ARCH_RISCV
+#if ARCH_AARCH64
+    ff_afir_init_aarch64(dsp);
+#elif ARCH_RISCV
     ff_afir_init_riscv(dsp);
 #elif ARCH_X86 && HAVE_X86ASM
     ff_afir_init_x86(dsp);

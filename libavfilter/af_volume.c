@@ -167,7 +167,7 @@ static inline void scale_samples_u8(uint8_t *dst, const uint8_t *src,
 {
     int i;
     for (i = 0; i < nb_samples; i++)
-        dst[i] = av_clip_uint8(((((int64_t)src[i] - 128) * volume + 128) >> 8) + 128);
+        dst[i] = av_clip_uint8(av_clipl_int32(((((int64_t)src[i] - 128) * volume + 128) >> 8) + 128));
 }
 
 static inline void scale_samples_u8_small(uint8_t *dst, const uint8_t *src,
@@ -185,7 +185,7 @@ static inline void scale_samples_s16(uint8_t *dst, const uint8_t *src,
     int16_t *smp_dst       = (int16_t *)dst;
     const int16_t *smp_src = (const int16_t *)src;
     for (i = 0; i < nb_samples; i++)
-        smp_dst[i] = av_clip_int16(((int64_t)smp_src[i] * volume + 128) >> 8);
+        smp_dst[i] = av_clip_int16(av_clipl_int32(((int64_t)smp_src[i] * volume + 128) >> 8));
 }
 
 static inline void scale_samples_s16_small(uint8_t *dst, const uint8_t *src,
@@ -208,19 +208,19 @@ static inline void scale_samples_s32(uint8_t *dst, const uint8_t *src,
         smp_dst[i] = av_clipl_int32((((int64_t)smp_src[i] * volume + 128) >> 8));
 }
 
-static av_cold void volume_init(VolumeContext *vol)
+void ff_volume_init(VolumeContext *vol)
 {
     vol->samples_align = 1;
 
     switch (av_get_packed_sample_fmt(vol->sample_fmt)) {
     case AV_SAMPLE_FMT_U8:
-        if (vol->volume_i < 0x1000000)
+        if ((unsigned)vol->volume_i < 0x1000000)
             vol->scale_samples = scale_samples_u8_small;
         else
             vol->scale_samples = scale_samples_u8;
         break;
     case AV_SAMPLE_FMT_S16:
-        if (vol->volume_i < 0x10000)
+        if ((unsigned)vol->volume_i < 0x10000)
             vol->scale_samples = scale_samples_s16_small;
         else
             vol->scale_samples = scale_samples_s16;
@@ -238,6 +238,8 @@ static av_cold void volume_init(VolumeContext *vol)
 
 #if ARCH_X86 && HAVE_X86ASM
     ff_volume_init_x86(vol);
+#elif ARCH_AARCH64
+    ff_volume_init_aarch64(vol);
 #endif
 }
 
@@ -269,7 +271,7 @@ static int set_volume(AVFilterContext *ctx)
     av_log(ctx, AV_LOG_VERBOSE, "volume:%f volume_dB:%f\n",
            vol->volume, 20.0*log10(vol->volume));
 
-    volume_init(vol);
+    ff_volume_init(vol);
     return 0;
 }
 
@@ -364,7 +366,7 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *buf)
                 vol->volume = FFMIN(vol->volume, 1.0 / p);
             vol->volume_i = (int)(vol->volume * 256 + 0.5);
 
-            volume_init(vol);
+            ff_volume_init(vol);
         }
         av_frame_remove_side_data(buf, AV_FRAME_DATA_REPLAYGAIN);
     }

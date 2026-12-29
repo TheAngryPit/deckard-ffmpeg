@@ -47,10 +47,14 @@ cglobal gradfun_filter_line, 6, 6, 8
     psubw      m2, m6
     pminsw     m2, m7
     pmullw     m2, m2
-    psllw      m1, 2
+    mova       m3, m1
     paddw      m0, m4
+    pmullw     m3, m2
     pmulhw     m1, m2
-    paddw      m0, m1
+    psrlw      m3, 14
+    psllw      m1, 2
+    por        m1, m3
+    paddsw     m0, m1
     psraw      m0, 7
     packuswb   m0, m0
     movh  [r1+r0], m0

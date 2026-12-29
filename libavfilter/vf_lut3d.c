@@ -330,14 +330,14 @@ static int interp_##nbits##_##name##_p##depth(AVFilterContext *ctx, void *arg, i
     const int direct = out == in;                                                                      \
     const int slice_start = ff_slice_pos(in->height, jobnr, nb_jobs);                                  \
     const int slice_end   = ff_slice_pos(in->height, jobnr + 1, nb_jobs);                              \
-    uint8_t *grow = out->data[0] + slice_start * out->linesize[0];                                     \
-    uint8_t *brow = out->data[1] + slice_start * out->linesize[1];                                     \
-    uint8_t *rrow = out->data[2] + slice_start * out->linesize[2];                                     \
-    uint8_t *arow = out->data[3] + slice_start * out->linesize[3];                                     \
-    const uint8_t *srcgrow = in->data[0] + slice_start * in->linesize[0];                              \
-    const uint8_t *srcbrow = in->data[1] + slice_start * in->linesize[1];                              \
-    const uint8_t *srcrrow = in->data[2] + slice_start * in->linesize[2];                              \
-    const uint8_t *srcarow = in->data[3] + slice_start * in->linesize[3];                              \
+    uint8_t *grow = out->data[0] + (ptrdiff_t)slice_start * out->linesize[0];                          \
+    uint8_t *brow = out->data[1] + (ptrdiff_t)slice_start * out->linesize[1];                          \
+    uint8_t *rrow = out->data[2] + (ptrdiff_t)slice_start * out->linesize[2];                          \
+    uint8_t *arow = out->data[3] ? out->data[3] + (ptrdiff_t)slice_start * out->linesize[3] : NULL;    \
+    const uint8_t *srcgrow = in->data[0] + (ptrdiff_t)slice_start * in->linesize[0];                   \
+    const uint8_t *srcbrow = in->data[1] + (ptrdiff_t)slice_start * in->linesize[1];                   \
+    const uint8_t *srcrrow = in->data[2] + (ptrdiff_t)slice_start * in->linesize[2];                   \
+    const uint8_t *srcarow = in->data[3] ? in->data[3] + (ptrdiff_t)slice_start * in->linesize[3] : NULL; \
     const float lut_max = lut3d->lutsize - 1;                                                          \
     const float scale_f = 1.0f / ((1<<depth) - 1);                                                     \
     const float scale_r = lut3d->scale.r * lut_max;                                                    \
@@ -371,11 +371,11 @@ static int interp_##nbits##_##name##_p##depth(AVFilterContext *ctx, void *arg, i
         grow += out->linesize[0];                                                                      \
         brow += out->linesize[1];                                                                      \
         rrow += out->linesize[2];                                                                      \
-        arow += out->linesize[3];                                                                      \
+        if (arow) arow += out->linesize[3];                                                            \
         srcgrow += in->linesize[0];                                                                    \
         srcbrow += in->linesize[1];                                                                    \
         srcrrow += in->linesize[2];                                                                    \
-        srcarow += in->linesize[3];                                                                    \
+        if (srcarow) srcarow += in->linesize[3];                                                       \
     }                                                                                                  \
     return 0;                                                                                          \
 }
@@ -428,14 +428,14 @@ static int interp_##name##_pf##depth(AVFilterContext *ctx, void *arg, int jobnr,
     const int direct = out == in;                                                                      \
     const int slice_start = ff_slice_pos(in->height, jobnr, nb_jobs);                                  \
     const int slice_end   = ff_slice_pos(in->height, jobnr + 1, nb_jobs);                              \
-    uint8_t *grow = out->data[0] + slice_start * out->linesize[0];                                     \
-    uint8_t *brow = out->data[1] + slice_start * out->linesize[1];                                     \
-    uint8_t *rrow = out->data[2] + slice_start * out->linesize[2];                                     \
-    uint8_t *arow = out->data[3] + slice_start * out->linesize[3];                                     \
-    const uint8_t *srcgrow = in->data[0] + slice_start * in->linesize[0];                              \
-    const uint8_t *srcbrow = in->data[1] + slice_start * in->linesize[1];                              \
-    const uint8_t *srcrrow = in->data[2] + slice_start * in->linesize[2];                              \
-    const uint8_t *srcarow = in->data[3] + slice_start * in->linesize[3];                              \
+    uint8_t *grow = out->data[0] + (ptrdiff_t)slice_start * out->linesize[0];                          \
+    uint8_t *brow = out->data[1] + (ptrdiff_t)slice_start * out->linesize[1];                          \
+    uint8_t *rrow = out->data[2] + (ptrdiff_t)slice_start * out->linesize[2];                          \
+    uint8_t *arow = out->data[3] ? out->data[3] + (ptrdiff_t)slice_start * out->linesize[3] : NULL;    \
+    const uint8_t *srcgrow = in->data[0] + (ptrdiff_t)slice_start * in->linesize[0];                   \
+    const uint8_t *srcbrow = in->data[1] + (ptrdiff_t)slice_start * in->linesize[1];                   \
+    const uint8_t *srcrrow = in->data[2] + (ptrdiff_t)slice_start * in->linesize[2];                   \
+    const uint8_t *srcarow = in->data[3] ? in->data[3] + (ptrdiff_t)slice_start * in->linesize[3] : NULL; \
     const float lut_max = lut3d->lutsize - 1;                                                          \
     const float scale_r = lut3d->scale.r * lut_max;                                                    \
     const float scale_g = lut3d->scale.g * lut_max;                                                    \
@@ -468,11 +468,11 @@ static int interp_##name##_pf##depth(AVFilterContext *ctx, void *arg, int jobnr,
         grow += out->linesize[0];                                                                      \
         brow += out->linesize[1];                                                                      \
         rrow += out->linesize[2];                                                                      \
-        arow += out->linesize[3];                                                                      \
+        if (arow) arow += out->linesize[3];                                                            \
         srcgrow += in->linesize[0];                                                                    \
         srcbrow += in->linesize[1];                                                                    \
         srcrrow += in->linesize[2];                                                                    \
-        srcarow += in->linesize[3];                                                                    \
+        if (srcarow) srcarow += in->linesize[3];                                                       \
     }                                                                                                  \
     return 0;                                                                                          \
 }
@@ -1114,18 +1114,14 @@ static const enum AVPixelFormat pix_fmts[] = {
 
 #if CONFIG_LUT3D_FILTER || CONFIG_HALDCLUT_FILTER
 
-static int config_input(AVFilterLink *inlink)
+void ff_lut3d_init_interp(LUT3DContext *lut3d, const AVPixFmtDescriptor *desc)
 {
     int depth, is16bit, isfloat, planar;
-    LUT3DContext *lut3d = inlink->dst->priv;
-    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(inlink->format);
 
     depth = desc->comp[0].depth;
     is16bit = desc->comp[0].depth > 8;
     planar = desc->flags & AV_PIX_FMT_FLAG_PLANAR;
     isfloat = desc->flags & AV_PIX_FMT_FLAG_FLOAT;
-    ff_fill_rgba_map(lut3d->rgba_map, inlink->format);
-    lut3d->step = av_get_padded_bits_per_pixel(desc) >> (3 + is16bit);
 
 #define SET_FUNC(name) do {                                     \
     if (planar && !isfloat) {                                   \
@@ -1152,9 +1148,25 @@ static int config_input(AVFilterLink *inlink)
         av_assert0(0);
     }
 
+#undef SET_FUNC
+
 #if ARCH_X86 && HAVE_X86ASM
     ff_lut3d_init_x86(lut3d, desc);
+#elif ARCH_AARCH64
+    ff_lut3d_init_aarch64(lut3d, desc);
 #endif
+}
+
+static int config_input(AVFilterLink *inlink)
+{
+    int is16bit;
+    LUT3DContext *lut3d = inlink->dst->priv;
+    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(inlink->format);
+
+    is16bit = desc->comp[0].depth > 8;
+    ff_fill_rgba_map(lut3d->rgba_map, inlink->format);
+    lut3d->step = av_get_padded_bits_per_pixel(desc) >> (3 + is16bit);
+    ff_lut3d_init_interp(lut3d, desc);
 
     return 0;
 }

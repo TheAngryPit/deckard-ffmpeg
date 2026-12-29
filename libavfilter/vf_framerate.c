@@ -264,6 +264,8 @@ void ff_framerate_init(FrameRateContext *s)
     }
 #if ARCH_X86 && HAVE_X86ASM
     ff_framerate_init_x86(s);
+#elif ARCH_AARCH64
+    ff_framerate_init_aarch64(s);
 #endif
 }
 

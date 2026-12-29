@@ -38,11 +38,16 @@ SECTION .text
 
 INIT_XMM sse2
 cglobal scale_samples_s16, 4,4,4, dst, src, len, volume
+    test      lend, lend
+    jle .end
+    movsxdifnidn lenq, lend
+    shl       lenq, 1
+    sub       lenq, mmsize
+    jl .end
     movd        m0, volumem
     pshuflw     m0, m0, 0
     punpcklwd   m0, [pw_1]
     mova        m1, [pw_128]
-    lea       lenq, [lend*2-mmsize]
 .loop:
     ; dst[i] = av_clip_int16((src[i] * volume + 128) >> 8);
     mova        m2, [srcq+lenq]
@@ -56,6 +61,7 @@ cglobal scale_samples_s16, 4,4,4, dst, src, len, volume
     mova  [dstq+lenq], m3
     sub       lenq, mmsize
     jge .loop
+.end:
     RET
 
 ;------------------------------------------------------------------------------
@@ -65,6 +71,12 @@ cglobal scale_samples_s16, 4,4,4, dst, src, len, volume
 
 %macro SCALE_SAMPLES_S32 0
 cglobal scale_samples_s32, 4,4,4, dst, src, len, volume
+    test          lend, lend
+    jle .end
+    movsxdifnidn  lenq, lend
+    shl           lenq, 2
+    sub           lenq, mmsize
+    jl .end
 %if ARCH_X86_32 && cpuflag(avx)
     vbroadcastss   xmm2, volumem
 %else
@@ -74,7 +86,6 @@ cglobal scale_samples_s32, 4,4,4, dst, src, len, volume
     CVTDQ2PD         m2, xmm2
     mulpd            m2, m2, [pd_1_256]
     mova             m3, [pd_int32_max]
-    lea            lenq, [lend*4-mmsize]
 .loop:
     CVTDQ2PD         m0, [srcq+lenq         ]
     CVTDQ2PD         m1, [srcq+lenq+mmsize/2]
@@ -93,6 +104,7 @@ cglobal scale_samples_s32, 4,4,4, dst, src, len, volume
 %endif
     sub            lenq, mmsize
     jge .loop
+.end:
     RET
 %endmacro
 
@@ -111,11 +123,16 @@ SCALE_SAMPLES_S32
 
 INIT_XMM ssse3, atom
 cglobal scale_samples_s32, 4,4,8, dst, src, len, volume
+    test      lend, lend
+    jle .end
+    movsxdifnidn lenq, lend
+    shl       lenq, 2
+    sub       lenq, mmsize
+    jl .end
     movd        m4, volumem
     pshufd      m4, m4, 0
     mova        m5, [pq_128]
     pxor        m6, m6
-    lea       lenq, [lend*4-mmsize]
 .loop:
     ; src[i] = av_clipl_int32((src[i] * volume + 128) >> 8);
     mova        m7, [srcq+lenq]
@@ -137,4 +154,5 @@ cglobal scale_samples_s32, 4,4,8, dst, src, len, volume
     mova  [dstq+lenq], m0
     sub       lenq, mmsize
     jge .loop
+.end:
     RET

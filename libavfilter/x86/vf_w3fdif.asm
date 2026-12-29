@@ -41,10 +41,9 @@ cglobal w3fdif_scale, 3, 3, 2, 0, out_pixel, work_pixel, linesize
 RET
 
 cglobal w3fdif_simple_low, 4, 5, 6, 0, work_line, in_lines_cur0, coef, linesize, offset
-    movd                  m1, [coefq]
+    movd                  m0, [coefq]
     DEFINE_ARGS    work_line, in_lines_cur0, in_lines_cur1, linesize, offset
-    SPLATW                m0, m1, 0
-    SPLATW                m1, m1, 1
+    SPLATD                m0
     pxor                  m4, m4
     mov              offsetq, 0
     mov       in_lines_cur1q, [in_lines_cur0q + gprsize]
@@ -57,7 +56,7 @@ cglobal w3fdif_simple_low, 4, 5, 6, 0, work_line, in_lines_cur0, coef, linesize,
     punpcklbw                              m3, m4
     SBUTTERFLY                             wd, 2, 3, 5
     pmaddwd                                m2, m0
-    pmaddwd                                m3, m1
+    pmaddwd                                m3, m0
     mova               [work_lineq+offsetq*4], m2
     mova        [work_lineq+offsetq*4+mmsize], m3
     add                               offsetq, mmsize/2
@@ -106,7 +105,7 @@ cglobal w3fdif_simple_high, 5, 9, 8, 0, work_line, in_lines_cur0, in_lines_adj0,
 %else
 cglobal w3fdif_simple_high, 4, 7, 8, 0, work_line, in_lines_cur0, in_lines_adj0, coef, linesize
 %endif
-    movq                  m2, [coefq]
+    movd                  m0, [coefq]
 %if ARCH_X86_64
     DEFINE_ARGS    work_line, in_lines_cur0, in_lines_adj0, in_lines_cur1, linesize, offset, in_lines_cur2, in_lines_adj1, in_lines_adj2
     xor              offsetq, offsetq
@@ -115,8 +114,10 @@ cglobal w3fdif_simple_high, 4, 7, 8, 0, work_line, in_lines_cur0, in_lines_adj0,
     %define linesized r4mp
 %endif
 
-    pshufd                m0, m2, q0000
-    SPLATW                m2, m2, 2
+    movzx     in_lines_cur2d, word [in_lines_cur1q+4]
+    movd                  m2, in_lines_cur2d
+    SPLATD                m0
+    SPLATW                m2, m2
     pxor                  m7, m7
     mov       in_lines_cur2q, [in_lines_cur0q+gprsize*2]
     mov       in_lines_cur1q, [in_lines_cur0q+gprsize]
@@ -185,8 +186,9 @@ RET
 
 cglobal w3fdif_complex_high, 5, 13, 10, 0, work_line, in_lines_cur0, in_lines_adj0, coef, linesize
     movq                  m0, [coefq+0]
-    movd                  m4, [coefq+8]
     DEFINE_ARGS    work_line, in_lines_cur0, in_lines_adj0, in_lines_cur1, linesize, offset, in_lines_cur2, in_lines_cur3, in_lines_cur4, in_lines_adj1, in_lines_adj2, in_lines_adj3, in_lines_adj4
+    movzx            offsetd, word [in_lines_cur1q+8]
+    movd                  m4, offsetd
     pshufd                m1, m0, q1111
     SPLATD                m0
     SPLATW                m4, m4

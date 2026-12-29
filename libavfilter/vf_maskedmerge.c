@@ -150,16 +150,16 @@ static void maskedmerge##n(const uint8_t *bbsrc, const uint8_t *oosrc, \
     const type *msrc = (const type *)mmsrc;                            \
     type *dst = (type *)ddst;                                          \
                                                                        \
-    dlinesize /= sizeof(type);                                         \
-    blinesize /= sizeof(type);                                         \
-    olinesize /= sizeof(type);                                         \
-    mlinesize /= sizeof(type);                                         \
+    dlinesize /= (ptrdiff_t)sizeof(type);                              \
+    blinesize /= (ptrdiff_t)sizeof(type);                              \
+    olinesize /= (ptrdiff_t)sizeof(type);                              \
+    mlinesize /= (ptrdiff_t)sizeof(type);                              \
                                                                        \
     for (int y = 0; y < h; y++) {                                      \
         for (int x = 0; x < w; x++) {                                  \
             const type invm = max - msrc[x];                           \
-            const ctype r = ((ctype)(bsrc[x] * invm) +                 \
-                             (ctype)(msrc[x] * osrc[x] + half))  div;  \
+            const ctype r = ((ctype)bsrc[x] * invm +                   \
+                             (ctype)msrc[x] * osrc[x] + half)  div;    \
             dst[x] = r;                                                \
         }                                                              \
                                                                        \
@@ -173,6 +173,22 @@ static void maskedmerge##n(const uint8_t *bbsrc, const uint8_t *oosrc, \
 MASKEDMERGE(8,  uint8_t,  uint16_t,   127, 255,  / 255)
 MASKEDMERGE(16, uint16_t, uint32_t, hhalf, mmax, / mmax)
 MASKEDMERGE(32, float,    float,      0.f, 1.f,  + 0.f)
+
+void ff_maskedmerge_init(MaskedMergeContext *s)
+{
+    if (s->depth == 8)
+        s->maskedmerge = maskedmerge8;
+    else if (s->depth <= 16)
+        s->maskedmerge = maskedmerge16;
+    else
+        s->maskedmerge = maskedmerge32;
+
+#if ARCH_X86 && HAVE_X86ASM
+    ff_maskedmerge_init_x86(s);
+#elif ARCH_AARCH64
+    ff_maskedmerge_init_aarch64(s);
+#endif
+}
 
 static int config_input(AVFilterLink *inlink)
 {
@@ -194,16 +210,7 @@ static int config_input(AVFilterLink *inlink)
     s->max  = (1 << s->depth) - 1;
     s->half = s->max / 2;
 
-    if (s->depth == 8)
-        s->maskedmerge = maskedmerge8;
-    else if (s->depth <= 16)
-        s->maskedmerge = maskedmerge16;
-    else
-        s->maskedmerge = maskedmerge32;
-
-#if ARCH_X86 && HAVE_X86ASM
-    ff_maskedmerge_init_x86(s);
-#endif
+    ff_maskedmerge_init(s);
 
     return 0;
 }

@@ -27,13 +27,50 @@ SECTION .text
 ; void ff_fcmul_add(float *sum, const float *t, const float *c, int len)
 ;------------------------------------------------------------------------------
 
+%macro FCMUL_ADD_TAIL 0
+.tail:
+    test      remq, remq
+    jz .last
+    add         tq, remq
+    add         cq, remq
+    add       sumq, remq
+    neg       remq
+.scalar:
+    movq       xm0, [tq + remq]
+    movq       xm1, [cq + remq]
+    movsldup   xm2, xm0
+    movshdup   xm0, xm0
+    mulps      xm2, xm2, xm1
+    shufps     xm1, xm1, xm1, 0xb1
+    mulps      xm0, xm0, xm1
+    addsubps   xm2, xm2, xm0
+    movq       xm0, [sumq + remq]
+    addps      xm2, xm2, xm0
+    movq [sumq + remq], xm2
+    add       remq, 8
+    jl .scalar
+.last:
+    movss      xm0, [tq]
+    mulss      xm0, [cq]
+    addss      xm0, [sumq]
+    movss   [sumq], xm0
+.ret:
+    RET
+%endmacro
+
 %macro FCMUL_ADD 0
-cglobal fcmul_add, 4,4,6, sum, t, c, len
-    shl       lend, 3
+cglobal fcmul_add, 4,5,6, sum, t, c, len, rem
+    test      lenq, lenq
+    js .ret
+    shl       lenq, 3
+    mov       remq, lenq
+    and       lenq, ~(mmsize*2 - 1)
+    and       remq,  (mmsize*2 - 1)
     add         tq, lenq
     add         cq, lenq
     add       sumq, lenq
     neg       lenq
+    jge .tail
 ALIGN 16
 .loop:
     movsldup  m0, [tq + lenq]
@@ -56,11 +93,7 @@ ALIGN 16
     movaps    [sumq + lenq+mmsize], m3
     add       lenq, mmsize*2
     jl .loop
-    movss xm0, [tq + lenq]
-    mulss xm0, [cq + lenq]
-    addss xm0, [sumq + lenq]
-    movss [sumq + lenq], xm0
-    RET
+    FCMUL_ADD_TAIL
 %endmacro
 
 INIT_XMM sse3
@@ -70,12 +103,18 @@ FCMUL_ADD
 
 %if HAVE_FMA3_EXTERNAL
 INIT_YMM fma3
-cglobal fcmul_add, 4,4,4, sum, t, c, len
-    shl       lend, 3
+cglobal fcmul_add, 4,5,4, sum, t, c, len, rem
+    test      lenq, lenq
+    js .ret
+    shl       lenq, 3
+    mov       remq, lenq
+    and       lenq, ~(mmsize - 1)
+    and       remq,  (mmsize - 1)
     add         tq, lenq
     add         cq, lenq
     add       sumq, lenq
     neg       lenq
+    jge .tail
 .loop:
     movaps    m0, [tq + lenq]
     movaps    m1, [cq + lenq]
@@ -88,9 +127,5 @@ cglobal fcmul_add, 4,4,4, sum, t, c, len
     movaps    [sumq + lenq], m0
     add       lenq, mmsize
     jl .loop
-    movss xm0, [tq + lenq]
-    mulss xm0, [cq + lenq]
-    addss xm0, [sumq + lenq]
-    movss [sumq + lenq], xm0
-    RET
+    FCMUL_ADD_TAIL
 %endif

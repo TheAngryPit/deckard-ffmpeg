@@ -39,12 +39,16 @@ static void gradfun_filter_line_ssse3(uint8_t *dst, const uint8_t *src, const ui
                                       const uint16_t *dithers)
 {
     intptr_t x;
+    if (width <= 0)
+        return;
     if (width & 7) {
         // could be 10% faster if I somehow eliminated this
         x = width & ~7;
         ff_gradfun_filter_line_c(dst + x, src + x, dc + x / 2,
                                  width - x, thresh, dithers);
         width = x;
+        if (!width)
+            return;
     }
     x = -width;
     ff_gradfun_filter_line_ssse3(x, dst + width, src + width, dc + width / 2,
@@ -54,7 +58,18 @@ static void gradfun_filter_line_ssse3(uint8_t *dst, const uint8_t *src, const ui
 static void gradfun_blur_line_sse2(uint16_t *dc, uint16_t *buf, const uint16_t *buf1,
                                    const uint8_t *src, int src_linesize, int width)
 {
-    intptr_t x = -2 * width;
+    intptr_t x;
+    if (width <= 0)
+        return;
+    if (width & 7) {
+        x = width & ~7;
+        ff_gradfun_blur_line_c(dc + x, buf + x, buf1 + x,
+                               src + 2 * x, src_linesize, width - x);
+        width = x;
+        if (!width)
+            return;
+    }
+    x = -2 * width;
     if (((intptr_t) src | src_linesize) & 15)
         ff_gradfun_blur_line_movdqu_sse2(x, buf + width, buf1 + width,
                                          dc + width, src + width * 2,

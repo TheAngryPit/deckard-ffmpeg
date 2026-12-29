@@ -4,6 +4,7 @@ FATE_CHECKASM = fate-checkasm-aacencdsp                                 \
                 fate-checkasm-ac3dsp                                    \
                 fate-checkasm-aes                                       \
                 fate-checkasm-af_afir                                   \
+                fate-checkasm-af_volume                                 \
                 fate-checkasm-alacdsp                                   \
                 fate-checkasm-alacencdsp                                \
                 fate-checkasm-apv_dsp                                   \
@@ -89,16 +90,23 @@ FATE_CHECKASM = fate-checkasm-aacencdsp                                 \
                 fate-checkasm-v210dec                                   \
                 fate-checkasm-v210enc                                   \
                 fate-checkasm-vc1dsp                                    \
+                fate-checkasm-vf_atadenoise                             \
                 fate-checkasm-vf_blackdetect                            \
                 fate-checkasm-vf_blend                                  \
                 fate-checkasm-vf_bwdif                                  \
                 fate-checkasm-vf_colordetect                            \
                 fate-checkasm-vf_colorspace                             \
                 fate-checkasm-vf_eq                                     \
+                fate-checkasm-vf_framerate                              \
                 fate-checkasm-vf_fspp                                   \
                 fate-checkasm-vf_gblur                                  \
+                fate-checkasm-vf_gradfun                                \
                 fate-checkasm-vf_hflip                                  \
                 fate-checkasm-vf_idet                                   \
+                fate-checkasm-vf_limiter                                \
+                fate-checkasm-vf_lut3d                                  \
+                fate-checkasm-vf_maskedclamp                            \
+                fate-checkasm-vf_maskedmerge                            \
                 fate-checkasm-vf_nlmeans                                \
                 fate-checkasm-vf_overlay                                \
                 fate-checkasm-vf_pp7                                    \
@@ -107,6 +115,7 @@ FATE_CHECKASM = fate-checkasm-aacencdsp                                 \
                 fate-checkasm-vf_threshold                              \
                 fate-checkasm-vf_tonemap                                \
                 fate-checkasm-vf_transpose                              \
+                fate-checkasm-vf_w3fdif                                 \
                 fate-checkasm-vf_yadif                                  \
                 fate-checkasm-vf_sobel                                  \
                 fate-checkasm-videodsp                                  \

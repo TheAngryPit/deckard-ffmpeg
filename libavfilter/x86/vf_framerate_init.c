@@ -33,7 +33,7 @@ void ff_framerate_init_x86(FrameRateContext *s)
             s->blend = ff_blend_frames_avx2;
         else if (EXTERNAL_SSSE3(cpu_flags))
             s->blend = ff_blend_frames_ssse3;
-    } else {
+    } else if (s->bitdepth <= 15) {
         if (EXTERNAL_AVX2_FAST(cpu_flags))
             s->blend = ff_blend_frames16_avx2;
         else if (EXTERNAL_SSE4(cpu_flags))

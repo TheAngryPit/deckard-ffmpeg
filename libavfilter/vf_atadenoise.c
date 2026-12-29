@@ -381,6 +381,26 @@ static int filter_slice(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs)
     return 0;
 }
 
+void ff_atadenoise_init_dsp(ATADenoiseDSPContext *dsp, int depth, int algorithm, const float *sigma)
+{
+    for (int p = 0; p < 4; p++) {
+        if (depth == 8 && sigma[p] == INT16_MAX)
+            dsp->filter_row[p] = algorithm == PARALLEL ? filter_row8 : filter_row8_serial;
+        else if (sigma[p] == INT16_MAX)
+            dsp->filter_row[p] = algorithm == PARALLEL ? filter_row16 : filter_row16_serial;
+        else if (depth == 8 && sigma[p] < INT16_MAX)
+            dsp->filter_row[p] = algorithm == PARALLEL ? fweight_row8 : fweight_row8_serial;
+        else if (sigma[p] < INT16_MAX)
+            dsp->filter_row[p] = algorithm == PARALLEL ? fweight_row16 : fweight_row16_serial;
+    }
+
+#if ARCH_X86 && HAVE_X86ASM
+    ff_atadenoise_init_x86(dsp, depth, algorithm, sigma);
+#elif ARCH_AARCH64
+    ff_atadenoise_init_aarch64(dsp, depth, algorithm, sigma);
+#endif
+}
+
 static int config_input(AVFilterLink *inlink)
 {
     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(inlink->format);
@@ -402,17 +422,6 @@ static int config_input(AVFilterLink *inlink)
         return ret;
 
     for (int p = 0; p < s->nb_planes; p++) {
-        if (depth == 8 && s->sigma[p] == INT16_MAX)
-            s->dsp.filter_row[p] = s->algorithm == PARALLEL ? filter_row8 : filter_row8_serial;
-        else if (s->sigma[p] == INT16_MAX)
-            s->dsp.filter_row[p] = s->algorithm == PARALLEL ? filter_row16 : filter_row16_serial;
-        else if (depth == 8 && s->sigma[p] < INT16_MAX)
-            s->dsp.filter_row[p] = s->algorithm == PARALLEL ? fweight_row8 : fweight_row8_serial;
-        else if (s->sigma[p] < INT16_MAX)
-            s->dsp.filter_row[p] = s->algorithm == PARALLEL ? fweight_row16 : fweight_row16_serial;
-    }
-
-    for (int p = 0; p < s->nb_planes; p++) {
         float sigma = s->radius * s->sigma[p];
 
         s->thra[p] = s->fthra[p] * (1 << depth) - 1;
@@ -425,9 +434,7 @@ static int config_input(AVFilterLink *inlink)
         }
     }
 
-#if ARCH_X86 && HAVE_X86ASM
-    ff_atadenoise_init_x86(&s->dsp, depth, s->algorithm, s->sigma);
-#endif
+    ff_atadenoise_init_dsp(&s->dsp, depth, s->algorithm, s->sigma);
 
     return 0;
 }

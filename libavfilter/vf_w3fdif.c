@@ -103,11 +103,13 @@ static void filter_simple_low(int32_t *work_line,
                               uint8_t *in_lines_cur[2],
                               const int16_t *coef, int linesize)
 {
+    const uint8_t *cur0 = in_lines_cur[0];
+    const uint8_t *cur1 = in_lines_cur[1];
     int i;
 
     for (i = 0; i < linesize; i++) {
-        *work_line    = *in_lines_cur[0]++ * coef[0];
-        *work_line++ += *in_lines_cur[1]++ * coef[1];
+        *work_line    = cur0[i] * coef[0];
+        *work_line++ += cur1[i] * coef[1];
     }
 }
 
@@ -115,13 +117,17 @@ static void filter_complex_low(int32_t *work_line,
                                uint8_t *in_lines_cur[4],
                                const int16_t *coef, int linesize)
 {
+    const uint8_t *cur0 = in_lines_cur[0];
+    const uint8_t *cur1 = in_lines_cur[1];
+    const uint8_t *cur2 = in_lines_cur[2];
+    const uint8_t *cur3 = in_lines_cur[3];
     int i;
 
     for (i = 0; i < linesize; i++) {
-        *work_line    = *in_lines_cur[0]++ * coef[0];
-        *work_line   += *in_lines_cur[1]++ * coef[1];
-        *work_line   += *in_lines_cur[2]++ * coef[2];
-        *work_line++ += *in_lines_cur[3]++ * coef[3];
+        *work_line    = cur0[i] * coef[0];
+        *work_line   += cur1[i] * coef[1];
+        *work_line   += cur2[i] * coef[2];
+        *work_line++ += cur3[i] * coef[3];
     }
 }
 
@@ -130,15 +136,18 @@ static void filter_simple_high(int32_t *work_line,
                                uint8_t *in_lines_adj[3],
                                const int16_t *coef, int linesize)
 {
+    const uint8_t *cur0 = in_lines_cur[0], *adj0 = in_lines_adj[0];
+    const uint8_t *cur1 = in_lines_cur[1], *adj1 = in_lines_adj[1];
+    const uint8_t *cur2 = in_lines_cur[2], *adj2 = in_lines_adj[2];
     int i;
 
     for (i = 0; i < linesize; i++) {
-        *work_line   += *in_lines_cur[0]++ * coef[0];
-        *work_line   += *in_lines_adj[0]++ * coef[0];
-        *work_line   += *in_lines_cur[1]++ * coef[1];
-        *work_line   += *in_lines_adj[1]++ * coef[1];
-        *work_line   += *in_lines_cur[2]++ * coef[2];
-        *work_line++ += *in_lines_adj[2]++ * coef[2];
+        *work_line   += cur0[i] * coef[0];
+        *work_line   += adj0[i] * coef[0];
+        *work_line   += cur1[i] * coef[1];
+        *work_line   += adj1[i] * coef[1];
+        *work_line   += cur2[i] * coef[2];
+        *work_line++ += adj2[i] * coef[2];
     }
 }
 
@@ -147,19 +156,24 @@ static void filter_complex_high(int32_t *work_line,
                                 uint8_t *in_lines_adj[5],
                                 const int16_t *coef, int linesize)
 {
+    const uint8_t *cur0 = in_lines_cur[0], *adj0 = in_lines_adj[0];
+    const uint8_t *cur1 = in_lines_cur[1], *adj1 = in_lines_adj[1];
+    const uint8_t *cur2 = in_lines_cur[2], *adj2 = in_lines_adj[2];
+    const uint8_t *cur3 = in_lines_cur[3], *adj3 = in_lines_adj[3];
+    const uint8_t *cur4 = in_lines_cur[4], *adj4 = in_lines_adj[4];
     int i;
 
     for (i = 0; i < linesize; i++) {
-        *work_line   += *in_lines_cur[0]++ * coef[0];
-        *work_line   += *in_lines_adj[0]++ * coef[0];
-        *work_line   += *in_lines_cur[1]++ * coef[1];
-        *work_line   += *in_lines_adj[1]++ * coef[1];
-        *work_line   += *in_lines_cur[2]++ * coef[2];
-        *work_line   += *in_lines_adj[2]++ * coef[2];
-        *work_line   += *in_lines_cur[3]++ * coef[3];
-        *work_line   += *in_lines_adj[3]++ * coef[3];
-        *work_line   += *in_lines_cur[4]++ * coef[4];
-        *work_line++ += *in_lines_adj[4]++ * coef[4];
+        *work_line   += cur0[i] * coef[0];
+        *work_line   += adj0[i] * coef[0];
+        *work_line   += cur1[i] * coef[1];
+        *work_line   += adj1[i] * coef[1];
+        *work_line   += cur2[i] * coef[2];
+        *work_line   += adj2[i] * coef[2];
+        *work_line   += cur3[i] * coef[3];
+        *work_line   += adj3[i] * coef[3];
+        *work_line   += cur4[i] * coef[4];
+        *work_line++ += adj4[i] * coef[4];
     }
 }
 
@@ -270,6 +284,29 @@ static void filter16_scale(uint8_t *out_pixel8, const int32_t *work_pixel, int l
         *out_pixel = av_clip(*work_pixel, 0, max) >> 15;
 }
 
+av_cold void ff_w3fdif_init(W3FDIFDSPContext *dsp, int depth)
+{
+    if (depth <= 8) {
+        dsp->filter_simple_low   = filter_simple_low;
+        dsp->filter_complex_low  = filter_complex_low;
+        dsp->filter_simple_high  = filter_simple_high;
+        dsp->filter_complex_high = filter_complex_high;
+        dsp->filter_scale        = filter_scale;
+    } else {
+        dsp->filter_simple_low   = filter16_simple_low;
+        dsp->filter_complex_low  = filter16_complex_low;
+        dsp->filter_simple_high  = filter16_simple_high;
+        dsp->filter_complex_high = filter16_complex_high;
+        dsp->filter_scale        = filter16_scale;
+    }
+
+#if ARCH_X86 && HAVE_X86ASM
+    ff_w3fdif_init_x86(dsp, depth);
+#elif ARCH_AARCH64
+    ff_w3fdif_init_aarch64(dsp, depth);
+#endif
+}
+
 static int config_input(AVFilterLink *inlink)
 {
     AVFilterContext *ctx = inlink->dst;
@@ -308,23 +345,7 @@ static int config_input(AVFilterLink *inlink)
 
     depth = desc->comp[0].depth;
     s->max = ((1 << depth) - 1) * 256 * 128;
-    if (depth <= 8) {
-        s->dsp.filter_simple_low   = filter_simple_low;
-        s->dsp.filter_complex_low  = filter_complex_low;
-        s->dsp.filter_simple_high  = filter_simple_high;
-        s->dsp.filter_complex_high = filter_complex_high;
-        s->dsp.filter_scale        = filter_scale;
-    } else {
-        s->dsp.filter_simple_low   = filter16_simple_low;
-        s->dsp.filter_complex_low  = filter16_complex_low;
-        s->dsp.filter_simple_high  = filter16_simple_high;
-        s->dsp.filter_complex_high = filter16_complex_high;
-        s->dsp.filter_scale        = filter16_scale;
-    }
-
-#if ARCH_X86 && HAVE_X86ASM
-    ff_w3fdif_init_x86(&s->dsp, depth);
-#endif
+    ff_w3fdif_init(&s->dsp, depth);
 
     return 0;
 }

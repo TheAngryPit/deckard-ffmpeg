@@ -66,6 +66,16 @@ typedef struct ConvolutionContext {
 
 void ff_convolution_init_x86(ConvolutionContext *s);
 void ff_sobel_init_x86(ConvolutionContext *s, int depth, int nb_planes);
+void ff_convolution_init_aarch64(ConvolutionContext *s);
+void ff_sobel_init_aarch64(ConvolutionContext *s, int depth, int nb_planes);
+void ff_prewitt_init_aarch64(ConvolutionContext *s, int depth, int nb_planes);
+void ff_roberts_init_aarch64(ConvolutionContext *s, int depth, int nb_planes);
+void ff_scharr_init_aarch64(ConvolutionContext *s, int depth, int nb_planes);
+
+void ff_convolution_3x3_init(ConvolutionContext *s);
+void ff_prewitt_init(ConvolutionContext *s, int depth, int nb_planes);
+void ff_roberts_init(ConvolutionContext *s, int depth, int nb_planes);
+void ff_scharr_init(ConvolutionContext *s, int depth, int nb_planes);
 
 static void setup_3x3(int radius, const uint8_t *c[], const uint8_t *src, int stride,
                       int x, int w, int y, int h, int bpc)
@@ -133,6 +143,8 @@ static inline void ff_sobel_init(ConvolutionContext *s, int depth, int nb_planes
             s->filter[i] = filter16_sobel;
 #if ARCH_X86_64 && HAVE_X86ASM
     ff_sobel_init_x86(s, depth, nb_planes);
+#elif ARCH_AARCH64
+    ff_sobel_init_aarch64(s, depth, nb_planes);
 #endif
 }
 #endif

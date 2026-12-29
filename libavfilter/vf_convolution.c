@@ -636,6 +636,76 @@ static int filter_slice(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs)
     return 0;
 }
 
+#if CONFIG_CONVOLUTION_FILTER
+void ff_convolution_3x3_init(ConvolutionContext *s)
+{
+    for (int i = 0; i < 4; i++) {
+        s->mode[i]          = MATRIX_SQUARE;
+        s->active_mode[i]   = MATRIX_SQUARE;
+        s->matrix_length[i] = 9;
+        s->size[i]          = 3;
+        s->setup[i]         = setup_3x3;
+        s->filter[i]        = s->depth > 8 ? filter16_3x3 : filter_3x3;
+    }
+#if ARCH_X86_64 && HAVE_X86ASM
+    ff_convolution_init_x86(s);
+#elif ARCH_AARCH64
+    ff_convolution_init_aarch64(s);
+#endif
+}
+#endif
+
+#if CONFIG_PREWITT_FILTER
+void ff_prewitt_init(ConvolutionContext *s, int depth, int nb_planes)
+{
+    for (int i = 0; i < 4; i++) {
+        s->filter[i] = depth > 8 ? filter16_prewitt : filter_prewitt;
+        s->copy[i]   = !((1 << i) & s->planes);
+        s->size[i]   = 3;
+        s->setup[i]  = setup_3x3;
+        s->rdiv[i]   = s->scale;
+        s->bias[i]   = s->delta;
+    }
+#if ARCH_AARCH64
+    ff_prewitt_init_aarch64(s, depth, nb_planes);
+#endif
+}
+#endif
+
+#if CONFIG_ROBERTS_FILTER
+void ff_roberts_init(ConvolutionContext *s, int depth, int nb_planes)
+{
+    for (int i = 0; i < 4; i++) {
+        s->filter[i] = depth > 8 ? filter16_roberts : filter_roberts;
+        s->copy[i]   = !((1 << i) & s->planes);
+        s->size[i]   = 3;
+        s->setup[i]  = setup_3x3;
+        s->rdiv[i]   = s->scale;
+        s->bias[i]   = s->delta;
+    }
+#if ARCH_AARCH64
+    ff_roberts_init_aarch64(s, depth, nb_planes);
+#endif
+}
+#endif
+
+#if CONFIG_SCHARR_FILTER
+void ff_scharr_init(ConvolutionContext *s, int depth, int nb_planes)
+{
+    for (int i = 0; i < 4; i++) {
+        s->filter[i] = depth > 8 ? filter16_scharr : filter_scharr;
+        s->copy[i]   = !((1 << i) & s->planes);
+        s->size[i]   = 3;
+        s->setup[i]  = setup_3x3;
+        s->rdiv[i]   = s->scale;
+        s->bias[i]   = s->delta;
+    }
+#if ARCH_AARCH64
+    ff_scharr_init_aarch64(s, depth, nb_planes);
+#endif
+}
+#endif
+
 static int param_init(AVFilterContext *ctx)
 {
     ConvolutionContext *s = ctx->priv;
@@ -780,15 +850,23 @@ static int param_init(AVFilterContext *ctx)
     if (!strcmp(ctx->filter->name, "convolution")) {
 #if CONFIG_CONVOLUTION_FILTER && ARCH_X86_64 && HAVE_X86ASM
         ff_convolution_init_x86(s);
+#elif CONFIG_CONVOLUTION_FILTER && ARCH_AARCH64
+        ff_convolution_init_aarch64(s);
 #endif
     } else if (!strcmp(ctx->filter->name, "prewitt")) {
         if (s->depth > 8)
             for (p = 0; p < s->nb_planes; p++)
                 s->filter[p] = filter16_prewitt;
+#if CONFIG_PREWITT_FILTER && ARCH_AARCH64
+        ff_prewitt_init_aarch64(s, s->depth, s->nb_planes);
+#endif
     } else if (!strcmp(ctx->filter->name, "roberts")) {
         if (s->depth > 8)
             for (p = 0; p < s->nb_planes; p++)
                 s->filter[p] = filter16_roberts;
+#if CONFIG_ROBERTS_FILTER && ARCH_AARCH64
+        ff_roberts_init_aarch64(s, s->depth, s->nb_planes);
+#endif
     } else if (!strcmp(ctx->filter->name, "kirsch")) {
         if (s->depth > 8)
             for (p = 0; p < s->nb_planes; p++)
@@ -797,6 +875,9 @@ static int param_init(AVFilterContext *ctx)
         if (s->depth > 8)
             for (p = 0; p < s->nb_planes; p++)
                 s->filter[p] = filter16_scharr;
+#if CONFIG_SCHARR_FILTER && ARCH_AARCH64
+        ff_scharr_init_aarch64(s, s->depth, s->nb_planes);
+#endif
     }
 
     return 0;

@@ -291,6 +291,12 @@ static const CheckasmTest tests[] = {
     #if CONFIG_AFIR_FILTER
         { "af_afir", checkasm_check_afir },
     #endif
+    #if CONFIG_VOLUME_FILTER
+        { "af_volume", checkasm_check_af_volume },
+    #endif
+    #if CONFIG_ATADENOISE_FILTER
+        { "vf_atadenoise", checkasm_check_vf_atadenoise },
+    #endif
     #if CONFIG_BLACKDETECT_FILTER
         { "vf_blackdetect", checkasm_check_blackdetect },
     #endif
@@ -309,17 +315,35 @@ static const CheckasmTest tests[] = {
     #if CONFIG_EQ_FILTER
         { "vf_eq", checkasm_check_vf_eq },
     #endif
+    #if CONFIG_FRAMERATE_FILTER
+        { "vf_framerate", checkasm_check_vf_framerate },
+    #endif
     #if CONFIG_FSPP_FILTER
         { "vf_fspp", checkasm_check_vf_fspp },
     #endif
     #if CONFIG_GBLUR_FILTER
         { "vf_gblur", checkasm_check_vf_gblur },
     #endif
+    #if CONFIG_GRADFUN_FILTER
+        { "vf_gradfun", checkasm_check_vf_gradfun },
+    #endif
     #if CONFIG_HFLIP_FILTER
         { "vf_hflip", checkasm_check_vf_hflip },
     #endif
     #if CONFIG_IDET_FILTER
         { "vf_idet", checkasm_check_idet },
+    #endif
+    #if CONFIG_LIMITER_FILTER
+        { "vf_limiter", checkasm_check_vf_limiter },
+    #endif
+    #if CONFIG_LUT3D_FILTER || CONFIG_HALDCLUT_FILTER
+        { "vf_lut3d", checkasm_check_vf_lut3d },
+    #endif
+    #if CONFIG_MASKEDCLAMP_FILTER
+        { "vf_maskedclamp", checkasm_check_vf_maskedclamp },
+    #endif
+    #if CONFIG_MASKEDMERGE_FILTER
+        { "vf_maskedmerge", checkasm_check_vf_maskedmerge },
     #endif
     #if CONFIG_NLMEANS_FILTER
         { "vf_nlmeans", checkasm_check_nlmeans },
@@ -347,6 +371,9 @@ static const CheckasmTest tests[] = {
     #endif
     #if CONFIG_SOBEL_FILTER
         { "vf_sobel", checkasm_check_vf_sobel },
+    #endif
+    #if CONFIG_W3FDIF_FILTER
+        { "vf_w3fdif", checkasm_check_vf_w3fdif },
     #endif
     #if CONFIG_YADIF_FILTER
         { "vf_yadif", checkasm_check_vf_yadif },

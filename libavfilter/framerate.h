@@ -70,5 +70,6 @@ typedef struct FrameRateContext {
 
 void ff_framerate_init(FrameRateContext *s);
 void ff_framerate_init_x86(FrameRateContext *s);
+void ff_framerate_init_aarch64(FrameRateContext *s);
 
 #endif /* AVFILTER_FRAMERATE_H */
