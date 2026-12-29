@@ -918,15 +918,17 @@ int ff_sws_graph_init(SwsGraph *graph, SwsContext *ctx, const SwsFormat *dst,
     } else {
         int nb_threads = ctx->threads;
         const int nb_cpus = av_cpu_count();
-        if (!nb_threads || nb_threads >= nb_cpus) {
+        if (!nb_threads || nb_threads > nb_cpus || (nb_cpus >= 32 && nb_threads >= 32)) {
             /* Avoid oversubscribing synchronous slice barriers (avpriv_slicethread
-             * defaults to nb_cpus + 1, and vf_scale defaults to av_cpu_count()),
-             * avoid hyperthread AVX2/L3 contention on >8T CPUs, and size thread
-             * count to output frame work. */
-            const int max_auto = nb_cpus <= 8 ? nb_cpus : FFMIN(8, (nb_cpus + 1) / 2);
-            const int64_t dst_px = (int64_t)dst->width * dst->height;
-            const int work_threads = (int)((dst_px + (384 * 1024) - 1) / (384 * 1024));
-            nb_threads = av_clip(FFMIN(max_auto, work_threads), 1, 16);
+             * defaults to nb_cpus + 1, and vf_scale inherits that from avfilter),
+             * while sizing thread count to avg(src_px, dst_px) so 4K/8K downscales
+             * scale across available cores without spilling small 720p frames onto
+             * slower E-cores on hybrid CPUs. */
+            const int max_auto = FFMIN(nb_cpus, 24);
+            const int64_t work_px = (int64_t)src->width * src->height +
+                                    (int64_t)dst->width * dst->height;
+            const int work_threads = (int)((work_px + (768 * 1024) - 1) / (768 * 1024));
+            nb_threads = av_clip(FFMIN(max_auto, work_threads), 1, 24);
         }
         if (nb_threads == 1) {
             graph->num_threads = 1;

@@ -1898,11 +1898,12 @@ static int context_init_threaded(SwsContext *sws,
 
     {
         const int nb_cpus = av_cpu_count();
-        if (!nb_threads || nb_threads >= nb_cpus) {
-            const int max_auto = nb_cpus <= 8 ? nb_cpus : FFMIN(8, (nb_cpus + 1) / 2);
-            const int64_t dst_px = (int64_t)sws->dst_w * sws->dst_h;
-            const int work_threads = (int)((dst_px + (384 * 1024) - 1) / (384 * 1024));
-            nb_threads = av_clip(FFMIN(max_auto, work_threads), 1, 16);
+        if (!nb_threads || nb_threads > nb_cpus || (nb_cpus >= 32 && nb_threads >= 32)) {
+            const int max_auto = FFMIN(nb_cpus, 24);
+            const int64_t work_px = (int64_t)sws->src_w * sws->src_h +
+                                    (int64_t)sws->dst_w * sws->dst_h;
+            const int work_threads = (int)((work_px + (768 * 1024) - 1) / (768 * 1024));
+            nb_threads = av_clip(FFMIN(max_auto, work_threads), 1, 24);
             if (nb_threads == 1) {
                 sws->threads = 1;
                 return 0;
