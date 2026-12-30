@@ -18,6 +18,7 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <libavcodec/avcodec.h>
@@ -135,11 +136,22 @@ int main(int argc, char **argv)
     Reader r = { 0 };
     const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
     AVStream *stream;
+    int thread_count = 1;
     int ret;
 
-    if (argc != 2 || !codec) {
-        fprintf(stderr, "Usage: test_exact_seek fixture.mov (requires H.264 decoder)\n");
+    if ((argc != 2 && argc != 3) || !codec) {
+        fprintf(stderr, "Usage: test_exact_seek fixture.mov [thread_count] (requires H.264 decoder)\n");
         return 1;
+    }
+    if (argc == 3) {
+        char *end;
+        long count = strtol(argv[2], &end, 10);
+
+        if (argv[2][0] < '0' || argv[2][0] > '9' || *end || count < 1 || count > 32) {
+            fprintf(stderr, "thread_count must be a decimal integer from 1 to 32\n");
+            return 1;
+        }
+        thread_count = (int)count;
     }
     ret = avformat_open_input(&r.fmt, argv[1], NULL, NULL);
     if (ret < 0)
@@ -166,10 +178,21 @@ int main(int argc, char **argv)
     if (ret < 0)
         goto done;
     r.dec->pkt_timebase = stream->time_base;
-    r.dec->thread_count = 1;
+    r.dec->thread_count = thread_count;
+    if (thread_count > 1)
+        r.dec->thread_type = FF_THREAD_FRAME;
     ret = avcodec_open2(r.dec, codec, NULL);
-    if (ret >= 0)
-        ret = run(&r);
+    if (ret < 0)
+        goto done;
+    if (thread_count > 1 && (r.dec->thread_count != thread_count ||
+                             !(r.dec->active_thread_type & FF_THREAD_FRAME))) {
+        fprintf(stderr, "H.264 decoder did not enable %d frame threads\n", thread_count);
+        ret = AVERROR(ENOSYS);
+        goto done;
+    }
+    ret = run(&r);
+    if (ret >= 0 && thread_count > 1)
+        printf("Used %d frame threads.\n", r.dec->thread_count);
 done:
     av_frame_free(&r.frame);
     av_packet_free(&r.pkt);

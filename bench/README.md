@@ -122,6 +122,11 @@ cc -std=c11 -O2 -Wall -Wextra -I"$FF_OUT/include" bench/test_exact_seek.c \
 ./test_exact_seek fixture.mov
 ```
 
+The optional `thread_count` argument accepts 1 to 32 and defaults to 1.
+To test decoder flushes with four frame threads, run
+`./test_exact_seek fixture.mov 4`. For counts above 1, the test fails if the
+decoder cannot activate frame threading with the requested count.
+
 A successful run prints `Matched 112 seeks against linear decode` and the
 B-frame count. Use the fixture above so the frame count, dimensions, time base
 and keyframe spacing match the test.
