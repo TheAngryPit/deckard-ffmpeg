@@ -81,3 +81,33 @@ Verify runtime CPUID dispatch produces byte-identical decoded pixels on both AVX
 .\ffmpeg.exe -v error -cpuflags all        -i "clip.mov" -frames:v 8 -f rawvideo - | certutil -hashfile - SHA256
 .\ffmpeg.exe -v error -cpuflags -avx-avx2  -i "clip.mov" -frames:v 8 -f rawvideo - | certutil -hashfile - SHA256
 ```
+
+## Exact seek pixel check
+
+`test_exact_seek.c` checks the software decoder outside the timing loop. It decodes
+96 frames in presentation order, then seeks across keyframe boundaries and back
+from EOF. For each of 112 seeks it compares the timestamp and all visible Y, U
+and V bytes with the same frame from the linear pass.
+
+Generate the short, silent fixture with a separate FFmpeg installation that
+provides libx264. The Deckard build under test only needs to decode it.
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=size=160x96:rate=24000/1001 \
+    -frames:v 96 -c:v libx264 -pix_fmt yuv420p -g 24 -bf 3 -sc_threshold 0 \
+    -video_track_timescale 24000 fixture.mov
+```
+
+With the Deckard headers and shared libraries in `$FF_OUT/include` and
+`$FF_OUT/lib`, run from the repository root on macOS or Linux.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -I"$FF_OUT/include" bench/test_exact_seek.c \
+    -L"$FF_OUT/lib" -Wl,-rpath,"$FF_OUT/lib" -lavformat -lavcodec -lavutil \
+    -o test_exact_seek
+./test_exact_seek fixture.mov
+```
+
+A successful run prints `Matched 112 seeks against linear decode` and the
+B-frame count. Use the fixture above so the frame count, dimensions, time base
+and keyframe spacing match the test.
