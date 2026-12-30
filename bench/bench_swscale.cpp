@@ -123,9 +123,9 @@ static bool RunParityCase(const ParityCase& tc) {
         if (!sws) return false;
         const int* coeffs = sws_getCoefficients(tc.colorspace);
         sws_setColorspaceDetails(sws, coeffs, tc.srcRange, coeffs, 1, 0, 1 << 16, 1 << 16);
-        sws_scale(sws, src.data, src.linesize, 0, tc.sh, dst.data, dst.linesize);
+        const int rows = sws_scale(sws, src.data, src.linesize, 0, tc.sh, dst.data, dst.linesize);
         sws_freeContext(sws);
-        return true;
+        return rows == tc.dh;
     };
 
     if (!runWithFlags(0, dstRef)) {
@@ -273,6 +273,9 @@ int main(int argc, char** argv) {
             {"p010_lX_422p10_128x64->66x34_bc",     AV_PIX_FMT_YUV422P10LE,128, 64, AV_PIX_FMT_P010LE, 66, 34, SWS_BICUBIC,  SWS_CS_ITU709, 0, false},
             {"p010_lX_444p12_128x64->66x34_la",     AV_PIX_FMT_YUV444P12LE,128, 64, AV_PIX_FMT_P010LE, 66, 34, SWS_LANCZOS,  SWS_CS_BT2020, 0, false},
             {"p010_lX_420p10_64x32->6x18_tiny",     AV_PIX_FMT_YUV420P10LE, 64, 32, AV_PIX_FMT_P010LE,  6, 18, SWS_LANCZOS,  SWS_CS_ITU709, 0, false},
+
+            {"422p10_rgb24_4k_to_540p_bicubic",     AV_PIX_FMT_YUV422P10LE,3840,2160,AV_PIX_FMT_RGB24,960,540,SWS_BICUBIC,              SWS_CS_ITU709, 0, false},
+            {"422p10_rgb24_4k_to_540p_bitexact",    AV_PIX_FMT_YUV422P10LE,3840,2160,AV_PIX_FMT_RGB24,960,540,SWS_BICUBIC|SWS_BITEXACT, SWS_CS_ITU709, 0, false},
         };
 
         int passed = 0;
@@ -294,6 +297,7 @@ int main(int argc, char** argv) {
             {"4K_420p10 -> 4K_P010LE (unscaled)",      AV_PIX_FMT_YUV420P10LE, 3840, 2160, AV_PIX_FMT_P010LE, 3840, 2160, SWS_BILINEAR,                    20},
             {"4K_422p10 -> 1080p_P010(bicubic)",       AV_PIX_FMT_YUV422P10LE, 3840, 2160, AV_PIX_FMT_P010LE, 1920, 1080, SWS_BICUBIC,                     10},
             {"4K_420p10 -> 1080p_NV12(fixed bilin)",   AV_PIX_FMT_YUV420P10LE, 3840, 2160, AV_PIX_FMT_NV12,   1920, 1080, SWS_BILINEAR,                    10},
+            {"4K_422p10 -> 540p_RGB24(bicubic)",       AV_PIX_FMT_YUV422P10LE, 3840, 2160, AV_PIX_FMT_RGB24,   960,  540, SWS_BICUBIC,                     10},
         };
         for (const auto& bc : bcases) RunBenchCase(bc);
     }

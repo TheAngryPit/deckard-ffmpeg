@@ -79,8 +79,7 @@ if ($StockBin) {
 }
 Write-Host "Corpus:  $CorpusDir"
 
-# 1) libswscale 40-case parity + OOB canary + 9-workload throughput
-Write-Host "`n[1/4] libswscale 40-case bit-exact parity & OOB canary suite..."
+Write-Host "`n[1/4] libswscale 42-case parity & OOB canary suite..."
 $dkParity = & $dkSws --parity-only
 $dkParity | Select-Object -Last 2 | ForEach-Object { Write-Host "  Deckard: $_" }
 if ($LASTEXITCODE -ne 0) { throw "Deckard swscale parity failed!" }
@@ -91,7 +90,7 @@ if ($StockBin) {
     Write-Host "  Stock:   $(($stParity | Select-Object -Last 1)) ($stFails upstream NV12/NV21 dither/OOB failures)"
 }
 
-Write-Host "`n[2/4] libswscale 9-workload single-threaded 4K 10/12-bit benchmark..."
+Write-Host "`n[2/4] libswscale 10-workload single-threaded 4K 10/12-bit benchmark..."
 $dkSwsBench = & $dkSws --bench-only
 $stSwsBench = if ($StockBin) { & (Join-Path $StockBin "bench_swscale.exe") --bench-only } else { @() }
 for ($i = 0; $i -lt $dkSwsBench.Count; $i++) {
