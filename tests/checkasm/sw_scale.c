@@ -492,6 +492,38 @@ static void check_hscale(void)
     sws_freeContext(sws);
 }
 
+#if ARCH_AARCH64
+static void check_hscale_quarter(enum AVPixelFormat fmt, int depth, int width)
+{
+    SwsContext *sws = sws_getContext(4 * width, 64, fmt, width, 16,
+                                     AV_PIX_FMT_YUV420P, SWS_BICUBIC, NULL, NULL, NULL);
+    SwsInternal *c;
+    uint16_t src[4 * 96];
+    int16_t ref[96 + 8], out[96 + 8];
+    declare_func(void, SwsInternal *, int16_t *, int, const uint8_t *,
+                 const int16_t *, const int32_t *, int);
+
+    if (!sws) {
+        fail();
+        return;
+    }
+    c = sws_internal(sws);
+    if (check_func(c->hyScale, "hscale_quarter_%d_%d", depth, width)) {
+        for (int i = 0; i < 4 * width; i++)
+            src[i] = rnd() & ((1 << depth) - 1);
+        memset(ref, 0xa5, sizeof(ref));
+        memset(out, 0xa5, sizeof(out));
+        call_ref(c, ref, width, (const uint8_t *)src, c->hLumFilter,
+                 c->hLumFilterPos, c->hLumFilterSize);
+        call_new(c, out, width, (const uint8_t *)src, c->hLumFilter,
+                 c->hLumFilterPos, c->hLumFilterSize);
+        if (memcmp(ref, out, sizeof(out)))
+            fail();
+    }
+    sws_freeContext(sws);
+}
+#endif
+
 /* Fast-bilinear horizontal scaling (SWS_FAST_BILINEAR, c->hyscale_fast /
  * c->hcscale_fast): the optimized implementation must be bit-exact with
  * the C reference. Catches e.g. swapped gather-position/weight tables in
@@ -649,4 +681,11 @@ void checkasm_check_sw_scale(void)
     check_yuv2nv12cX(0);
     check_yuv2nv12cX(1);
     report("yuv2nv12cX");
+#if ARCH_AARCH64
+    check_hscale_quarter(AV_PIX_FMT_YUV420P10LE, 10, 12);
+    check_hscale_quarter(AV_PIX_FMT_YUV420P10LE, 10, 96);
+    check_hscale_quarter(AV_PIX_FMT_YUV420P12LE, 12, 96);
+    check_hscale_quarter(AV_PIX_FMT_YUV420P14LE, 14, 96);
+    report("hscale_quarter");
+#endif
 }
