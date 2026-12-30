@@ -55,6 +55,23 @@ static void check_idct(HEVCDSPContext *h, int bit_depth)
             call_new(coeffs1, col_limit);
             if (memcmp(coeffs0, coeffs1, sizeof(*coeffs0) * size))
                 fail();
+            if (block_size >= 8) {
+                static const int limits[2] = { 4, 8 };
+                for (int li = 0; li < 2; li++) {
+                    int lim = limits[li];
+                    if (lim >= block_size)
+                        continue;
+                    memset(coeffs0, 0, sizeof(*coeffs0) * size);
+                    for (int y = 0; y < lim; y++)
+                        for (int x = 0; x < lim; x++)
+                            coeffs0[y * block_size + x] = (int16_t)(rnd() & 0x1FFF) - 0x1000;
+                    memcpy(coeffs1, coeffs0, sizeof(*coeffs0) * size);
+                    call_ref(coeffs0, lim);
+                    call_new(coeffs1, lim);
+                    if (memcmp(coeffs0, coeffs1, sizeof(*coeffs0) * size))
+                        fail();
+                }
+            }
             bench_new(coeffs1, col_limit);
         }
     }
