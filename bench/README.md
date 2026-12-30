@@ -126,8 +126,8 @@ cc -std=c11 -O2 -Wall -Wextra -I"$FF_OUT/include" bench/test_exact_seek.c \
 
 The optional `thread_count` argument accepts 1 to 32 and defaults to 1.
 For example, `./test_exact_seek fixture.mov 4` requests four threads for the
-seek decoder. The reference decoder always uses one thread. For H.264, HEVC
-and VP9, a request above one fails if FFmpeg frame threading is not active.
+seek decoder. The reference decoder always uses one thread. For H.264, HEVC,
+VP9 and ProRes, a request above one fails if FFmpeg frame threading is not active.
 If the selected AV1 decoder is libdav1d, the program reports the configured
 count separately from FFmpeg frame threading. This does not measure how many
 libdav1d workers actually run.
@@ -152,8 +152,19 @@ ffmpeg -v error -f lavfi -i testsrc2=size=160x96:rate=24000/1001 \
 ./test_exact_seek av1.mov 4
 ```
 
+To check ProRes 422 HQ, generate a 10-bit 4:2:2 fixture with `prores_ks`.
+Each frame is a keyframe, so every seek can land directly on its target.
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=size=160x96:rate=24000/1001 \
+    -frames:v 96 -c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le \
+    -video_track_timescale 24000 prores.mov
+./test_exact_seek prores.mov 4
+```
+
 A successful run prints `Matched 112 seeks against linear decode` and the
 number of keyframes and B-frames. Each fixture must contain exactly 96 frames,
 a 1/24000 time base, multiple keyframes and the shown dimensions. H.264 must
 be 8-bit yuv420p, with four keyframes and at least one B-frame. HEVC, VP9 and
-AV1 must be 10-bit yuv420p10le. Other codecs and formats are rejected.
+AV1 must be 10-bit yuv420p10le. ProRes must use the HQ profile and yuv422p10le,
+with 96 keyframes and no B-frames. Other codecs and formats are rejected.
