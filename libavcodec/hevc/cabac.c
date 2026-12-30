@@ -133,7 +133,7 @@ static av_always_inline int get_cabac_state_bs64_x86_bmi2_reg(int *state_p,
           [tmp]"=&r"(tmp),
           [tmp2]"=&r"(tmp2),
           [tmp3]"=&r"(tmp3)
-        : [bs_end]"r"(bs_end),
+        : [bs_end]"m"(bs_end),
           [tables]"r"(tables)
         : "cc"
     );
@@ -1262,8 +1262,8 @@ static av_always_inline int cabac64_sign_flag(uint64_t *low_p, int range,
     return ret;
 }
 
-#define HEVC_RESIDUAL_CODING_BODY(FN_NAME, DECODE_BIN)                                  \
-static av_always_inline void FN_NAME(HEVCLocalContext *lc, const HEVCPPS *pps,          \
+#define HEVC_RESIDUAL_CODING_BODY(FN_NAME, FN_ATTR, DECODE_BIN)                         \
+static FN_ATTR void FN_NAME(HEVCLocalContext *lc, const HEVCPPS *pps,                   \
                                      int x0, int y0, int log2_trafo_size,               \
                                      enum ScanType scan_idx, int c_idx)                 \
 {                                                                                       \
@@ -1840,10 +1840,15 @@ static av_always_inline void FN_NAME(HEVCLocalContext *lc, const HEVCPPS *pps,  
         y_c = (y_cg << 2) + scan_y_off[n];                      \
     } while (0)
 
-HEVC_RESIDUAL_CODING_BODY(hevc_hls_residual_coding_default, HEVC_GET_CABAC_STATE_BS64)
-
 #if HEVC_HAVE_CABAC_BMI2
-HEVC_RESIDUAL_CODING_BODY(hevc_hls_residual_coding_bmi2, get_cabac_state_bs64_x86_bmi2_reg)
+HEVC_RESIDUAL_CODING_BODY(hevc_hls_residual_coding_default, av_noinline,
+                          HEVC_GET_CABAC_STATE_BS64)
+HEVC_RESIDUAL_CODING_BODY(hevc_hls_residual_coding_bmi2,
+                          av_noinline __attribute__((target("bmi,bmi2,lzcnt"))),
+                          get_cabac_state_bs64_x86_bmi2_reg)
+#else
+HEVC_RESIDUAL_CODING_BODY(hevc_hls_residual_coding_default, av_always_inline,
+                          HEVC_GET_CABAC_STATE_BS64)
 #endif
 
 void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
