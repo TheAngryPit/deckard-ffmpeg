@@ -99,9 +99,11 @@ Verify runtime CPUID dispatch produces byte-identical decoded pixels on both AVX
 ## Exact seek pixel check
 
 `test_exact_seek.c` checks the software decoder outside the timing loop. It decodes
-96 frames in presentation order, then seeks across keyframe boundaries and back
-from EOF. For each of 112 seeks it compares the timestamp and all visible Y, U
-and V bytes with the same frame from the linear pass.
+96 frames in presentation order with a single-threaded decoder, then uses a
+separate decoder to seek repeatedly across keyframes and back from EOF. For each
+of 112 seeks it compares the timestamp and every visible Y, U and V byte with
+the matching frame from the linear pass. The same decoder handles every seek,
+including repeated and backwards seeks, with a flush between them.
 
 Generate the short, silent fixture with a separate FFmpeg installation that
 provides libx264. The Deckard build under test only needs to decode it.
@@ -123,10 +125,35 @@ cc -std=c11 -O2 -Wall -Wextra -I"$FF_OUT/include" bench/test_exact_seek.c \
 ```
 
 The optional `thread_count` argument accepts 1 to 32 and defaults to 1.
-To test decoder flushes with four frame threads, run
-`./test_exact_seek fixture.mov 4`. For counts above 1, the test fails if the
-decoder cannot activate frame threading with the requested count.
+For example, `./test_exact_seek fixture.mov 4` requests four threads for the
+seek decoder. The reference decoder always uses one thread. For H.264, HEVC
+and VP9, a request above one fails if FFmpeg frame threading is not active.
+If the selected AV1 decoder is libdav1d, the program reports the configured
+count separately from FFmpeg frame threading. This does not measure how many
+libdav1d workers actually run.
+
+The same command accepts 10-bit HEVC, VP9 or AV1 files. Generate the following
+fixtures with a separate FFmpeg installation that has libx265, libvpx and
+libsvtav1. The tested build needs the corresponding decoders. For the four-thread AV1 command below, use a build that selects libdav1d.
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=size=160x96:rate=24000/1001 \
+    -frames:v 96 -c:v libx265 -pix_fmt yuv420p10le \
+    -x265-params 'pools=none:frame-threads=1:keyint=24:min-keyint=24:scenecut=0:bframes=3:open-gop=0:log-level=error' \
+    -tag:v hvc1 -video_track_timescale 24000 hevc.mov
+ffmpeg -v error -f lavfi -i testsrc2=size=160x96:rate=24000/1001 \
+    -frames:v 96 -c:v libvpx-vp9 -row-mt 1 -cpu-used 5 -pix_fmt yuv420p10le \
+    -g 24 -video_track_timescale 24000 -f mp4 vp9.mov
+ffmpeg -v error -f lavfi -i testsrc2=size=160x96:rate=24000/1001 \
+    -frames:v 96 -c:v libsvtav1 -flags:v +cgop -preset 10 -svtav1-params 'lp=2' \
+    -pix_fmt yuv420p10le -g 24 -video_track_timescale 24000 -f mp4 av1.mov
+./test_exact_seek hevc.mov 4
+./test_exact_seek vp9.mov 4
+./test_exact_seek av1.mov 4
+```
 
 A successful run prints `Matched 112 seeks against linear decode` and the
-B-frame count. Use the fixture above so the frame count, dimensions, time base
-and keyframe spacing match the test.
+number of keyframes and B-frames. Each fixture must contain exactly 96 frames,
+a 1/24000 time base, multiple keyframes and the shown dimensions. H.264 must
+be 8-bit yuv420p, with four keyframes and at least one B-frame. HEVC, VP9 and
+AV1 must be 10-bit yuv420p10le. Other codecs and formats are rejected.
