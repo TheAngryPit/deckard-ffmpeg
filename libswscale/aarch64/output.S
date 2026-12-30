@@ -2468,17 +2468,8 @@ YUV2PACKED32_FULL_X_NEON rgbx
 YUV2PACKED32_FULL_X_NEON xbgr
 YUV2PACKED32_FULL_X_NEON xrgb
 
-//-----------------------------------------------------------------------------
-// Deckard AArch64 NEON Half-Chroma yuv2packedX (BGRA/RGBA/ABGR/ARGB)
-// Mirrors ff_yuv2rgb_c_init_tables() y_table32[] bit-for-bit (0-diff vs C).
-// Processes 8 pixels (4 chroma pairs) per iteration.
-//-----------------------------------------------------------------------------
-.macro YUV2PACKED32_HALF_X_NEON fmt
-// void ff_yuv2<fmt>32_half_X_neon_asm(const SwsNeonFullXArgs *args,
-//                                     int lumFilterSize, int chrFilterSize,
-//                                     uint8_t *dest, int pairs4)
-// args->coeffs points to c->yuv2rgb_half_params[0..9]; pairs4 = pairs & ~3.
-function ff_yuv2\fmt\()32_half_X_neon_asm, export=1
+.macro YUV2PACKED_HALF_X_NEON fmt, bpp
+function ff_yuv2\fmt\()\bpp\()_half_X_neon_asm, export=1
         cmp             w4, #0
         b.le            9f
 
@@ -2500,7 +2491,9 @@ function ff_yuv2\fmt\()32_half_X_neon_asm, export=1
         mov             w11, #0
         movk            w11, #4, lsl #16                // 1 << 18 = 0x40000
         dup             v30.4s, w11
+.if \bpp == 32
         movi            v31.8b, #0xff
+.endif
 
         mov             x11, #0                         // pair index i = 0 (steps by 4 -> 8 luma px)
 0:
@@ -2645,8 +2638,18 @@ function ff_yuv2\fmt\()32_half_X_neon_asm, export=1
         sqshrun2        v2.8h,  v3.4s,  #16
         uqxtn           v2.8b,  v2.8h                   // R
 
+.if \bpp == 24
+.ifc \fmt,rgb
+        mov             v3.8b,  v1.8b
+        mov             v4.8b,  v0.8b
+        st3             {v2.8b, v3.8b, v4.8b}, [x3], #24
+.else
+        st3             {v0.8b, v1.8b, v2.8b}, [x3], #24
+.endif
+.else
         mov             v3.8b,  v31.8b                  // A = 255
         STORE_PACKED32_ORDER \fmt, x3, 1
+.endif
 
         add             x11, x11, #4
         subs            w4,  w4,  #4
@@ -2656,10 +2659,12 @@ function ff_yuv2\fmt\()32_half_X_neon_asm, export=1
 endfunc
 .endm
 
-YUV2PACKED32_HALF_X_NEON bgrx
-YUV2PACKED32_HALF_X_NEON rgbx
-YUV2PACKED32_HALF_X_NEON xbgr
-YUV2PACKED32_HALF_X_NEON xrgb
+YUV2PACKED_HALF_X_NEON bgrx, 32
+YUV2PACKED_HALF_X_NEON rgbx, 32
+YUV2PACKED_HALF_X_NEON xbgr, 32
+YUV2PACKED_HALF_X_NEON xrgb, 32
+YUV2PACKED_HALF_X_NEON bgr,  24
+YUV2PACKED_HALF_X_NEON rgb,  24
 
 //-----------------------------------------------------------------------------
 // Deckard AArch64 NEON Planar GBRP / GBRAP Output Kernels

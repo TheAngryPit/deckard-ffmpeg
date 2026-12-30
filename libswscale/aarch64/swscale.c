@@ -1015,6 +1015,35 @@ DECL_PACKED32_NEON(rgbx)
 DECL_PACKED32_NEON(xbgr)
 DECL_PACKED32_NEON(xrgb)
 
+void ff_yuv2rgb24_half_X_neon_asm(const SwsNeonFullXArgs *args,
+                                  int lumFilterSize, int chrFilterSize,
+                                  uint8_t *dest, int pairs4);
+void ff_yuv2bgr24_half_X_neon_asm(const SwsNeonFullXArgs *args,
+                                  int lumFilterSize, int chrFilterSize,
+                                  uint8_t *dest, int pairs4);
+
+static void yuv2rgb24_X_neon(SwsInternal *c, const int16_t *lumFilter,
+                              const int16_t **lumSrc, int lumFilterSize,
+                              const int16_t *chrFilter, const int16_t **chrUSrc,
+                              const int16_t **chrVSrc, int chrFilterSize,
+                              const int16_t **alpSrc, uint8_t *dest, int dstW, int y)
+{
+    const SwsNeonFullXArgs args = {
+        lumFilter, lumSrc, chrFilter, chrUSrc, chrVSrc, c->yuv2rgb_half_params
+    };
+
+    if (!c->yuv2rgb_half_params[0] || (dstW & 7)) {
+        c->yuv2packedX_fallback(c, lumFilter, lumSrc, lumFilterSize, chrFilter,
+                                chrUSrc, chrVSrc, chrFilterSize, alpSrc, dest, dstW, y);
+        return;
+    }
+
+    if (c->opts.dst_format == AV_PIX_FMT_RGB24)
+        ff_yuv2rgb24_half_X_neon_asm(&args, lumFilterSize, chrFilterSize, dest, dstW / 2);
+    else
+        ff_yuv2bgr24_half_X_neon_asm(&args, lumFilterSize, chrFilterSize, dest, dstW / 2);
+}
+
 static void yuv2rgbx32_X_neon(SwsInternal *c, const int16_t *lumFilter,
                               const int16_t **lumSrc, int lumFilterSize,
                               const int16_t *chrFilter, const int16_t **chrUSrc,
@@ -1664,6 +1693,11 @@ av_cold void ff_sws_init_swscale_aarch64(SwsInternal *c)
                 }
             } else {
                 switch (dstFormat) {
+                case AV_PIX_FMT_RGB24:
+                case AV_PIX_FMT_BGR24:
+                    c->yuv2packedX_fallback = c->yuv2packedX;
+                    c->yuv2packedX = yuv2rgb24_X_neon;
+                    break;
                 case AV_PIX_FMT_BGRA:
                 case AV_PIX_FMT_RGBA:
                 case AV_PIX_FMT_ABGR:
