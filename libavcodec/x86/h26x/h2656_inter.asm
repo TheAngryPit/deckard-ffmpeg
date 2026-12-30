@@ -1658,6 +1658,43 @@ ALIGN 16
 ; void put_8tap_hvX_X(int16_t *dst, ptrdiff_t dststride, const uint8_t *_src, ptrdiff_t srcstride,
 ;                     int height, const int8_t *hf, const int8_t *vf, int width)
 ; ******************************
+%macro PUT_8TAP_HV_ROW_AVX2 10 ; width, bitdepth, r0..r7
+    MC_8TAP_HV_H_EO_AVX2     %2
+    mova                     %10, m0
+    punpcklwd                m0, %3, %4
+    punpcklwd                m2, %5, %6
+    punpcklwd                m4, %7, %8
+    punpcklwd                m6, %9, %10
+    punpckhwd                m1, %3, %4
+    punpckhwd                m3, %5, %6
+    punpckhwd                m5, %7, %8
+    punpckhwd                m7, %9, %10
+    MC_8TAP_HV_COMPUTE       %1, 14, vf, ackssdw
+    pshufb                   m0, [pb_interleave_eo16]
+    PEL_10STORE%1          dstq, m0, m1
+    add                    dstq, dststrideq
+    add                    srcq, srcstrideq
+%endmacro
+
+%macro PUT_8TAP_UNI_HV_ROW_AVX2 10 ; width, bitdepth, r0..r7
+    MC_8TAP_HV_H_EO_AVX2     %2
+    mova                     %10, m0
+    punpcklwd                m0, %3, %4
+    punpcklwd                m2, %5, %6
+    punpcklwd                m4, %7, %8
+    punpcklwd                m6, %9, %10
+    punpckhwd                m1, %3, %4
+    punpckhwd                m3, %5, %6
+    punpckhwd                m5, %7, %8
+    punpckhwd                m7, %9, %10
+    MC_8TAP_HV_COMPUTE       %1, 14, vf, ackusdw
+    pshufb                   m0, [pb_interleave_eo16]
+    UNI_COMPUTE              %1, %2, m0, m1, [scale_%2]
+    PEL_%2STORE%1          dstq, m0, m1
+    add                    dstq, dststrideq
+    add                    srcq, srcstrideq
+%endmacro
+
 %macro PUT_8TAP_HV 3
 cglobal %1_put_8tap_hv%2_%3, 7, 8, 16, 0 - mmsize*8, dst, dststride, src, srcstride, height, hf, vf, r3src
     MC_8TAP_FILTER           %3, hf, 0
@@ -1690,17 +1727,24 @@ cglobal %1_put_8tap_hv%2_%3, 7, 8, 16, 0 - mmsize*8, dst, dststride, src, srcstr
     MC_8TAP_HV_H_EO_AVX2     %3
     mova                    m14, m0
     add                    srcq, srcstrideq
-.loop:
-    MC_8TAP_HV_H_EO_AVX2     %3
-    mova                    m15, m0
-    punpcklwd                m0, m8, m9
-    punpcklwd                m2, m10, m11
-    punpcklwd                m4, m12, m13
-    punpcklwd                m6, m14, m15
-    punpckhwd                m1, m8, m9
-    punpckhwd                m3, m10, m11
-    punpckhwd                m5, m12, m13
-    punpckhwd                m7, m14, m15
+    cmp                 heightd, 8
+    jl                    .tail
+.loop8:
+    PUT_8TAP_HV_ROW_AVX2     %2, %3, m8,  m9,  m10, m11, m12, m13, m14, m15
+    PUT_8TAP_HV_ROW_AVX2     %2, %3, m9,  m10, m11, m12, m13, m14, m15, m8
+    PUT_8TAP_HV_ROW_AVX2     %2, %3, m10, m11, m12, m13, m14, m15, m8,  m9
+    PUT_8TAP_HV_ROW_AVX2     %2, %3, m11, m12, m13, m14, m15, m8,  m9,  m10
+    PUT_8TAP_HV_ROW_AVX2     %2, %3, m12, m13, m14, m15, m8,  m9,  m10, m11
+    PUT_8TAP_HV_ROW_AVX2     %2, %3, m13, m14, m15, m8,  m9,  m10, m11, m12
+    PUT_8TAP_HV_ROW_AVX2     %2, %3, m14, m15, m8,  m9,  m10, m11, m12, m13
+    PUT_8TAP_HV_ROW_AVX2     %2, %3, m15, m8,  m9,  m10, m11, m12, m13, m14
+    sub                 heightd, 8
+    cmp                 heightd, 8
+    jge                  .loop8
+    test                heightd, heightd
+    jz                    .done
+.tail:
+    PUT_8TAP_HV_ROW_AVX2     %2, %3, m8,  m9,  m10, m11, m12, m13, m14, m15
     mova                     m8, m9
     mova                     m9, m10
     mova                    m10, m11
@@ -1708,11 +1752,9 @@ cglobal %1_put_8tap_hv%2_%3, 7, 8, 16, 0 - mmsize*8, dst, dststride, src, srcstr
     mova                    m12, m13
     mova                    m13, m14
     mova                    m14, m15
-    MC_8TAP_HV_COMPUTE       %2, 14, vf, ackssdw
-    pshufb                   m0, [pb_interleave_eo16]
-    PEL_10STORE%2          dstq, m0, m1
-
-    LOOP_END                dst, src, srcstride
+    dec                 heightd
+    jnz                   .tail
+.done:
     RET
 %else
     MC_8TAP_H_LOAD           %3, srcq, %2, 15
@@ -1811,22 +1853,24 @@ cglobal %1_put_uni_8tap_hv%2_%3, 7, 9, 16, 0 - 8*mmsize, dst, dststride, src, sr
     MC_8TAP_HV_H_EO_AVX2     %3
     mova                    m14, m0
     add                    srcq, srcstrideq
-.loop:
-    MC_8TAP_HV_H_EO_AVX2     %3
-    mova                    m15, m0
-    punpcklwd                m0, m8, m9
-    punpcklwd                m2, m10, m11
-    punpcklwd                m4, m12, m13
-    punpcklwd                m6, m14, m15
-    punpckhwd                m1, m8, m9
-    punpckhwd                m3, m10, m11
-    punpckhwd                m5, m12, m13
-    punpckhwd                m7, m14, m15
-    MC_8TAP_HV_COMPUTE       %2, 14, vf, ackusdw
-    pshufb                   m0, [pb_interleave_eo16]
-    UNI_COMPUTE              %2, %3, m0, m1, [scale_%3]
-    PEL_%3STORE%2          dstq, m0, m1
-
+    cmp                 heightd, 8
+    jl                    .tail
+.loop8:
+    PUT_8TAP_UNI_HV_ROW_AVX2 %2, %3, m8,  m9,  m10, m11, m12, m13, m14, m15
+    PUT_8TAP_UNI_HV_ROW_AVX2 %2, %3, m9,  m10, m11, m12, m13, m14, m15, m8
+    PUT_8TAP_UNI_HV_ROW_AVX2 %2, %3, m10, m11, m12, m13, m14, m15, m8,  m9
+    PUT_8TAP_UNI_HV_ROW_AVX2 %2, %3, m11, m12, m13, m14, m15, m8,  m9,  m10
+    PUT_8TAP_UNI_HV_ROW_AVX2 %2, %3, m12, m13, m14, m15, m8,  m9,  m10, m11
+    PUT_8TAP_UNI_HV_ROW_AVX2 %2, %3, m13, m14, m15, m8,  m9,  m10, m11, m12
+    PUT_8TAP_UNI_HV_ROW_AVX2 %2, %3, m14, m15, m8,  m9,  m10, m11, m12, m13
+    PUT_8TAP_UNI_HV_ROW_AVX2 %2, %3, m15, m8,  m9,  m10, m11, m12, m13, m14
+    sub                 heightd, 8
+    cmp                 heightd, 8
+    jge                  .loop8
+    test                heightd, heightd
+    jz                    .done
+.tail:
+    PUT_8TAP_UNI_HV_ROW_AVX2 %2, %3, m8,  m9,  m10, m11, m12, m13, m14, m15
     mova                     m8, m9
     mova                     m9, m10
     mova                    m10, m11
@@ -1834,10 +1878,9 @@ cglobal %1_put_uni_8tap_hv%2_%3, 7, 9, 16, 0 - 8*mmsize, dst, dststride, src, sr
     mova                    m12, m13
     mova                    m13, m14
     mova                    m14, m15
-    add                    dstq, dststrideq
-    add                    srcq, srcstrideq
     dec                 heightd
-    jnz                   .loop
+    jnz                   .tail
+.done:
     RET
 %else
     MC_8TAP_H_LOAD       %3, srcq, %2, 15

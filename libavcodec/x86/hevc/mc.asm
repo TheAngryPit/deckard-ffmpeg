@@ -1549,6 +1549,44 @@ cglobal hevc_put_bi_qpel_v%1_%2, 6, 10, 16, dst, dststride, src, srcstride, src2
 ;                          const uint8_t *_src, ptrdiff_t _srcstride,
 ;                       int height, int mx, int my)
 ; ******************************
+%macro QPEL_BI_HV_ROW_AVX2 10 ; width, bitdepth, r0..r7
+    QPEL_HV_H_EO_AVX2 %2, mxq
+    mova             %10, m0
+    punpcklwd         m0, %3, %4
+    punpcklwd         m2, %5, %6
+    punpcklwd         m4, %7, %8
+    punpcklwd         m6, %9, %10
+    punpckhwd         m1, %3, %4
+    punpckhwd         m3, %5, %6
+    punpckhwd         m5, %7, %8
+    punpckhwd         m7, %9, %10
+    pmaddwd           m0, [myq + 0*32]
+    pmaddwd           m2, [myq + 1*32]
+    pmaddwd           m4, [myq + 2*32]
+    pmaddwd           m6, [myq + 3*32]
+    paddd             m0, m2
+    paddd             m4, m6
+    paddd             m0, m4
+    psrad             m0, 6
+    pmaddwd           m1, [myq + 0*32]
+    pmaddwd           m3, [myq + 1*32]
+    pmaddwd           m5, [myq + 2*32]
+    pmaddwd           m7, [myq + 3*32]
+    paddd             m1, m3
+    paddd             m5, m7
+    paddd             m1, m5
+    psrad             m1, 6
+    packssdw          m0, m1
+    pshufb            m0, [pb_interleave_eo16]
+    paddsw            m0, [src2q]
+    pmulhrsw          m0, [pw_bi_%2]
+    CLIPW             m0, [pb_0], [max_pixels_%2]
+    PEL_%2STORE%1   dstq, m0, m1
+    add             dstq, dststrideq
+    add             srcq, srcstrideq
+    add            src2q, 2*MAX_PB_SIZE
+%endmacro
+
 %macro HEVC_PUT_HEVC_QPEL_HV 2
 
 cglobal hevc_put_bi_qpel_hv%1_%2, 8, 10, 16, dst, dststride, src, srcstride, src2, height, mx, my, r3src, rfilter
@@ -1583,40 +1621,24 @@ cglobal hevc_put_bi_qpel_hv%1_%2, 8, 10, 16, dst, dststride, src, srcstride, src
     QPEL_HV_H_EO_AVX2 %2, mxq
     mova             m14, m0
     add             srcq, srcstrideq
-.loop:
-    QPEL_HV_H_EO_AVX2 %2, mxq
-    mova             m15, m0
-    punpcklwd         m0, m8, m9
-    punpcklwd         m2, m10, m11
-    punpcklwd         m4, m12, m13
-    punpcklwd         m6, m14, m15
-    punpckhwd         m1, m8, m9
-    punpckhwd         m3, m10, m11
-    punpckhwd         m5, m12, m13
-    punpckhwd         m7, m14, m15
-    pmaddwd           m0, [myq + 0*32]
-    pmaddwd           m2, [myq + 1*32]
-    pmaddwd           m4, [myq + 2*32]
-    pmaddwd           m6, [myq + 3*32]
-    paddd             m0, m2
-    paddd             m4, m6
-    paddd             m0, m4
-    psrad             m0, 6
-    pmaddwd           m1, [myq + 0*32]
-    pmaddwd           m3, [myq + 1*32]
-    pmaddwd           m5, [myq + 2*32]
-    pmaddwd           m7, [myq + 3*32]
-    paddd             m1, m3
-    paddd             m5, m7
-    paddd             m1, m5
-    psrad             m1, 6
-    packssdw          m0, m1
-    pshufb            m0, [pb_interleave_eo16]
-    paddsw            m0, [src2q]
-    pmulhrsw          m0, [pw_bi_%2]
-    CLIPW             m0, [pb_0], [max_pixels_%2]
-    PEL_%2STORE%1   dstq, m0, m1
-
+    cmp          heightd, 8
+    jl             .tail
+.loop8:
+    QPEL_BI_HV_ROW_AVX2 %1, %2, m8,  m9,  m10, m11, m12, m13, m14, m15
+    QPEL_BI_HV_ROW_AVX2 %1, %2, m9,  m10, m11, m12, m13, m14, m15, m8
+    QPEL_BI_HV_ROW_AVX2 %1, %2, m10, m11, m12, m13, m14, m15, m8,  m9
+    QPEL_BI_HV_ROW_AVX2 %1, %2, m11, m12, m13, m14, m15, m8,  m9,  m10
+    QPEL_BI_HV_ROW_AVX2 %1, %2, m12, m13, m14, m15, m8,  m9,  m10, m11
+    QPEL_BI_HV_ROW_AVX2 %1, %2, m13, m14, m15, m8,  m9,  m10, m11, m12
+    QPEL_BI_HV_ROW_AVX2 %1, %2, m14, m15, m8,  m9,  m10, m11, m12, m13
+    QPEL_BI_HV_ROW_AVX2 %1, %2, m15, m8,  m9,  m10, m11, m12, m13, m14
+    sub          heightd, 8
+    cmp          heightd, 8
+    jge           .loop8
+    test         heightd, heightd
+    jz             .done
+.tail:
+    QPEL_BI_HV_ROW_AVX2 %1, %2, m8,  m9,  m10, m11, m12, m13, m14, m15
     mova              m8, m9
     mova              m9, m10
     mova             m10, m11
@@ -1624,11 +1646,9 @@ cglobal hevc_put_bi_qpel_hv%1_%2, 8, 10, 16, dst, dststride, src, srcstride, src
     mova             m12, m13
     mova             m13, m14
     mova             m14, m15
-    add             dstq, dststrideq
-    add             srcq, srcstrideq
-    add            src2q, 2*MAX_PB_SIZE
     dec          heightd
-    jnz               .loop
+    jnz            .tail
+.done:
     RET
 %else
 %assign %%shift  3
