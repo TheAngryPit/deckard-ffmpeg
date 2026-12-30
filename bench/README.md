@@ -17,6 +17,20 @@ Standalone Windows x64 C++ benchmark and correctness harnesses for verifying `de
 - **`run_public_bench.ps1`** — 1-command real-footage Windows verifier requiring zero private media and zero synthetic files (auto-downloads official BtbN FFmpeg 9.1 with `-DownloadBtbN` + SHA-256-verified 1080p/4K/8K real public clips from `repo.jellyfin.org/test-videos/`, `fate-suite.ffmpeg.org`, and Wikimedia Commons with `-Include8K`, runs `bench_swscale` 40-case parity/canary + 9 4K benchmarks + real-footage open/seek/scrub/decode with bit-exact FNV-64 verification).
 - **`run_public_bench.sh`** — 1-command real-footage Linux/macOS POSIX verifier requiring zero synthetic files (runs `checkasm --bench`, downloads real public 1080p/4K/8K footage, verifies real-frame 4K HDR10 `swscale` C vs SIMD parity, and times real 4K/8K ProRes & `swscale` pipelines vs system `ffmpeg`).
 
+## Standalone CLI smoke test
+
+Run this against the directory containing the standalone `ffmpeg` and `ffprobe` binaries.
+The minimal runtime bundled with Deckard Player intentionally omits some of these outputs.
+
+```sh
+python3 bench/test_standalone_cli.py /path/to/bin
+```
+
+The test uses the Python standard library and creates a temporary four-frame RGB MOV.
+It checks the reported dimensions, frame count and frame rate, hashes the video stream
+against the original bytes, then compares the PNG extracted at 0.5 seconds with the
+third frame pixel for pixel. It runs offline and removes the MOV on exit.
+
 ## Building on Windows x64 (MSVC)
 
 Run from a **Visual Studio 2022 x64 Native Tools Command Prompt** (or after calling `vcvars64.bat`), pointing `FF_OUT` at a built SDK directory (for example, the output of `scripts\build_win64_msvc.ps1`):
