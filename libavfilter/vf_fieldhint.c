@@ -245,18 +245,31 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *in)
     }
 
     for (p = 0; p < s->nb_planes; p++) {
+        int h = s->planeheight[p];
+        int tf_p = h > 1 ? tfactor : 0;
+        int bf_p = h > 1 ? bfactor : 0;
+        int top_dst_lines = (h + 1) / 2;
+        int bot_dst_lines = h / 2;
+        int top_src_lines = (h - tf_p + 1) / 2;
+        int top_copy      = FFMIN(top_dst_lines, top_src_lines);
+
         av_image_copy_plane(out->data[p],
                             out->linesize[p] * 2,
-                            top->data[p] + tfactor * top->linesize[p],
+                            top->data[p] + tf_p * top->linesize[p],
                             top->linesize[p] * 2,
                             s->planewidth[p],
-                            (s->planeheight[p] + 1) / 2);
-        av_image_copy_plane(out->data[p] + out->linesize[p],
-                            out->linesize[p] * 2,
-                            bottom->data[p] + bfactor * bottom->linesize[p],
-                            bottom->linesize[p] * 2,
-                            s->planewidth[p],
-                            (s->planeheight[p] + 1) / 2);
+                            top_copy);
+        if (top_copy < top_dst_lines)
+            memcpy(out->data[p] + (h - 1) * (ptrdiff_t)out->linesize[p],
+                   top->data[p] + (h - 2) * (ptrdiff_t)top->linesize[p],
+                   s->planewidth[p]);
+        if (bot_dst_lines > 0)
+            av_image_copy_plane(out->data[p] + out->linesize[p],
+                                out->linesize[p] * 2,
+                                bottom->data[p] + bf_p * bottom->linesize[p],
+                                bottom->linesize[p] * 2,
+                                s->planewidth[p],
+                                bot_dst_lines);
     }
 
     return ff_filter_frame(outlink, out);

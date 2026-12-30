@@ -76,13 +76,18 @@ static enum PhaseMode fn(analyze_plane)(void *ctx, enum PhaseMode mode, AVFrame 
         double scale;
 
         int top = 0, t;
-        const pixel *rend, *end = nptr + (h - 2) * ns;
+        int y;
+        const pixel *rend;
 
         bdiff = pdiff = tdiff = 0.0;
 
+        if (h < 4 || w <= 0) {
+            bdiff = pdiff = tdiff = 65536.0;
+            mode = PROGRESSIVE;
+        } else {
         nptr += ns;
         optr += os;
-        while (nptr < end) {
+        for (y = 1; y < h - 2; y++) {
             pdif = tdif = bdif = 0;
 
             switch (mode) {
@@ -152,7 +157,7 @@ static enum PhaseMode fn(analyze_plane)(void *ctx, enum PhaseMode mode, AVFrame 
             top ^= 1;
         }
 
-        scale = 1.0 / (w * (h - 3)) * factor;
+        scale = 1.0 / ((double)w * (h - 3)) * factor;
         pdiff *= scale;
         tdiff *= scale;
         bdiff *= scale;
@@ -171,6 +176,7 @@ static enum PhaseMode fn(analyze_plane)(void *ctx, enum PhaseMode mode, AVFrame 
             mode = TOP_FIRST;
         } else {
             mode = PROGRESSIVE;
+        }
         }
     }
 
