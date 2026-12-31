@@ -131,7 +131,8 @@ static int run(Reader *linear, Reader *seek, enum AVPixelFormat format,
     }
     ret = next_frame(linear);
     if (ret != AVERROR_EOF || keys < 2 ||
-        (codec_id == AV_CODEC_ID_H264 && (keys != 4 || !b_frames))) {
+        (codec_id == AV_CODEC_ID_H264 && (keys != 4 || !b_frames)) ||
+        (codec_id == AV_CODEC_ID_PRORES && (keys != COUNT || b_frames))) {
         ret = AVERROR_INVALIDDATA;
         goto done;
     }
@@ -182,7 +183,8 @@ static int open_reader(Reader *r, const char *path, int threads,
     stream = r->fmt->streams[0];
     *codec_id = stream->codecpar->codec_id;
     if ((*codec_id != AV_CODEC_ID_H264 && *codec_id != AV_CODEC_ID_HEVC &&
-         *codec_id != AV_CODEC_ID_VP9 && *codec_id != AV_CODEC_ID_AV1) ||
+         *codec_id != AV_CODEC_ID_VP9 && *codec_id != AV_CODEC_ID_AV1 &&
+         *codec_id != AV_CODEC_ID_PRORES) ||
         av_cmp_q(stream->time_base, (AVRational){ 1, 24000 }))
         return AVERROR_INVALIDDATA;
     codec = avcodec_find_decoder(*codec_id);
@@ -203,6 +205,8 @@ static int open_reader(Reader *r, const char *path, int threads,
     ret = avcodec_open2(r->dec, codec, NULL);
     if (ret < 0)
         return ret;
+    if (*codec_id == AV_CODEC_ID_PRORES && r->dec->profile != AV_PROFILE_PRORES_HQ)
+        return AVERROR_INVALIDDATA;
     if (threads > 1 && r->dec->thread_count != threads)
         return AVERROR(ENOSYS);
     if (threads > 1 && !(r->dec->active_thread_type & FF_THREAD_FRAME) &&
@@ -245,7 +249,10 @@ int main(int argc, char **argv)
         ret = AVERROR_INVALIDDATA;
         goto done;
     }
-    format = linear_id == AV_CODEC_ID_H264 ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUV420P10LE;
+    if (linear_id == AV_CODEC_ID_PRORES)
+        format = AV_PIX_FMT_YUV422P10LE;
+    else
+        format = linear_id == AV_CODEC_ID_H264 ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUV420P10LE;
     printf("Decoder %s, configured threads %d, FFmpeg frame threading %s.\n",
            seek.dec->codec->name, seek.dec->thread_count,
            (seek.dec->active_thread_type & FF_THREAD_FRAME) ? "enabled" : "disabled");
