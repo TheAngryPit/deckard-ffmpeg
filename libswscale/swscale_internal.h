@@ -704,8 +704,9 @@ struct SwsInternal {
 
     FFFramePool frame_pool; /* for sws_scale_frame() data allocations */
 
-    /* Exact integer parameters mirroring y_table32 for AVX2 half-chroma packed RGB32 */
+    /* Exact integer parameters mirroring the half-chroma packed RGB tables */
     int32_t yuv2rgb_half_params[10];
+    yuv2packedX_fn yuv2packedX_fallback;
 };
 //FIXME check init (where 0)
 

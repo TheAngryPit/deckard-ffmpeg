@@ -607,10 +607,59 @@ static void check_hcscale_fast(void)
 }
 #endif /* ARCH_LOONGARCH64 */
 
+static void check_yuv2packed24(enum AVPixelFormat fmt)
+{
+    static const int widths[] = { 2, 6, 8, 10, 12, 14, 16, 62, 64 };
+    static const int16_t filter[] = { -128, 2176, 2176, -128 };
+    int16_t luma[4][64], u[4][32], v[4][32];
+    const int16_t *ys[4], *us[4], *vs[4];
+    uint8_t ref[64 * 3 + 16], out[64 * 3 + 16];
+    SwsContext *sws = sws_getContext(128, 64, AV_PIX_FMT_YUV420P, 64, 16, fmt,
+                                     SWS_BICUBIC, NULL, NULL, NULL);
+    SwsInternal *c;
+    declare_func(void, SwsInternal *, const int16_t *, const int16_t **, int,
+                 const int16_t *, const int16_t **, const int16_t **, int,
+                 const int16_t **, uint8_t *, int, int);
+
+    if (!sws) {
+        fail();
+        return;
+    }
+    c = sws_internal(sws);
+    ff_sws_init_scale(c);
+    for (int i = 0; i < 4; i++) {
+        ys[i] = luma[i];
+        us[i] = u[i];
+        vs[i] = v[i];
+        for (int j = 0; j < 64; j++)
+            luma[i][j] = rnd() & 0x7fff;
+        for (int j = 0; j < 32; j++) {
+            u[i][j] = rnd() & 0x7fff;
+            v[i][j] = rnd() & 0x7fff;
+        }
+    }
+
+    if (check_func(c->yuv2packedX, "yuv2%s_X", fmt == AV_PIX_FMT_RGB24 ? "rgb24" : "bgr24")) {
+        for (int i = 0; i < FF_ARRAY_ELEMS(widths); i++) {
+            const int w = widths[i];
+            memset(ref, 0xa5, sizeof(ref));
+            memset(out, 0xa5, sizeof(out));
+            call_ref(c, filter, ys, 4, filter, us, vs, 4, NULL, ref, w, 0);
+            call_new(c, filter, ys, 4, filter, us, vs, 4, NULL, out, w, 0);
+            if (memcmp(ref, out, sizeof(out)))
+                fail();
+        }
+    }
+    sws_freeContext(sws);
+}
+
 void checkasm_check_sw_scale(void)
 {
     check_hscale();
     report("hscale");
+    check_yuv2packed24(AV_PIX_FMT_RGB24);
+    check_yuv2packed24(AV_PIX_FMT_BGR24);
+    report("yuv2packed24");
 #if ARCH_LOONGARCH64
     check_hyscale_fast();
     check_hcscale_fast();
