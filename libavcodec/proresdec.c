@@ -668,6 +668,9 @@ static av_always_inline uint32_t prores_peek32_safe(const uint8_t *buf, unsigned
         return 0;
 
     rem = buf_size - byte_idx;
+    if (buf_size >= 8)
+        return (uint32_t)((AV_RB64(buf + buf_size - 8) << ((8 - rem) * 8 + bit_off)) >> 32);
+
     for (unsigned k = 0; k < rem; k++)
         tmp |= (uint64_t)buf[byte_idx + k] << (56 - (k << 3));
     return (uint32_t)((tmp << bit_off) >> 32);
