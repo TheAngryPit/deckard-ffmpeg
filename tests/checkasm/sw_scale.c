@@ -639,6 +639,7 @@ static void check_hcscale_fast(void)
 }
 #endif /* ARCH_LOONGARCH64 */
 
+#if ARCH_AARCH64
 static void check_yuv2packed24(enum AVPixelFormat fmt)
 {
     static const int widths[] = { 2, 6, 8, 10, 12, 14, 16, 62, 64 };
@@ -684,14 +685,17 @@ static void check_yuv2packed24(enum AVPixelFormat fmt)
     }
     sws_freeContext(sws);
 }
+#endif /* ARCH_AARCH64 */
 
 void checkasm_check_sw_scale(void)
 {
     check_hscale();
     report("hscale");
+#if ARCH_AARCH64
     check_yuv2packed24(AV_PIX_FMT_RGB24);
     check_yuv2packed24(AV_PIX_FMT_BGR24);
     report("yuv2packed24");
+#endif
 #if ARCH_LOONGARCH64
     check_hyscale_fast();
     check_hcscale_fast();
