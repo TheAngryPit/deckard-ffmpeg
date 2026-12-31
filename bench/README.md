@@ -11,10 +11,10 @@ Standalone Windows x64 C++ benchmark and correctness harnesses for verifying `de
   - Deterministic 24-frame software-decoded FNV-64 pixel hash (`BITEXACT_HASH`) for bit-exact parity verification
   - Optional D3D11VA hardware acceleration (`--hw auto|d3d11va|sw`) with target-frame display-ready GPU completion synchronization (disable with `--no-gpu-sync` for raw async CPU-submit profiling) and I/O call tracing (`--trace-io`)
 - **`bench_swscale.cpp`** — Verifies and benchmarks `libswscale` 10-bit / 12-bit YUV-to-RGB, P010LE, and NV12/NV21 conversion paths:
-  - 40-case parity matrix comparing active CPU SIMD against both pure C (`-cpuflags 0`) and non-AVX2 (`-avx-avx2`), including full 4K -> 1080p NV12 (`3,110,400` bytes), `SWS_BITEXACT`, and `SWS_FULL_CHR_H_INT`
+  - 42-case parity matrix comparing active CPU SIMD against both pure C (`-cpuflags 0`) and non-AVX2 (`-avx-avx2`), including 4K 10-bit 4:2:2 -> 960x540 RGB24, full 4K -> 1080p NV12 (`3,110,400` bytes), `SWS_BITEXACT`, and `SWS_FULL_CHR_H_INT`
   - Heap/row-overrun canary checks (`0xA5` sentinel padding past every destination row width)
-  - 9 single-threaded 4K / 1080p throughput benchmarks (median ms and FPS)
-- **`run_public_bench.ps1`** — 1-command real-footage Windows verifier requiring zero private media and zero synthetic files (auto-downloads official BtbN FFmpeg 9.1 with `-DownloadBtbN` + SHA-256-verified 1080p/4K/8K real public clips from `repo.jellyfin.org/test-videos/`, `fate-suite.ffmpeg.org`, and Wikimedia Commons with `-Include8K`, runs `bench_swscale` 40-case parity/canary + 9 4K benchmarks + real-footage open/seek/scrub/decode with bit-exact FNV-64 verification).
+  - 10 single-threaded 4K / 1080p throughput benchmarks (median ms and FPS)
+- **`run_public_bench.ps1`** — 1-command real-footage Windows verifier requiring zero private media and zero synthetic files (auto-downloads official BtbN FFmpeg 9.1 with `-DownloadBtbN` + SHA-256-verified 1080p/4K/8K real public clips from `repo.jellyfin.org/test-videos/`, `fate-suite.ffmpeg.org`, and Wikimedia Commons with `-Include8K`, runs `bench_swscale` 42-case parity/canary + 10 throughput benchmarks + real-footage open/seek/scrub/decode with bit-exact FNV-64 verification).
 - **`run_public_bench.sh`** — 1-command real-footage Linux/macOS POSIX verifier requiring zero synthetic files (runs `checkasm --bench`, downloads real public 1080p/4K/8K footage, verifies real-frame 4K HDR10 `swscale` C vs SIMD parity, and times real 4K/8K ProRes & `swscale` pipelines vs system `ffmpeg`).
 
 ## Standalone CLI smoke test
@@ -77,10 +77,10 @@ Compare two builds fairly by interleaving runs on an idle system and verifying t
 ### 2. `libswscale` Parity, Canary Overrun & 4K Throughput
 
 ```powershell
-# Full 40-case bit-exact + canary overrun check followed by 9 single-threaded 4K benchmarks
+# Full 42-case parity + canary overrun check followed by 10 single-threaded 4K benchmarks
 .\bench_swscale.exe
 
-# Parity & canary check only (exit code 0 = all 40 cases pass with 0 pixel diffs and 0 OOB writes)
+# Parity & canary check only (exit code 0 = all 42 cases pass their pixel and canary checks)
 .\bench_swscale.exe --parity-only
 
 # Benchmarks only
