@@ -95,6 +95,8 @@ void ff_hscale10to15_3to2_gen14_neon_asm(int sh, int16_t *dst, int n16,
 void ff_hscale14to15_4_neon_asm(int shift, int16_t *_dst, int dstW,
                                 const uint8_t *_src, const int16_t *filter,
                                 const int32_t *filterPos, int filterSize);
+void ff_hscale14to15_quarter_neon_asm(int shift, int16_t *dst, int dstW,
+                                      const uint16_t *src, const int16_t *filter);
 void ff_hscale14to15_X8_neon_asm(int shift, int16_t *_dst, int dstW,
                                  const uint8_t *_src, const int16_t *filter,
                                  const int32_t *filterPos, int filterSize);
@@ -183,6 +185,21 @@ static int is_hscale_half_const_filter_aarch64(const int16_t *filter,
         if (filterPos[x] < 0 || filterPos[x] + filterSize > srcW)
             return 0;
         if (memcmp(filter + (size_t)x * filterSize, ref_f, (size_t)filterSize * sizeof(int16_t)) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+static int is_hscale_quarter_const_filter_aarch64(const int16_t *filter,
+                                                  const int32_t *filterPos,
+                                                  int filterSize, int dstW, int srcW)
+{
+    if (!filter || !filterPos || filterSize != 16 || dstW < 12 ||
+        (dstW & 3) || srcW != 4LL * dstW)
+        return 0;
+    for (int x = 4; x < dstW - 4; x++) {
+        if (filterPos[x] != 4 * x - 6 ||
+            memcmp(filter + (size_t)x * 16, filter + 4 * 16, 16 * sizeof(*filter)))
             return 0;
     }
     return 1;
@@ -372,6 +389,20 @@ static void ff_hscale14to15_X8_neon(SwsInternal *c, int16_t *_dst, int dstW,
     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(c->opts.src_format);
     int sh = desc->comp[0].depth - 1;
     ff_hscale14to15_X8_neon_asm(sh, _dst, dstW, _src, filter, filterPos, filterSize);
+}
+
+static void hscale14to15_quarter_const_neon(SwsInternal *c, int16_t *dst, int dstW,
+                                            const uint8_t *src, const int16_t *filter,
+                                            const int32_t *filterPos, int filterSize)
+{
+    const int sh = av_pix_fmt_desc_get(c->opts.src_format)->comp[0].depth - 1;
+    const int right = dstW - 4;
+
+    ff_hscale14to15_X8_neon_asm(sh, dst, 4, src, filter, filterPos, filterSize);
+    ff_hscale14to15_quarter_neon_asm(sh, dst + 4, dstW - 8,
+                                      (const uint16_t *)src + filterPos[4], filter + 4 * 16);
+    ff_hscale14to15_X8_neon_asm(sh, dst + right, 4, src, filter + (size_t)right * 16,
+                                filterPos + right, filterSize);
 }
 
 static void ff_hscale14to15_X4_neon(SwsInternal *c, int16_t *_dst, int dstW,
@@ -1618,6 +1649,9 @@ av_cold void ff_sws_init_swscale_aarch64(SwsInternal *c)
                      is_hscale_half_const_filter_aarch64(c->hLumFilter, c->hLumFilterPos,
                                                          c->hLumFilterSize, c->opts.dst_w, c->opts.src_w))
                 c->hyScale = hscale10to15_half_const_neon_common;
+            else if (is_hscale_quarter_const_filter_aarch64(c->hLumFilter, c->hLumFilterPos,
+                                                            c->hLumFilterSize, c->opts.dst_w, c->opts.src_w))
+                c->hyScale = hscale14to15_quarter_const_neon;
             else if (is_hscale_3to2_const_filter_aarch64(c->hLumFilter, c->hLumFilterPos,
                                                          c->hLumFilterSize, c->opts.dst_w, c->opts.src_w, 0))
                 c->hyScale = hscale10to15_3to2_const_neon_common;
@@ -1629,6 +1663,9 @@ av_cold void ff_sws_init_swscale_aarch64(SwsInternal *c)
                      is_hscale_half_const_filter_aarch64(c->hChrFilter, c->hChrFilterPos,
                                                          c->hChrFilterSize, c->chrDstW, c->chrSrcW))
                 c->hcScale = hscale10to15_half_const_neon_common;
+            else if (is_hscale_quarter_const_filter_aarch64(c->hChrFilter, c->hChrFilterPos,
+                                                            c->hChrFilterSize, c->chrDstW, c->chrSrcW))
+                c->hcScale = hscale14to15_quarter_const_neon;
             else if (is_hscale_3to2_const_filter_aarch64(c->hChrFilter, c->hChrFilterPos,
                                                          c->hChrFilterSize, c->chrDstW, c->chrSrcW, 0))
                 c->hcScale = hscale10to15_3to2_const_neon_common;

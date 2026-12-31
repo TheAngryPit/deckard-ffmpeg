@@ -2184,6 +2184,47 @@ function ff_hscale14to15_4_neon_asm, export=1
         ret
 endfunc
 
+function ff_hscale14to15_quarter_neon_asm, export=1
+        neg             w0, w0
+        dup             v20.4s, w0
+        mov             w5, #32767
+        dup             v21.4s, w5
+        ldp             q6, q7, [x4]
+1:
+        add             x6, x3, #8
+        ldp             q0, q1, [x3]
+        ldp             q3, q4, [x6]
+        ldr             q2, [x3, #32]
+        ldr             q5, [x6, #32]
+        add             x3, x3, #32
+        smull           v16.4s, v0.4h, v6.4h
+        smull           v17.4s, v3.4h, v6.4h
+        smull           v18.4s, v1.4h, v6.4h
+        smull           v19.4s, v4.4h, v6.4h
+        smlal2          v16.4s, v0.8h, v6.8h
+        smlal2          v17.4s, v3.8h, v6.8h
+        smlal2          v18.4s, v1.8h, v6.8h
+        smlal2          v19.4s, v4.8h, v6.8h
+        smlal           v16.4s, v1.4h, v7.4h
+        smlal           v17.4s, v4.4h, v7.4h
+        smlal           v18.4s, v2.4h, v7.4h
+        smlal           v19.4s, v5.4h, v7.4h
+        smlal2          v16.4s, v1.8h, v7.8h
+        smlal2          v17.4s, v4.8h, v7.8h
+        smlal2          v18.4s, v2.8h, v7.8h
+        smlal2          v19.4s, v5.8h, v7.8h
+        addp            v16.4s, v16.4s, v17.4s
+        addp            v18.4s, v18.4s, v19.4s
+        addp            v16.4s, v16.4s, v18.4s
+        subs            w2, w2, #4
+        sshl            v16.4s, v16.4s, v20.4s
+        smin            v16.4s, v16.4s, v21.4s
+        xtn             v16.4h, v16.4s
+        str             d16, [x1], #8
+        b.gt            1b
+        ret
+endfunc
+
 function ff_hscale14to15_X8_neon_asm, export=1
         // w0 = shift, x1 = dst, w2 = dstW, x3 = src, x4 = filter, x5 = filterPos, w6 = filterSize
         mov             w7, #32767
